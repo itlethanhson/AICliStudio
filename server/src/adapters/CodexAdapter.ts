@@ -1,0 +1,107 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { PermissionMode, ReasoningEffort } from '@aiclistudio/shared';
+import type { AppConfig } from '../config/config.js';
+import { buildWhitelistedPtyEnv } from './envBuilder.js';
+import type { PtyCliAdapter } from './PtyCliAdapter.js';
+import type { CliAvailability, PtyLaunchConfig } from './types.js';
+
+const execFileAsync = promisify(execFile);
+
+export function resolveCodexEntry(): { mode: 'node-js' | 'ps1'; targetPath: string } | null {
+  const appData = process.env.APPDATA || '';
+  const npmDir = path.join(appData, 'npm');
+  const entryJs = path.join(npmDir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  if (fs.existsSync(entryJs)) {
+    return { mode: 'node-js', targetPath: entryJs };
+  }
+  const ps1 = path.join(npmDir, 'codex.ps1');
+  if (fs.existsSync(ps1)) {
+    return { mode: 'ps1', targetPath: ps1 };
+  }
+  return null;
+}
+
+export class CodexAdapter implements PtyCliAdapter {
+  readonly id = 'codex' as const;
+  readonly supportsModelFlag = true;
+  readonly supportsResume = true;
+  private readonly config: AppConfig;
+
+  constructor(config: AppConfig) {
+    this.config = config;
+  }
+
+  async detectAvailability(): Promise<CliAvailability> {
+    const resolved = resolveCodexEntry();
+    if (!resolved) {
+      return { available: false, error: 'Codex CLI not found in %APPDATA%\\npm' };
+    }
+
+    try {
+      const cmd = resolved.mode === 'node-js' ? process.execPath : 'powershell.exe';
+      const args =
+        resolved.mode === 'node-js'
+          ? [resolved.targetPath, '--version']
+          : ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, '--version'];
+
+      const { stdout } = await execFileAsync(cmd, args, { timeout: 5000 });
+      const version = stdout.trim();
+      const versionWarning = version.includes('0.172.') ? undefined : `Tested with codex-cli 0.172.x, found ${version}`;
+      return {
+        available: true,
+        version,
+        path: resolved.targetPath,
+        versionWarning,
+      };
+    } catch (err) {
+      return {
+        available: false,
+        path: resolved.targetPath,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  buildPtyLaunchConfig(options: {
+    cwd: string;
+    model?: string;
+    permissionMode?: PermissionMode;
+    reasoningEffort?: ReasoningEffort;
+  }): PtyLaunchConfig {
+    const resolved = resolveCodexEntry();
+    if (!resolved) {
+      throw new Error('Codex CLI is not installed');
+    }
+
+    const cliArgs: string[] = [];
+    if (options.model) {
+      cliArgs.push('--model', options.model);
+    }
+    if (options.permissionMode === 'full-access') {
+      cliArgs.push('--dangerously-bypass-approvals-and-sandbox');
+    }
+    if (options.reasoningEffort && options.reasoningEffort !== 'default') {
+      cliArgs.push('-c', `model_reasoning_effort="${options.reasoningEffort}"`);
+    }
+
+    const env = buildWhitelistedPtyEnv(this.config);
+    if (resolved.mode === 'node-js') {
+      return {
+        command: process.execPath,
+        args: [resolved.targetPath, ...cliArgs],
+        cwd: options.cwd,
+        env,
+      };
+    }
+
+    return {
+      command: 'powershell.exe',
+      args: ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...cliArgs],
+      cwd: options.cwd,
+      env,
+    };
+  }
+}

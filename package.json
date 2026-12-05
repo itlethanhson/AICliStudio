@@ -1,0 +1,27 @@
+{
+  "name": "aiclistudio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local web studio for Codex CLI, Claude Code CLI, and Antigravity CLI",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=client",
+    "dev:server": "npm run dev --workspace=server",
+    "dev:client": "npm run dev --workspace=client",
+    "start": "npm run start --workspace=server",
+    "test": "vitest run",
+    "poc:1": "node server/poc/poc1-pty-spawn.mjs",
+    "poc:2": "node server/poc/poc2-flow-replay.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

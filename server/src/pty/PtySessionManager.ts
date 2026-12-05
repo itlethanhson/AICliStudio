@@ -1,0 +1,432 @@
+import crypto from 'node:crypto';
+import type { IPty } from 'node-pty';
+import { WebSocket } from 'ws';
+import {
+  PROTOCOL_LIMITS,
+  WS_CLOSE_CODES,
+  type CliId,
+  type PermissionMode,
+  type ReasoningEffort,
+  type ServerMsg,
+  type SessionState,
+} from '@aiclistudio/shared';
+import type { PtyCliAdapter } from '../adapters/PtyCliAdapter.js';
+import type { ResumeTarget } from '../adapters/types.js';
+import { logger } from '../logger/logger.js';
+import { saveSessionTranscript } from '../services/persistentContextService.js';
+import { HeadlessScreenBuffer } from './HeadlessScreenBuffer.js';
+import { ProcessRegistry } from './processRegistry.js';
+import { killWindowsProcessTree, spawnWindowsPty } from './windowsSpawn.js';
+
+export class RingBuffer {
+  private chunks: Buffer[] = [];
+  private totalBytes = 0;
+  private readonly maxBytes: number;
+
+  constructor(maxBytes: number = PROTOCOL_LIMITS.RING_BUFFER_MAX_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  push(buf: Buffer): void {
+    this.chunks.push(buf);
+    this.totalBytes += buf.length;
+    while (this.totalBytes > this.maxBytes && this.chunks.length > 0) {
+      const removed = this.chunks.shift()!;
+      this.totalBytes -= removed.length;
+    }
+  }
+
+  snapshot(): Buffer {
+    return Buffer.concat(this.chunks, this.totalBytes);
+  }
+
+  size(): number {
+    return this.totalBytes;
+  }
+}
+
+export interface PtySessionInfo {
+  sessionId: string;
+  cli: CliId;
+  workspaceRoot: string;
+  state: SessionState;
+  cols: number;
+  rows: number;
+  exitCode: number | null;
+  permissionMode: PermissionMode;
+  reasoningEffort: ReasoningEffort;
+}
+
+class PtySession {
+  readonly sessionId: string;
+  readonly cli: CliId;
+  readonly workspaceRoot: string;
+  readonly permissionMode: PermissionMode;
+  readonly reasoningEffort: ReasoningEffort;
+  state: SessionState = 'starting';
+  cols: number;
+  rows: number;
+  exitCode: number | null = null;
+
+  private ptyProc: IPty | null = null;
+  private activeWs: WebSocket | null = null;
+  private screen: HeadlessScreenBuffer;
+  private startedAtIso = new Date().toISOString();
+  private graceTimer: NodeJS.Timeout | null = null;
+  private retentionTimer: NodeJS.Timeout | null = null;
+  private bufferPollTimer: NodeJS.Timeout | null = null;
+
+  private clientPaused = false;
+  private socketPaused = false;
+  private ptyPaused = false;
+
+  private readonly registry: ProcessRegistry;
+  private readonly onDispose: (id: string) => void;
+
+  constructor(
+    sessionId: string,
+    cli: CliId,
+    workspaceRoot: string,
+    cols: number,
+    rows: number,
+    permissionMode: PermissionMode,
+    reasoningEffort: ReasoningEffort,
+    registry: ProcessRegistry,
+    onDispose: (id: string) => void
+  ) {
+    this.sessionId = sessionId;
+    this.cli = cli;
+    this.workspaceRoot = workspaceRoot;
+    this.cols = cols;
+    this.rows = rows;
+    this.permissionMode = permissionMode;
+    this.reasoningEffort = reasoningEffort;
+    this.screen = new HeadlessScreenBuffer(cols, rows);
+    this.registry = registry;
+    this.onDispose = onDispose;
+  }
+
+  start(adapter: PtyCliAdapter, model?: string, resume?: ResumeTarget): void {
+    const launch = adapter.buildPtyLaunchConfig({
+      cwd: this.workspaceRoot,
+      model,
+      permissionMode: this.permissionMode,
+      reasoningEffort: this.reasoningEffort,
+      resume,
+    });
+    const proc = spawnWindowsPty(launch, this.cols, this.rows);
+    this.ptyProc = proc;
+    this.startedAtIso = new Date().toISOString();
+    this.state = 'running';
+    this.registry.register(this.sessionId, proc.pid);
+    logger.info('PTY session started', { sessionId: this.sessionId, cli: this.cli, pid: proc.pid });
+
+    proc.onData((raw) => {
+      const buf = Buffer.from(raw, 'utf8');
+      this.screen.write(buf);
+
+      if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
+        this.activeWs.send(buf, { binary: true });
+        if (!this.socketPaused && this.activeWs.bufferedAmount >= PROTOCOL_LIMITS.SERVER_HIGH_WATER_BYTES) {
+          this.socketPaused = true;
+          this.syncPauseState();
+          this.startBufferPoll();
+        }
+      }
+    });
+
+    proc.onExit(({ exitCode, signal }) => {
+      this.clearTimers();
+      this.state = 'exited';
+      this.exitCode = exitCode;
+      this.registry.unregister(this.sessionId);
+      logger.info('PTY session exited', { sessionId: this.sessionId, exitCode });
+
+      this.sendJson({ type: 'exit', exitCode, signal: signal ? String(signal) : null });
+      this.sendJson({ type: 'status', state: 'exited' });
+
+      void this.screen.snapshotAsync().then((snap) => {
+        try {
+          saveSessionTranscript({
+            sessionId: this.sessionId,
+            cli: this.cli,
+            workspaceRoot: this.workspaceRoot,
+            startedAt: this.startedAtIso,
+            endedAt: new Date().toISOString(),
+            exitCode,
+            rawText: snap.toString('utf8'),
+          });
+        } catch {
+          // Non-fatal
+        }
+      });
+
+      this.retentionTimer = setTimeout(() => {
+        this.screen.dispose();
+        this.onDispose(this.sessionId);
+      }, 60_000);
+    });
+  }
+
+  async attach(ws: WebSocket): Promise<void> {
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer);
+      this.graceTimer = null;
+    }
+
+    if (this.activeWs && this.activeWs !== ws && this.activeWs.readyState === WebSocket.OPEN) {
+      this.sendJsonTo(this.activeWs, {
+        type: 'error',
+        code: 'TAKEN_OVER',
+        message: 'Phiên đã được mở ở tab/kết nối khác.',
+      });
+      this.activeWs.close(WS_CLOSE_CODES.TAKEN_OVER, 'TAKEN_OVER');
+    }
+
+    this.activeWs = ws;
+    this.clientPaused = false;
+    this.socketPaused = false;
+    this.syncPauseState();
+
+    if (this.state === 'detached') {
+      this.state = 'running';
+    }
+
+    const replay = await this.screen.snapshotAsync();
+    if (this.activeWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+
+    this.sendJson({
+      type: 'ready',
+      sessionId: this.sessionId,
+      state: this.state,
+      cols: this.cols,
+      rows: this.rows,
+      replayBytes: replay.length,
+    });
+
+    if (replay.length > 0 && ws.readyState === WebSocket.OPEN) {
+      ws.send(replay, { binary: true });
+    }
+
+    if (this.state === 'exited') {
+      this.sendJson({ type: 'exit', exitCode: this.exitCode });
+    }
+  }
+
+  detach(ws: WebSocket): void {
+    if (this.activeWs !== ws) return;
+    this.activeWs = null;
+    this.clientPaused = false;
+    this.socketPaused = false;
+    this.syncPauseState();
+    this.stopBufferPoll();
+
+    if (this.state === 'running') {
+      this.state = 'detached';
+      this.graceTimer = setTimeout(() => {
+        logger.info('Grace period expired, killing detached PTY session', { sessionId: this.sessionId });
+        this.kill();
+      }, PROTOCOL_LIMITS.GRACE_PERIOD_MS);
+    }
+  }
+
+  writeInput(buf: Buffer): void {
+    if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return;
+    this.ptyProc.write(buf.toString('utf8'));
+  }
+
+  resize(cols: number, rows: number): void {
+    if (this.cols === cols && this.rows === rows) return;
+    this.cols = cols;
+    this.rows = rows;
+    this.screen.resize(cols, rows);
+    if (this.ptyProc && (this.state === 'running' || this.state === 'detached')) {
+      try {
+        this.ptyProc.resize(cols, rows);
+      } catch {
+        // Ignore if exited
+      }
+    }
+  }
+
+  setClientPaused(paused: boolean): void {
+    this.clientPaused = paused;
+    this.syncPauseState();
+  }
+
+  kill(): void {
+    if (this.state === 'closing' || this.state === 'exited') return;
+    this.state = 'closing';
+    this.sendJson({ type: 'status', state: 'closing' });
+    this.clearTimers();
+
+    if (this.ptyProc) {
+      const pid = this.ptyProc.pid;
+      try {
+        this.ptyProc.kill();
+      } catch {
+        // Ignore
+      }
+      killWindowsProcessTree(pid);
+    }
+    this.registry.unregister(this.sessionId);
+  }
+
+  info(): PtySessionInfo {
+    return {
+      sessionId: this.sessionId,
+      cli: this.cli,
+      workspaceRoot: this.workspaceRoot,
+      state: this.state,
+      cols: this.cols,
+      rows: this.rows,
+      exitCode: this.exitCode,
+      permissionMode: this.permissionMode,
+      reasoningEffort: this.reasoningEffort,
+    };
+  }
+
+  private syncPauseState(): void {
+    if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return;
+    const shouldPause = this.clientPaused || this.socketPaused;
+    if (shouldPause && !this.ptyPaused) {
+      this.ptyPaused = true;
+      this.ptyProc.pause();
+    } else if (!shouldPause && this.ptyPaused) {
+      this.ptyPaused = false;
+      this.ptyProc.resume();
+    }
+  }
+
+  private startBufferPoll(): void {
+    if (this.bufferPollTimer) return;
+    this.bufferPollTimer = setInterval(() => {
+      if (!this.activeWs || this.activeWs.readyState !== WebSocket.OPEN) {
+        this.stopBufferPoll();
+        this.socketPaused = false;
+        this.syncPauseState();
+        return;
+      }
+      if (this.activeWs.bufferedAmount <= PROTOCOL_LIMITS.SERVER_LOW_WATER_BYTES) {
+        this.stopBufferPoll();
+        this.socketPaused = false;
+        this.syncPauseState();
+      }
+    }, 50);
+  }
+
+  private stopBufferPoll(): void {
+    if (this.bufferPollTimer) {
+      clearInterval(this.bufferPollTimer);
+      this.bufferPollTimer = null;
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer);
+      this.graceTimer = null;
+    }
+    if (this.retentionTimer) {
+      clearTimeout(this.retentionTimer);
+      this.retentionTimer = null;
+    }
+    this.stopBufferPoll();
+  }
+
+  private sendJson(msg: ServerMsg): void {
+    if (this.activeWs) this.sendJsonTo(this.activeWs, msg);
+  }
+
+  private sendJsonTo(ws: WebSocket, msg: ServerMsg): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+}
+
+export class PtySessionManager {
+  private readonly sessions = new Map<string, PtySession>();
+  private readonly adapters = new Map<CliId, PtyCliAdapter>();
+  private readonly registry: ProcessRegistry;
+  private readonly maxSessions: number;
+
+  constructor(registry: ProcessRegistry, maxSessions = 1) {
+    this.registry = registry;
+    this.maxSessions = maxSessions;
+  }
+
+  registerAdapter(adapter: PtyCliAdapter): void {
+    this.adapters.set(adapter.id, adapter);
+  }
+
+  getAdapter(cli: CliId): PtyCliAdapter | undefined {
+    return this.adapters.get(cli);
+  }
+
+  listSessions(): PtySessionInfo[] {
+    return Array.from(this.sessions.values()).map((s) => s.info());
+  }
+
+  activeSessionCount(): number {
+    return Array.from(this.sessions.values()).filter(
+      (s) => s.state === 'starting' || s.state === 'running' || s.state === 'detached'
+    ).length;
+  }
+
+  getSession(sessionId: string): PtySession | undefined {
+    return this.sessions.get(sessionId);
+  }
+
+  createSession(
+    cli: CliId,
+    workspaceRoot: string,
+    cols: number,
+    rows: number,
+    options?: {
+      model?: string;
+      permissionMode?: PermissionMode;
+      reasoningEffort?: ReasoningEffort;
+      resume?: ResumeTarget;
+    }
+  ): PtySessionInfo {
+    if (this.activeSessionCount() >= this.maxSessions) {
+      throw new Error('MAX_SESSIONS_REACHED');
+    }
+    const adapter = this.adapters.get(cli);
+    if (!adapter) {
+      throw new Error(`UNKNOWN_CLI:${cli}`);
+    }
+
+    const sessionId = crypto.randomUUID();
+    const session = new PtySession(
+      sessionId,
+      cli,
+      workspaceRoot,
+      cols,
+      rows,
+      options?.permissionMode ?? 'default',
+      options?.reasoningEffort ?? 'default',
+      this.registry,
+      (id) => {
+        this.sessions.delete(id);
+      }
+    );
+    this.sessions.set(sessionId, session);
+    session.start(adapter, options?.model, options?.resume);
+    return session.info();
+  }
+
+  killSession(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    session.kill();
+    return true;
+  }
+
+  killAll(): void {
+    for (const session of this.sessions.values()) {
+      session.kill();
+    }
+  }
+}

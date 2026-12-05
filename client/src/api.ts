@@ -1,0 +1,463 @@
+import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+
+const TOKEN_STORAGE_KEY = 'aiclistudio_session_token';
+
+export function initSessionToken(): string | null {
+  const hash = window.location.hash;
+  if (hash.startsWith('#token=')) {
+    const token = decodeURIComponent(hash.slice('#token='.length));
+    if (token) {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      return token;
+    }
+  }
+  return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function getSessionToken(): string | null {
+  return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const token = getSessionToken();
+  if (!token) {
+    throw new Error('NO_SESSION_TOKEN');
+  }
+
+  const headers = new Headers(init.headers);
+  headers.set('X-AICli-Token', token);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) {
+    throw new Error('UNAUTHORIZED_TOKEN');
+  }
+  const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string; message?: string };
+  if (!res.ok) {
+    throw new ApiError(data.message || data.error || `HTTP_${res.status}`, res.status, data.code || data.error);
+  }
+  return data as T;
+}
+
+export interface CliStatusItem {
+  available: boolean;
+  version?: string;
+  path?: string;
+  versionWarning?: string;
+  error?: string;
+}
+
+export type CliStatusResponse = Record<CliId, CliStatusItem>;
+
+export interface SessionInfo {
+  sessionId: string;
+  cli: CliId;
+  workspaceRoot: string;
+  state: SessionState;
+  cols: number;
+  rows: number;
+  exitCode: number | null;
+  permissionMode: PermissionMode;
+  reasoningEffort: ReasoningEffort;
+}
+
+export interface DirListResponse {
+  current: string;
+  parent: string | null;
+  drives: string[];
+  dirs: { name: string; fullPath: string }[];
+}
+
+export interface PromptSnippet {
+  id: string;
+  title: string;
+  content: string;
+  builtin?: boolean;
+}
+
+export interface CustomSlashCommand {
+  id: string;
+  cli: CliId | 'all';
+  cmd: string;
+  desc: string;
+}
+
+export interface SavedAttachment {
+  relativePath: string;
+  filename: string;
+  sizeBytes: number;
+}
+
+export interface CheckpointStatus {
+  count: number;
+  dirty: boolean;
+  latestLabel: string | null;
+  latestAt: string | null;
+}
+
+export interface CheckpointUndoResult {
+  restored: boolean;
+  mode: 'working-tree' | 'previous-commit' | 'none';
+  restoredLabel: string | null;
+  status: CheckpointStatus;
+}
+
+export type RuleTargetState = 'missing' | 'symlink' | 'synced' | 'custom';
+
+export interface SharedContextData {
+  rulesExists: boolean;
+  rulesContent: string;
+  agentsMd: RuleTargetState;
+  claudeMd: RuleTargetState;
+  handoffExists: boolean;
+  handoffContent: string;
+  handoffUpdatedAt: string | null;
+}
+
+export interface ClaudeSettingsView {
+  path: string;
+  exists: boolean;
+  baseUrl: string;
+  authTokenMasked: string;
+  apiKeyMasked: string;
+  model: string;
+}
+
+export interface CodexSettingsView {
+  path: string;
+  exists: boolean;
+  model: string;
+  modelProvider: string;
+  providerBaseUrl: string;
+  providerEnvKey: string;
+  envPassthrough: string[];
+}
+
+export interface AgyQuotaItem {
+  label: string;
+  remainingPct: number;
+  resetAt: string | null;
+}
+
+export interface AgyAccountStatus {
+  installed: boolean;
+  loggedIn: boolean;
+  usageLines: string[];
+  quotas: AgyQuotaItem[];
+  error?: string;
+}
+
+export interface AgyModelItem {
+  id: string;
+  label: string;
+}
+
+export interface CliTestResult {
+  ok: boolean;
+  latencyMs: number;
+  output?: string;
+  error?: string;
+}
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  relativePath: string;
+  kind: 'dir' | 'file';
+}
+
+export interface GitChangedFile {
+  status: string;
+  relativePath: string;
+}
+
+export interface AgyConversationItem {
+  id: string;
+  size: string;
+  modified: string;
+  status: string;
+  title: string;
+  pinned?: boolean;
+  workspace?: string;
+  workspacePaths?: string[];
+}
+
+export interface HistorySessionMeta {
+  sessionId: string;
+  cli: CliId;
+  workspaceRoot: string;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  bytes: number;
+}
+
+export interface ProjectContextData {
+  exists: boolean;
+  content: string;
+  updatedAt: string | null;
+  historyEnabled: boolean;
+  history: HistorySessionMeta[];
+}
+
+export const api = {
+  getConfig: () =>
+    apiFetch<{
+      recentWorkspaces: string[];
+      allowedRoots: string[];
+      defaultCli: CliId;
+      defaultPermissionMode: PermissionMode;
+      defaultReasoningEffort: ReasoningEffort;
+      defaultAgyModel: string;
+    }>('/api/config'),
+  savePreferences: (patch: {
+    cli?: CliId;
+    permissionMode?: PermissionMode;
+    reasoningEffort?: ReasoningEffort;
+    agyModel?: string;
+  }) =>
+    apiFetch<{
+      defaultCli: CliId;
+      defaultPermissionMode: PermissionMode;
+      defaultReasoningEffort: ReasoningEffort;
+      defaultAgyModel: string;
+    }>('/api/config/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  getCliStatus: () => apiFetch<CliStatusResponse>('/api/cli/status'),
+  getGitBranch: (workspacePath: string) =>
+    apiFetch<{ branch: string | null }>(`/api/fs/git-branch?path=${encodeURIComponent(workspacePath)}`),
+  listDirs: (dirPath?: string) =>
+    apiFetch<DirListResponse>(`/api/fs/dirs${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
+  listSessions: () => apiFetch<{ sessions: SessionInfo[] }>('/api/sessions'),
+  createSession: (
+    cli: CliId,
+    workspacePath: string,
+    cols: number,
+    rows: number,
+    options?: {
+      permissionMode?: PermissionMode;
+      reasoningEffort?: ReasoningEffort;
+      conversationId?: string;
+    }
+  ) =>
+    apiFetch<{ session: SessionInfo }>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({
+        cli,
+        workspacePath,
+        cols,
+        rows,
+        permissionMode: options?.permissionMode,
+        reasoningEffort: options?.reasoningEffort,
+        conversationId: options?.conversationId,
+      }),
+    }),
+  killSession: (sessionId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+  searchSessionFiles: (sessionId: string, q: string) =>
+    apiFetch<{ files: string[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(q)}`),
+  uploadAttachment: (sessionId: string, mimeType: string, base64Data: string) =>
+    apiFetch<SavedAttachment>(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      method: 'POST',
+      body: JSON.stringify({ mimeType, base64Data }),
+    }),
+  getCheckpoints: (sessionId: string) =>
+    apiFetch<CheckpointStatus>(`/api/sessions/${encodeURIComponent(sessionId)}/checkpoints`),
+  createCheckpoint: (sessionId: string, label?: string) =>
+    apiFetch<{ created: boolean; status: CheckpointStatus }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ label }),
+      }
+    ),
+  undoCheckpoint: (sessionId: string) =>
+    apiFetch<CheckpointUndoResult>(`/api/sessions/${encodeURIComponent(sessionId)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  getSharedContext: (sessionId: string) =>
+    apiFetch<SharedContextData>(`/api/sessions/${encodeURIComponent(sessionId)}/shared-context`),
+  saveSharedRules: (sessionId: string, content: string, forceOverwrite: boolean) =>
+    apiFetch<SharedContextData>(`/api/sessions/${encodeURIComponent(sessionId)}/shared-context/rules`, {
+      method: 'POST',
+      body: JSON.stringify({ content, forceOverwrite }),
+    }),
+  saveHandoff: (sessionId: string, content: string) =>
+    apiFetch<SharedContextData>(`/api/sessions/${encodeURIComponent(sessionId)}/shared-context/handoff`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+  exportAgyToHandoff: (sessionId: string, conversationId: string) =>
+    apiFetch<{ exported: boolean; content: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/shared-context/handoff-from-agy`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ conversationId }),
+      }
+    ),
+  getCliSettings: () => apiFetch<{ claude: ClaudeSettingsView; codex: CodexSettingsView }>('/api/cli/settings'),
+  saveClaudeSettings: (patch: { baseUrl?: string; authToken?: string; apiKey?: string; model?: string }) =>
+    apiFetch<{ claude: ClaudeSettingsView }>('/api/cli/settings/claude', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  saveCodexSettings: (patch: {
+    model?: string;
+    modelProvider?: string;
+    providerBaseUrl?: string;
+    envPassthrough?: string[];
+  }) =>
+    apiFetch<{ codex: CodexSettingsView }>('/api/cli/settings/codex', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  getAgyAccount: () => apiFetch<AgyAccountStatus>('/api/cli/agy/account'),
+  listAgyModels: () => apiFetch<{ models: AgyModelItem[] }>('/api/cli/agy/models'),
+  listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
+    const params = new URLSearchParams();
+    if (options?.workspace) params.set('workspace', options.workspace);
+    if (options?.includeAll) params.set('includeAll', 'true');
+    const qs = params.toString();
+    return apiFetch<{ conversations: AgyConversationItem[] }>(
+      `/api/cli/agy/conversations${qs ? `?${qs}` : ''}`
+    );
+  },
+  exportAgyConversation: (id: string) =>
+    apiFetch<{ fileName: string; dataBase64: string; sizeBytes: number; title: string }>(
+      `/api/cli/agy/conversations/${encodeURIComponent(id)}/export`
+    ),
+  exportPinnedConversations: (workspacePath?: string) => {
+    const qs = workspacePath ? `?workspace=${encodeURIComponent(workspacePath)}` : '';
+    return apiFetch<{ fileName: string; dataBase64: string; sizeBytes: number; count: number }>(
+      `/api/cli/agy/conversations/export-pinned${qs}`
+    );
+  },
+  importAgyConversation: (dataBase64: string) =>
+    apiFetch<{ ok: boolean; id: string; title: string; restoredFiles: number; importedCount?: number }>(
+      '/api/cli/agy/conversations/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({ dataBase64 }),
+      }
+    ),
+  prepareAgyHandoff: (conversationId: string, workspacePath: string) =>
+    apiFetch<{ exported: boolean; content: string }>(
+      `/api/cli/agy/conversations/${encodeURIComponent(conversationId)}/prepare-handoff`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ workspacePath }),
+      }
+    ),
+  testCliConnection: (cli: CliId, model?: string) =>
+    apiFetch<CliTestResult>('/api/cli/test', {
+      method: 'POST',
+      body: JSON.stringify({ cli, model }),
+    }),
+  getProjectContext: (workspace: string) =>
+    apiFetch<ProjectContextData>(`/api/context?workspace=${encodeURIComponent(workspace)}`),
+  saveProjectContext: (workspace: string, content: string) =>
+    apiFetch<ProjectContextData>('/api/context/memory', {
+      method: 'PUT',
+      body: JSON.stringify({ workspace, content }),
+    }),
+  setHistoryEnabled: (workspace: string, historyEnabled: boolean) =>
+    apiFetch<{ historyEnabled: boolean }>('/api/context/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ workspace, historyEnabled }),
+    }),
+  getHistoryTranscript: (workspace: string, sessionId: string) =>
+    apiFetch<{ transcript: string }>(
+      `/api/context/history/${encodeURIComponent(sessionId)}?workspace=${encodeURIComponent(workspace)}`
+    ),
+  deleteHistorySession: (workspace: string, sessionId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/context/history/${encodeURIComponent(sessionId)}?workspace=${encodeURIComponent(workspace)}`,
+      { method: 'DELETE' }
+    ),
+  deleteAllHistory: (workspace: string) =>
+    apiFetch<{ ok: boolean; deleted: number }>(
+      `/api/context/history?workspace=${encodeURIComponent(workspace)}`,
+      { method: 'DELETE' }
+    ),
+  listIdeTree: (workspace: string, dir = '') =>
+    apiFetch<{ entries: WorkspaceTreeEntry[] }>(
+      `/api/ide/tree?workspace=${encodeURIComponent(workspace)}&dir=${encodeURIComponent(dir)}`
+    ),
+  readIdeFile: (workspace: string, filePath: string) =>
+    apiFetch<{ relativePath: string; content: string; language: string }>(
+      `/api/ide/file?workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(filePath)}`
+    ),
+  writeIdeFile: (workspace: string, filePath: string, content: string) =>
+    apiFetch<{ ok: true; relativePath: string }>('/api/ide/file', {
+      method: 'PUT',
+      body: JSON.stringify({ workspace, path: filePath, content }),
+    }),
+  getGitChanges: (workspace: string) =>
+    apiFetch<{ isGitRepo: boolean; files: GitChangedFile[] }>(
+      `/api/ide/git/changes?workspace=${encodeURIComponent(workspace)}`
+    ),
+  getGitDiff: (workspace: string, filePath: string) =>
+    apiFetch<{ relativePath: string; original: string; modified: string; language: string }>(
+      `/api/ide/git/diff?workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(filePath)}`
+    ),
+  listSnippets: () => apiFetch<{ snippets: PromptSnippet[] }>('/api/snippets'),
+  addSnippet: (title: string, content: string) =>
+    apiFetch<{ snippet: PromptSnippet }>('/api/snippets', {
+      method: 'POST',
+      body: JSON.stringify({ title, content }),
+    }),
+  deleteSnippet: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/snippets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  reorderSnippets: (ids: string[]) =>
+    apiFetch<{ ok: boolean }>('/api/snippets/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
+  listSlashCommands: () =>
+    apiFetch<{ commands: CustomSlashCommand[]; orderByCli?: Record<string, string[]> }>('/api/slash-commands'),
+  addSlashCommand: (cli: CliId | 'all', cmd: string, desc: string) =>
+    apiFetch<{ command: CustomSlashCommand }>('/api/slash-commands', {
+      method: 'POST',
+      body: JSON.stringify({ cli, cmd, desc }),
+    }),
+  deleteSlashCommand: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/slash-commands/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  reorderSlashCommands: (cli: CliId, keys: string[]) =>
+    apiFetch<{ ok: boolean }>('/api/slash-commands/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ cli, keys }),
+    }),
+  issueWsTicket: (sessionId: string) =>
+    apiFetch<{ ticket: string }>('/api/ws-ticket', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
+    }),
+  shutdownServer: () =>
+    apiFetch<{ ok: boolean }>('/api/shutdown', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+};

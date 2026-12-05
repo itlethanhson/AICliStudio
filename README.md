@@ -1,0 +1,261 @@
+# AICliStudio
+
+> **Local Web Studio cho Codex CLI, Claude Code CLI và Antigravity CLI (`agy`)** — kết hợp Terminal thực (`node-pty` / ConPTY + `xterm.js`), Smart Prompt Composer, Shadow Git `/undo`, Shared Context Handoff, và trình duyệt file + so sánh Git Diff bằng Monaco Editor cục bộ.
+
+---
+
+## 1. Công nghệ sử dụng (Tech Stack)
+
+Dự án được tổ chức theo mô hình **npm workspaces** gồm 3 package: `shared`, `server`, `client`.
+
+| Thành phần | Công nghệ / Thư viện | Phiên bản / Ghi chú |
+| :--- | :--- | :--- |
+| **Runtime & Ngôn ngữ** | Node.js, TypeScript | `Node >= 22.0.0`, `TypeScript ^5.7.2` |
+| **Backend HTTP & WS** | Express, `ws` | `express ^4.21.2`, `ws ^8.18.0` (chỉ bind `127.0.0.1:3456`) |
+| **Terminal & PTY** | `node-pty`, `@xterm/headless`, `@xterm/addon-serialize` | ConPTY trên Windows, lưu state màn hình VT trên server để replay khi reconnect |
+| **Frontend UI** | React, Vite | `react ^19.0.0`, `vite ^6.0.3` |
+| **Frontend Terminal** | `@xterm/xterm`, `addon-fit`, `addon-search`, `addon-web-links`, `addon-webgl` | `^5.5.0`, GPU WebGL renderer + fallback DOM, cuộn mượt & resize động |
+| **Code & Diff Editor** | `@monaco-editor/react`, `monaco-editor` | `^4.7.0` / `^0.58.0`, lazy-load (`React.lazy`) + Vite `?worker` cục bộ (không CDN) |
+| **Kiểm thử (Testing)** | Vitest | `vitest ^2.1.8` (15 test files, 46 unit & integration tests) |
+
+---
+
+## 2. Cấu trúc thư mục
+
+```text
+AICliStudio/
+├── shared/src/
+│   └── protocol.ts                 # Kiểu dữ liệu & WebSocket/HTTP protocol dùng chung
+├── server/src/
+│   ├── index.ts                    # Khởi động HTTP + WS server, auth token, PID runtime file
+│   ├── config/config.ts            # Cấu hình mặc định (~/.aiclistudio/config.json) & env whitelist
+│   ├── security/
+│   │   ├── auth.ts                 # Bearer token, Origin check, WS one-time ticket (TTL 30s)
+│   │   └── workspaceGuard.ts       # Chặn path traversal, kiểm tra realpath trong workspace
+│   ├── pty/
+│   │   ├── PtySessionManager.ts    # Vòng đời session PTY, attach/detach, takeover, kill
+│   │   ├── HeadlessScreenBuffer.ts # Buffer terminal headless & serialize snapshot khi reconnect
+│   │   ├── processRegistry.ts      # Theo dõi & dọn dẹp tiến trình con khi tắt server
+│   │   └── windowsSpawn.ts         # Spawn tiến trình an toàn trên Windows (không shell injection)
+│   ├── adapters/
+│   │   ├── PtyCliAdapter.ts        # Base adapter chạy CLI qua PTY
+│   │   ├── CodexAdapter.ts         # Adapter cho OpenAI Codex CLI (codex)
+│   │   ├── ClaudeAdapter.ts        # Adapter cho Anthropic Claude Code CLI (claude)
+│   │   ├── AgyAdapter.ts           # Adapter cho Antigravity CLI (agy)
+│   │   └── envBuilder.ts           # Lọc biến môi trường theo BASE_ENV_WHITELIST + passthrough
+│   ├── services/
+│   │   ├── cliSettingsService.ts   # Đọc/ghi cấu hình Claude, Codex, tài khoản/model Agy & test kết nối
+│   │   ├── conversationPortabilityService.ts # Export/Import conversation (.aicli-conv.gz) chuyển máy
+│   │   ├── ideService.ts           # Cây thư mục, đọc/ghi file & Git diff (qua WorkspaceGuard)
+│   │   ├── shadowGitService.ts     # Shadow Git repo ngoài workspace phục vụ /undo
+│   │   ├── fileSearchService.ts    # Tìm nhanh file trong workspace cho @mention
+│   │   ├── attachmentService.ts    # Lưu ảnh dán/kéo thả vào thư mục tạm của session
+│   │   ├── snippetService.ts       # Quản lý thư viện prompt snippets
+│   │   ├── sharedContextService.ts # Quản lý Shared Rules & Handoff giữa các CLI
+│   │   └── persistentContextService.ts # Lưu Project Memory, lịch sử lệnh & preferences
+│   ├── http/
+│   │   ├── routes.ts               # Toàn bộ REST API (/api/*)
+│   │   └── static.ts               # Phục vụ client build & thiết lập Content-Security-Policy
+│   └── ws/WsGateway.ts             # Cổng WebSocket realtime (stdin, stdout, replay, resize)
+├── client/src/
+│   ├── App.tsx                     # Shell chính, Topbar, Workspace/CLI/Model controls, Split view
+│   ├── api.ts                      # Typed HTTP client tự gắn Bearer token
+│   ├── terminal/
+│   │   ├── TerminalView.tsx        # Component xterm.js kết nối WS & xử lý replay/takeover
+│   │   └── terminalSettings.ts     # Tùy chỉnh font, cỡ chữ, cursor, scrollback
+│   └── components/
+│       ├── SmartPromptComposer.tsx # Ô nhập lệnh thông minh (@file, /slash, dán ảnh, snippets)
+│       ├── StructuredLogPanel.tsx  # Chế độ thẻ sự kiện có cấu trúc (Command, File, Error, Success)
+│       ├── CommandPaletteModal.tsx # Bảng lệnh nhanh Ctrl+K tìm kiếm & kích hoạt tính năng
+│       ├── CodeWorkspaceDrawer.tsx # Drawer Code & Git Diff (lazy-load Monaco Editor + local workers)
+│       ├── CliSettingsModal.tsx    # Cài đặt API Key, Model, Tài khoản Agy, Hạn mức & Test kết nối
+│       ├── SharedContextModal.tsx  # Quản lý Rules dùng chung & Handoff ngữ cảnh
+│       ├── TerminalSettingsModal.tsx
+│       ├── WorkspacePickerModal.tsx
+│       ├── PillSelect.tsx / ConfirmModal.tsx / Icons.tsx
+│   └── types/
+│       └── workspaceTabs.ts        # Quản lý state Multi-Tab, Split View & Session Resume
+│   └── utils/
+│       └── structuredLogParser.ts  # Tách ANSI & phân loại dòng stdout thành Structured Cards
+└── tests/
+    ├── unit/                       # auth, cliSettings, conversationPortability,
+    │                               # conversationWorkspaceFilter, handoffErrorClassification,
+    │                               # headlessReplay, ideService, milestone2, persistentContext,
+    │                               # protocol, shadowGit, sharedContext, structuredLogParser,
+    │                               # workspaceGuard
+    └── integration/                # ws-lifecycle.test.ts (attach, replay, takeover, auth reject)
+```
+
+---
+
+## 3. Tính năng chính
+
+### 3.1. Điều phối đa CLI AI (Multi-CLI Studio)
+- Hỗ trợ chuyển đổi mượt mà giữa **Codex CLI (`codex`)**, **Claude Code CLI (`claude`)** và **Antigravity CLI (`agy`)**.
+- Chọn **Permission Mode** (`default`, `auto-edit`, `full-auto` / bypass) và **Reasoning Effort** (`default`, `low`, `medium`, `high`) trực tiếp trên giao diện.
+- Tự động phát hiện trạng thái cài đặt và phiên bản của từng CLI trên máy (`GET /api/cli/status`).
+
+### 3.2. Terminal thực, Multi-Tab, Split View & Khôi phục phiên (PTY + Replay)
+- Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, hỗ trợ tối đa 4 phiên song song), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
+- **Multi-Tab & Split View**: Thanh **Tab Bar** cho phép mở nhiều tab (`+ Tab`), chuyển qua lại không mất kết nối nền, và bật **Split View** để làm việc song song 2 khung cạnh nhau.
+- **Session Resume**: Tự động lưu bố cục tab, Split View và `sessionId` vào `localStorage`, đối soát với server khi tải lại trang để kết nối lại đúng buffer đang chạy.
+- **Restart 1-click**: Nút `Restart` trên Topbar tự động `Kill` phiên PTY cũ và `Start` phiên mới để nạp lại biến môi trường và cấu hình; nếu bước Handoff lỗi, phiên PTY đang chạy vẫn được bảo toàn.
+- **Headless Screen Buffer**: Server duy trì bản sao màn hình terminal bằng `@xterm/headless` và **replay** tức thì về trình duyệt khi F5 hoặc Reconnect.
+- Hỗ trợ cơ chế **Single Active Client / Takeover** khi mở ở tab mới.
+
+### 3.3. Smart Prompt Composer (Soạn thảo thông minh)
+- Hỗ trợ nhập prompt đa dòng, gửi qua WebSocket xuống PTY của CLI đang chạy.
+- **`@` File Mention**: Gõ `@` để tìm và chèn đường dẫn file trong workspace (`fileSearchService`, tự bỏ qua `node_modules`, `.git`, `dist`...).
+- **Dán / Đính kèm ảnh**: Dán trực tiếp ảnh (`Ctrl+V`) hoặc chọn file để lưu tạm vào session và chèn đường dẫn cho CLI đọc.
+- **Slash Commands tích hợp**:
+  - `/undo`: Hoàn tác thay đổi mã nguồn về checkpoint gần nhất thông qua **Shadow Git**.
+  - `/compact`, `/clear`, `/reset`: Gửi lệnh tối ưu hoặc làm mới ngữ cảnh.
+  - `/snippet`: Chèn nhanh mẫu prompt tái sử dụng (`snippetService`).
+
+### 3.4. Shadow Git Checkpoints (`/undo` an toàn)
+- Tự động tạo kho Git ẩn tại `~/.aiclistudio/shadows/<sessionId>` tách biệt hoàn toàn khỏi `.git` gốc của dự án.
+- Mỗi checkpoint chụp lại trạng thái working tree trước/sau khi agent sửa code, cho phép `/undo` quay lại ngay cả khi dự án không dùng Git hoặc chưa commit.
+
+### 3.5. Shared Context, Persistent Memory & Agy Handoff
+- **Project Memory & Command History**: Lưu ghi chú dự án, preferences và lịch sử lệnh theo workspace/session (`persistentContextService`).
+- **Shared Rules & Handoff**: Chia sẻ quy tắc chung và tạo gói **Handoff** (kể cả trích xuất ngữ cảnh từ hội thoại Antigravity `agy`) để chuyển tiếp việc giữa Codex, Claude và Agy mà không phải giải thích lại từ đầu.
+
+### 3.6. Cài đặt API, Tài khoản Agy, Hạn mức & Test kết nối
+- Giao diện **CLI & API Settings** (`CliSettingsModal.tsx`):
+  - Cấu hình trực tiếp **Claude** (`~/.claude/settings.json`: Base URL, Auth Token, Model) và **Codex** (`~/.codex/auth.json`, `~/.codex/config.toml`: API Key, Model, Base URL).
+  - Hiển thị **Tài khoản Agy (Google)** đang đăng nhập, chọn **Model Agy**, theo dõi **Hạn mức tuần/giờ & thời gian reset**.
+  - Nút **Test kết nối** (`POST /api/cli/test`) kiểm tra trực tiếp CLI/API với `stdin` đóng (`stdio: ['ignore', 'pipe', 'pipe']`) để tránh treo CLI.
+  - **Tự động Passthrough `env_key`**: `envBuilder.ts` tự đọc các `env_key` khai báo trong `~/.codex/config.toml` (như `HHTECH_API_KEY`), lấy từ `process.env` hoặc dự phòng từ `~/.codex/.env` mà không làm rò rỉ biến ngoài whitelist.
+  - **Chọn & Di chuyển Conversation Antigravity (`agy` / `claude` / `codex`)**:
+    - Menu **Chat** đồng bộ danh sách conversation từ `agy` CLI + `conversation_summaries.db` + trạng thái ghim (`agyhub_summaries_proto.pb`), phân nhóm **Pinned Conversations** / **Conversations**, hỗ trợ tìm kiếm nhanh và lọc chính xác theo đường dẫn workspace chuẩn hóa (`normalizeWorkspacePath`).
+    - Hỗ trợ chọn conversation cho cả **Agy** (`--conversation <id>`) lẫn **Claude / Codex** (tự động trích xuất Handoff vào `.agents/context_handoff.md` và gửi prompt đọc tiếp); nếu gặp `AGY_CONVERSATION_NOT_FOUND`, tự làm mới danh sách và hỏi người dùng chọn phiên mới hoặc hủy an toàn.
+    - **Export / Import Conversation (Đơn lẻ & Batch Pinned)**: Trong **Cài đặt -> Tab Agy**, cho phép xuất từng conversation hoặc **`Export Pinned`** toàn bộ hội thoại đã ghim thành file `.aicli-conv.gz` để import sang máy tính khác an toàn.
+
+### 3.7. Code Explorer & Git Diff Viewer (Monaco Editor cục bộ)
+- Bấm nút **Code** trên Topbar để mở **CodeWorkspaceDrawer** chia đôi màn hình cùng Terminal:
+  - **Tab Files**: Duyệt cây thư mục workspace, mở file với syntax highlighting, chỉnh sửa và lưu nhanh bằng `Ctrl+S`.
+  - **Tab Git Diff**: Liệt kê các file đã thay đổi (`git status`) và xem so sánh trực quan bằng Monaco `DiffEditor` (bản gốc vs bản sửa).
+- **Lazy Loading, Local Workers & Manual Chunks**: Bundle toàn bộ `monaco-editor` + 5 web workers (`editor`, `json`, `css`, `html`, `ts`) vào `dist/assets/` và tải lười bằng `React.lazy`, tuân thủ hoàn toàn CSP nội bộ. `client/vite.config.ts` tách riêng 3 vendor chunks (`react-vendor`, `xterm-vendor`, `monaco-vendor`) giúp `index.js` chỉ còn ~95 kB và trình duyệt cache độc lập các thư viện lớn.
+
+### 3.8. Structured Mode & Command Palette (`Ctrl+K`)
+- **Structured Mode**: Bấm nút **`Structured`** trên Topbar để chuyển sang chế độ thẻ sự kiện có cấu trúc (`Command`, `File`, `Error`, `Success`, `Output`) kèm bộ lọc, tìm kiếm log và `Auto-scroll`; `TerminalView` vẫn giữ kết nối nền nên không làm ngắt phiên PTY.
+- **Command Palette (`Ctrl+K` / `Cmd+K`)**: Hoạt động toàn cục (kể cả khi đang focus trong `xterm.js`), hỗ trợ tìm nhanh và thực thi bằng bàn phím (`↑`/`↓`/`Enter`/`Esc`) cho mọi thao tác View, Session, CLI, Settings và Slash commands.
+
+---
+
+## 4. Luồng xử lý cốt lõi (Processing Flows)
+
+### 4.1. Luồng khởi động & Xác thực kết nối (Auth & WebSocket Ticket)
+Server chỉ lắng nghe tại `127.0.0.1:3456` và tạo Bearer Token ngẫu nhiên theo từng phiên chạy.
+
+```mermaid
+sequenceDiagram
+    participant C as Client (React)
+    participant H as HTTP Server (Express)
+    participant A as Auth Guard
+    participant W as WsGateway
+
+    C->>H: GET / (kèm token trong session/bootstrap)
+    C->>H: POST /api/ws-ticket (Header: Authorization Bearer + Origin)
+    H->>A: Kiểm tra Bearer Token & Origin allowlist
+    A-->>H: Cấp one-time ticket (TTL 30s)
+    H-->>C: { ticket }
+    C->>W: WS Upgrade /ws?ticket=...&sessionId=...
+    W->>A: Tiêu thụ one-time ticket & kiểm tra Origin
+    A-->>W: Hợp lệ (ticket bị hủy ngay sau 1 lần dùng)
+    W-->>C: Gửi snapshot replay từ HeadlessScreenBuffer
+```
+
+### 4.2. Luồng chạy CLI & Tương tác Terminal (PTY Lifecycle)
+
+```mermaid
+flowchart LR
+    UI["TerminalView / SmartPromptComposer"] -->|WS stdin / resize| WS["WsGateway"]
+    WS --> PM["PtySessionManager"]
+    PM -->|Spawn an toàn| AD["CliAdapter (Codex / Claude / Agy)"]
+    AD -->|envBuilder + windowsSpawn| PTY["node-pty (ConPTY)"]
+    PTY -->|stdout / ANSI stream| HSB["HeadlessScreenBuffer (@xterm/headless)"]
+    PTY -->|stdout realtime| WS
+    HSB -->|Serialize snapshot khi reconnect| WS
+    WS -->|Render| UI
+```
+
+### 4.3. Luồng bảo vệ Workspace & IDE / Shadow Git (`/api/ide/*` & `/undo`)
+
+```mermaid
+flowchart TD
+    REQ["Request: /api/ide/file, /api/ide/tree, /api/ide/git/*"] --> WG["WorkspaceGuard"]
+    WG -->|realpathSync + kiểm tra nằm trong workspaceRoot| CHECK{"Hợp lệ?"}
+    CHECK -- "Không (../, symlink thoát ngoài)" --> DENY["403 Forbidden / Reject"]
+    CHECK -- "Có" --> SVC["ideService / shadowGitService"]
+    SVC -->|Đọc/Ghi <= 512 KiB, chặn binary| FS["Workspace Files / Git / Shadow Repo"]
+```
+
+---
+
+## 5. Mô hình bảo mật (Security Model)
+
+1. **Localhost Binding & Bearer Auth**: Server chỉ bind `127.0.0.1`, mọi API đều yêu cầu `Authorization: Bearer <token>` (lưu tại `~/.aiclistudio/run/<pid>.json`).
+2. **Strict Origin & One-Time WS Ticket**: Chặn CSRF/Cross-Site WebSocket Hijacking bằng kiểm tra `Origin` header và vé WebSocket dùng 1 lần (hết hạn sau 30 giây).
+3. **Content Security Policy (CSP)**: Thiết lập tại `server/src/http/static.ts`:
+   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; frame-ancestors 'none'`
+4. **WorkspaceGuard**: Chuẩn hóa `realpath` (tương thích đường dẫn ngắn 8.3 trên Windows) để chặn mọi hành vi path traversal (`../`) hoặc symlink vượt ra ngoài thư mục dự án.
+5. **Env Whitelist**: `envBuilder.ts` chỉ truyền các biến hệ thống thiết yếu (`BASE_ENV_WHITELIST`) và các key API được khai báo trong `envPassthrough` (`OPENAI_API_KEY`, `CODEX_HOME`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) xuống tiến trình CLI con.
+
+---
+
+## 6. Danh sách REST API (`/api`)
+
+| Nhóm | Method & Endpoint | Chức năng |
+| :--- | :--- | :--- |
+| **Config** | `GET /api/config`, `PUT /api/config/preferences` | Lấy cấu hình & cập nhật tùy chọn mặc định |
+| **CLI & Settings** | `GET /api/cli/status`, `GET /api/cli/settings` | Kiểm tra CLI có sẵn & đọc cấu hình hiện tại |
+| | `PUT /api/cli/settings/claude`, `PUT /api/cli/settings/codex` | Lưu cài đặt Claude / Codex |
+| | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
+| | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
+| | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
+| | `POST /api/cli/test` | Kiểm tra kết nối tới CLI / nhà cung cấp |
+| **Filesystem** | `GET /api/fs/git-branch`, `GET /api/fs/dirs` | Lấy nhánh Git hiện tại & duyệt thư mục chọn workspace |
+| **Sessions & PTY** | `GET /api/sessions`, `POST /api/sessions`, `DELETE /api/sessions/:id` | Liệt kê, khởi tạo & tắt phiên CLI |
+| | `GET /api/sessions/:id/files`, `POST /api/sessions/:id/attachments` | Tìm file `@mention` & tải ảnh đính kèm |
+| **Shadow Git** | `GET /api/sessions/:id/checkpoints`, `POST /.../checkpoints`, `POST /.../undo` | Quản lý checkpoint & hoàn tác `/undo` |
+| **Shared Context** | `GET /api/sessions/:id/shared-context`, `POST /.../rules`, `POST /.../handoff`, `POST /.../handoff-from-agy` | Quản lý Shared Rules & tạo Handoff giữa các CLI |
+| **Snippets** | `GET /api/snippets`, `POST /api/snippets`, `DELETE /api/snippets/:id` | Quản lý thư viện prompt snippets |
+| **Memory** | `GET /api/context`, `PUT /api/context/memory`, `PUT /api/context/settings`, `GET/DELETE /api/context/history/:sessionId` | Quản lý bộ nhớ dự án & lịch sử lệnh |
+| **IDE & Git Diff** | `GET /api/ide/tree`, `GET /api/ide/file`, `PUT /api/ide/file` | Duyệt cây thư mục, đọc & lưu file trong workspace |
+| | `GET /api/ide/git/changes`, `GET /api/ide/git/diff` | Lấy danh sách file thay đổi & nội dung so sánh Diff |
+| **System** | `POST /api/ws-ticket`, `POST /api/shutdown` | Cấp vé kết nối WebSocket & tắt server an toàn |
+
+---
+
+## 7. Hướng dẫn cài đặt & chạy dự án
+
+### Yêu cầu hệ thống
+- **Node.js** `>= 22.0.0` (khuyến nghị Node 22/24 LTS).
+- Đã cài đặt ít nhất một trong các CLI: `codex`, `claude`, hoặc `agy` trong `PATH`.
+- Trên Windows: cần công cụ build C++ cho `node-pty` nếu cài mới từ source.
+
+### Cài đặt & Build
+```bash
+# 1. Cài đặt toàn bộ dependencies cho các workspaces
+npm install
+
+# 2. Build shared -> server -> client
+npm run build
+```
+
+### Chạy ứng dụng
+```bash
+# Chạy bản production (mặc định http://127.0.0.1:3456)
+npm start
+
+# Hoặc chạy chế độ phát triển (2 terminal song song)
+npm run dev:server
+npm run dev:client
+```
+
+### Chạy kiểm thử (Tests)
+```bash
+npm test
+```
+Bộ test sử dụng **Vitest** (`tests/unit/*` và `tests/integration/ws-lifecycle.test.ts`), kiểm tra từ bảo mật `auth`, `WorkspaceGuard`, `HeadlessScreenBuffer` replay, `ShadowGitService` (`/undo`), `cliSettings`, `ideService`, đến vòng đời WebSocket PTY thực tế.

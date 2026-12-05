@@ -1,0 +1,763 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import express, { type Router } from 'express';
+import { isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
+import type { PtySessionManager } from '../pty/PtySessionManager.js';
+import type { AuthService } from '../security/auth.js';
+import type { WorkspaceGuard } from '../security/workspaceGuard.js';
+import { saveImageAttachment } from '../services/attachmentService.js';
+import {
+  AgyHandoffError,
+  exportAgyConversationToHandoff,
+  getAgyAccountStatus,
+  getCliSettingsView,
+  listAgyConversations,
+  listAgyModels,
+  saveClaudeSettings,
+  saveCodexSettings,
+  testCliConnection,
+} from '../services/cliSettingsService.js';
+import {
+  exportConversationBundle,
+  exportPinnedConversationsBatch,
+  importConversationBundle,
+} from '../services/conversationPortabilityService.js';
+import { searchWorkspaceFiles } from '../services/fileSearchService.js';
+import {
+  getGitChangedFiles,
+  getGitFileDiffContent,
+  listWorkspaceTree,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+} from '../services/ideService.js';
+import {
+  deleteAllHistorySessions,
+  deleteHistorySession,
+  getHistoryTranscript,
+  getProjectContext,
+  saveProjectContext,
+  setHistoryEnabled,
+} from '../services/persistentContextService.js';
+import { createCheckpoint, getCheckpointStatus, undoCheckpoint } from '../services/shadowGitService.js';
+import { getSharedContext, saveAndSyncRules, saveHandoffFile } from '../services/sharedContextService.js';
+import {
+  addCustomSlashCommand,
+  addCustomSnippet,
+  deleteCustomSlashCommand,
+  deleteCustomSnippet,
+  getSlashOrderByCli,
+  listCustomSlashCommands,
+  listSnippets,
+  reorderSlashCommands,
+  reorderSnippets,
+} from '../services/snippetService.js';
+
+const VALID_CLIS: CliId[] = ['codex', 'claude', 'agy'];
+const execFileAsync = promisify(execFile);
+
+export function createApiRouter(deps: {
+  auth: AuthService;
+  guard: WorkspaceGuard;
+  sessions: PtySessionManager;
+  onShutdownRequested: () => void;
+}): Router {
+  const router = express.Router();
+  router.use('/sessions/:id/attachments', express.json({ limit: '15mb' }));
+  router.use('/cli/agy/conversations/import', express.json({ limit: '50mb' }));
+  router.use(express.json({ limit: '128kb' }));
+  router.use(deps.auth.requireHttpAuth);
+
+  router.get('/config', (_req, res) => {
+    const cfg = loadConfig();
+    res.json({
+      recentWorkspaces: cfg.recentWorkspaces,
+      allowedRoots: cfg.allowedRoots,
+      defaultCli: cfg.defaultCli,
+      defaultPermissionMode: cfg.defaultPermissionMode,
+      defaultReasoningEffort: cfg.defaultReasoningEffort,
+      defaultAgyModel: cfg.defaultAgyModel,
+    });
+  });
+
+  router.put('/config/preferences', (req, res) => {
+    const body = (req.body ?? {}) as {
+      cli?: CliId;
+      permissionMode?: PermissionMode;
+      reasoningEffort?: ReasoningEffort;
+      agyModel?: string;
+    };
+    const validPerms: PermissionMode[] = ['default', 'full-access'];
+    const validEfforts: ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh'];
+    const next = saveCliPreferences({
+      defaultCli: body.cli && VALID_CLIS.includes(body.cli) ? body.cli : undefined,
+      defaultPermissionMode: body.permissionMode && validPerms.includes(body.permissionMode) ? body.permissionMode : undefined,
+      defaultReasoningEffort: body.reasoningEffort && validEfforts.includes(body.reasoningEffort) ? body.reasoningEffort : undefined,
+      defaultAgyModel: typeof body.agyModel === 'string' ? body.agyModel.trim() : undefined,
+    });
+    res.json({
+      defaultCli: next.defaultCli,
+      defaultPermissionMode: next.defaultPermissionMode,
+      defaultReasoningEffort: next.defaultReasoningEffort,
+      defaultAgyModel: next.defaultAgyModel,
+    });
+  });
+
+  router.get('/cli/status', async (_req, res) => {
+    const [codex, claude, agy] = await Promise.all([
+      deps.sessions.getAdapter('codex')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
+      deps.sessions.getAdapter('claude')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
+      deps.sessions.getAdapter('agy')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
+    ]);
+    res.json({ codex, claude, agy });
+  });
+
+  router.get('/cli/settings', (_req, res) => {
+    res.json(getCliSettingsView());
+  });
+
+  router.put('/cli/settings/claude', (req, res) => {
+    try {
+      res.json({ claude: saveClaudeSettings(req.body ?? {}) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.put('/cli/settings/codex', (req, res) => {
+    try {
+      res.json({ codex: saveCodexSettings(req.body ?? {}) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/cli/agy/account', async (_req, res) => {
+    res.json(await getAgyAccountStatus());
+  });
+
+  router.get('/cli/agy/models', async (_req, res) => {
+    res.json({ models: await listAgyModels() });
+  });
+
+  router.get('/cli/agy/conversations', async (req, res) => {
+    const rawWorkspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const includeAll = req.query.includeAll === 'true' || req.query.includeAll === '1';
+
+    let workspace = '';
+    if (rawWorkspace && !includeAll) {
+      const validation = deps.guard.validateWorkspaceRoot(rawWorkspace);
+      if (!validation.ok) {
+        res.status(403).json({ error: validation.reason });
+        return;
+      }
+      workspace = validation.realPath;
+    }
+
+    res.json({
+      conversations: await listAgyConversations({
+        workspace: workspace || undefined,
+        includeAll,
+      }),
+    });
+  });
+
+  router.get('/cli/agy/conversations/export-pinned', async (req, res) => {
+    const rawWorkspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    let workspace: string | undefined;
+    if (rawWorkspace) {
+      const validation = deps.guard.validateWorkspaceRoot(rawWorkspace);
+      if (!validation.ok) {
+        res.status(403).json({ error: validation.reason });
+        return;
+      }
+      workspace = validation.realPath;
+    }
+    try {
+      const result = await exportPinnedConversationsBatch({ workspace });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'NO_PINNED_CONVERSATIONS_FOUND' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.get('/cli/agy/conversations/:id/export', async (req, res) => {
+    try {
+      const result = await exportConversationBundle(req.params.id);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'CONVERSATION_DATA_NOT_FOUND' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.post('/cli/agy/conversations/import', (req, res) => {
+    const { dataBase64 } = (req.body ?? {}) as { dataBase64?: string };
+    if (!dataBase64 || typeof dataBase64 !== 'string') {
+      res.status(400).json({ error: 'MISSING_BUNDLE_DATA' });
+      return;
+    }
+    try {
+      const result = importConversationBundle(dataBase64);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof AgyHandoffError) {
+        res.status(err.statusCode).json({ error: err.code, code: err.code, message: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.post('/cli/agy/conversations/:id/prepare-handoff', async (req, res) => {
+    const { workspacePath } = (req.body ?? {}) as { workspacePath?: string };
+    const validation = deps.guard.validateWorkspaceRoot(workspacePath ?? '');
+    if (!validation.ok) {
+      res.status(403).json({ error: validation.reason });
+      return;
+    }
+    try {
+      const result = await exportAgyConversationToHandoff(
+        req.params.id,
+        validation.realPath,
+        deps.guard
+      );
+      res.json(result);
+    } catch (err) {
+      if (err instanceof AgyHandoffError) {
+        res.status(err.statusCode).json({ error: err.code, code: err.code, message: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.post('/cli/test', async (req, res) => {
+    const { cli, model } = (req.body ?? {}) as { cli?: CliId; model?: string };
+    if (!cli || !VALID_CLIS.includes(cli)) {
+      res.status(400).json({ error: 'INVALID_CLI' });
+      return;
+    }
+    res.json(await testCliConnection(cli, model));
+  });
+
+  router.get('/fs/git-branch', async (req, res) => {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    if (!rawPath) {
+      res.json({ branch: null });
+      return;
+    }
+    const validation = deps.guard.validateWorkspaceRoot(rawPath);
+    if (!validation.ok) {
+      res.json({ branch: null });
+      return;
+    }
+    try {
+      const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: validation.realPath,
+        timeout: 1500,
+      });
+      res.json({ branch: stdout.trim() || null });
+    } catch {
+      res.json({ branch: null });
+    }
+  });
+
+  // Directory-only browser for workspace selection
+  router.get('/fs/dirs', (req, res) => {
+    let rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    rawPath = rawPath.replace(/^["']|["']$/g, '');
+    if (/^[a-zA-Z]:$/.test(rawPath)) {
+      rawPath = `${rawPath}\\`;
+    }
+    const resolved = rawPath ? path.resolve(rawPath) : process.cwd();
+
+    if (!fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'PATH_NOT_FOUND' });
+      return;
+    }
+
+    const drives: string[] = [];
+    for (let code = 67; code <= 90; code++) {
+      const drv = `${String.fromCharCode(code)}:\\`;
+      if (fs.existsSync(drv)) drives.push(drv);
+    }
+
+    try {
+      const entries = fs.readdirSync(resolved, { withFileTypes: true });
+      const dirs = entries
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => ({
+          name: e.name,
+          fullPath: path.join(resolved, e.name),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      const parent = path.dirname(resolved);
+      res.json({
+        current: resolved,
+        parent: parent !== resolved ? parent : null,
+        drives,
+        dirs,
+      });
+    } catch {
+      res.status(403).json({ error: 'READ_DIR_FAILED' });
+    }
+  });
+
+  router.get('/sessions', (_req, res) => {
+    res.json({ sessions: deps.sessions.listSessions() });
+  });
+
+  router.post('/sessions', async (req, res) => {
+    const body = req.body as {
+      cli?: CliId;
+      workspacePath?: string;
+      cols?: number;
+      rows?: number;
+      model?: string;
+      permissionMode?: PermissionMode;
+      reasoningEffort?: ReasoningEffort;
+      conversationId?: string;
+    };
+    const cfg = loadConfig();
+    const cli: CliId = body.cli && VALID_CLIS.includes(body.cli) ? body.cli : cfg.defaultCli;
+
+    const cols = isValidResize(body.cols, body.rows) ? body.cols! : 100;
+    const rows = isValidResize(body.cols, body.rows) ? body.rows! : 30;
+
+    const validation = deps.guard.validateWorkspaceRoot(body.workspacePath ?? '');
+    if (!validation.ok) {
+      res.status(403).json({ error: validation.reason });
+      return;
+    }
+
+    const permissionMode = body.permissionMode ?? cfg.defaultPermissionMode;
+    const reasoningEffort = body.reasoningEffort ?? cfg.defaultReasoningEffort;
+    const model = body.model ?? (cli === 'agy' && cfg.defaultAgyModel ? cfg.defaultAgyModel : undefined);
+    const trimmedConv = body.conversationId?.trim();
+    if (trimmedConv && !/^[0-9a-f-]{36}$/i.test(trimmedConv)) {
+      res.status(400).json({ error: 'INVALID_CONVERSATION_ID' });
+      return;
+    }
+    const resume = cli === 'agy' && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
+
+    try {
+      const info = deps.sessions.createSession(cli, validation.realPath, cols, rows, {
+        model,
+        permissionMode,
+        reasoningEffort,
+        resume,
+      });
+      saveRecentWorkspace(validation.realPath);
+      saveCliPreferences({
+        defaultCli: cli,
+        defaultPermissionMode: permissionMode,
+        defaultReasoningEffort: reasoningEffort,
+      });
+      res.status(201).json({ session: info });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MAX_SESSIONS_REACHED') {
+        res.status(409).json({ error: 'MAX_SESSIONS_REACHED' });
+        return;
+      }
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  router.delete('/sessions/:id', (req, res) => {
+    const ok = deps.sessions.killSession(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/sessions/:id/files', (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const files = searchWorkspaceFiles(session.workspaceRoot, q, 25);
+    res.json({ files });
+  });
+
+  router.post('/sessions/:id/attachments', (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const saved = saveImageAttachment(session.workspaceRoot, deps.guard, req.body ?? {});
+      res.status(201).json(saved);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = msg === 'IMAGE_TOO_LARGE' ? 413 : msg === 'UNSUPPORTED_IMAGE_TYPE' || msg === 'EMPTY_IMAGE_DATA' ? 400 : 403;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  router.get('/sessions/:id/checkpoints', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const status = await getCheckpointStatus(session.workspaceRoot, deps.guard);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/checkpoints', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const { label } = (req.body ?? {}) as { label?: string };
+      const result = await createCheckpoint(session.workspaceRoot, deps.guard, label);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/undo', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const result = await undoCheckpoint(session.workspaceRoot, deps.guard);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/sessions/:id/shared-context', (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      res.json(getSharedContext(session.workspaceRoot, deps.guard));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/shared-context/rules', (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const { content, forceOverwrite } = (req.body ?? {}) as { content?: string; forceOverwrite?: boolean };
+    if (typeof content !== 'string') {
+      res.status(400).json({ error: 'INVALID_RULES_CONTENT' });
+      return;
+    }
+    try {
+      res.json(saveAndSyncRules(session.workspaceRoot, deps.guard, content, Boolean(forceOverwrite)));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/shared-context/handoff', (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const { content } = (req.body ?? {}) as { content?: string };
+    if (typeof content !== 'string') {
+      res.status(400).json({ error: 'INVALID_HANDOFF_CONTENT' });
+      return;
+    }
+    try {
+      res.json(saveHandoffFile(session.workspaceRoot, deps.guard, content));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/shared-context/handoff-from-agy', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const { conversationId } = (req.body ?? {}) as { conversationId?: string };
+    if (!conversationId) {
+      res.status(400).json({ error: 'MISSING_CONVERSATION_ID' });
+      return;
+    }
+    try {
+      res.json(await exportAgyConversationToHandoff(conversationId, session.workspaceRoot, deps.guard));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/snippets', (_req, res) => {
+    res.json({ snippets: listSnippets() });
+  });
+
+  router.post('/snippets', (req, res) => {
+    const { title, content } = (req.body ?? {}) as { title?: string; content?: string };
+    try {
+      const snippet = addCustomSnippet(title ?? '', content ?? '');
+      res.status(201).json({ snippet });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/snippets/:id', (req, res) => {
+    const ok = deleteCustomSnippet(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'SNIPPET_NOT_FOUND' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.put('/snippets/reorder', (req, res) => {
+    const { ids } = (req.body ?? {}) as { ids?: string[] };
+    reorderSnippets(Array.isArray(ids) ? ids : []);
+    res.json({ ok: true });
+  });
+
+  router.get('/slash-commands', (_req, res) => {
+    res.json({ commands: listCustomSlashCommands(), orderByCli: getSlashOrderByCli() });
+  });
+
+  router.put('/slash-commands/reorder', (req, res) => {
+    const { cli, keys } = (req.body ?? {}) as { cli?: string; keys?: string[] };
+    reorderSlashCommands(cli ?? 'all', Array.isArray(keys) ? keys : []);
+    res.json({ ok: true });
+  });
+
+  router.post('/slash-commands', (req, res) => {
+    const { cli, cmd, desc } = (req.body ?? {}) as { cli?: string; cmd?: string; desc?: string };
+    try {
+      const command = addCustomSlashCommand(cli ?? 'all', cmd ?? '', desc ?? '');
+      res.status(201).json({ command });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/slash-commands/:id', (req, res) => {
+    const ok = deleteCustomSlashCommand(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'SLASH_COMMAND_NOT_FOUND' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/ws-ticket', (req, res) => {
+    const { sessionId } = (req.body ?? {}) as { sessionId?: string };
+    if (!sessionId || !deps.sessions.getSession(sessionId)) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const ticket = deps.auth.issueWsTicket(sessionId);
+    res.json({ ticket });
+  });
+
+  router.post('/shutdown', (_req, res) => {
+    res.json({ ok: true, message: 'Shutting down server...' });
+    setTimeout(() => {
+      deps.onShutdownRequested();
+    }, 50);
+  });
+
+  // Persistent Context (.aiclistudio/context.md & ~/.aiclistudio/history/)
+  router.get('/context', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(getProjectContext(workspace, deps.guard));
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.put('/context/memory', (req, res) => {
+    const { workspace, content } = (req.body ?? {}) as { workspace?: string; content?: string };
+    if (!workspace || typeof content !== 'string') {
+      res.status(400).json({ error: 'INVALID_REQUEST' });
+      return;
+    }
+    try {
+      res.json(saveProjectContext(workspace, deps.guard, content));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'CONTEXT_MD_TOO_LARGE' ? 413 : 403).json({ error: msg });
+    }
+  });
+
+  router.put('/context/settings', (req, res) => {
+    const { workspace, historyEnabled } = (req.body ?? {}) as { workspace?: string; historyEnabled?: boolean };
+    if (!workspace || typeof historyEnabled !== 'boolean') {
+      res.status(400).json({ error: 'INVALID_REQUEST' });
+      return;
+    }
+    try {
+      res.json({ historyEnabled: setHistoryEnabled(workspace, deps.guard, historyEnabled) });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/context/history/:sessionId', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      const transcript = getHistoryTranscript(workspace, deps.guard, req.params.sessionId);
+      if (transcript === null) {
+        res.status(404).json({ error: 'TRANSCRIPT_NOT_FOUND' });
+        return;
+      }
+      res.json({ transcript });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/context/history', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      const deleted = deleteAllHistorySessions(workspace, deps.guard);
+      res.json({ ok: true, deleted });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/context/history/:sessionId', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      const ok = deleteHistorySession(workspace, deps.guard, req.params.sessionId);
+      if (!ok) {
+        res.status(404).json({ error: 'TRANSCRIPT_NOT_FOUND' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Milestone 4: File Explorer, Monaco Editor & Git Diff (all guarded by workspaceGuard)
+  router.get('/ide/tree', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const relDir = typeof req.query.dir === 'string' ? req.query.dir : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json({ entries: listWorkspaceTree(workspace, deps.guard, relDir) });
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/ide/file', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const relPath = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!workspace || !relPath) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(readWorkspaceFile(workspace, deps.guard, relPath));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = msg === 'FILE_TOO_LARGE' ? 413 : msg === 'PATH_NOT_FOUND' ? 404 : 403;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  router.put('/ide/file', (req, res) => {
+    const { workspace, path: relPath, content } = (req.body ?? {}) as {
+      workspace?: string;
+      path?: string;
+      content?: string;
+    };
+    if (!workspace || !relPath || typeof content !== 'string') {
+      res.status(400).json({ error: 'INVALID_REQUEST' });
+      return;
+    }
+    try {
+      res.json(writeWorkspaceFile(workspace, deps.guard, relPath, content));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'FILE_TOO_LARGE' ? 413 : 403).json({ error: msg });
+    }
+  });
+
+  router.get('/ide/git/changes', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await getGitChangedFiles(workspace, deps.guard));
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/ide/git/diff', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const relPath = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!workspace || !relPath) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await getGitFileDiffContent(workspace, deps.guard, relPath));
+    } catch (err) {
+      res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  return router;
+}

@@ -1,0 +1,490 @@
+import { useEffect, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { PROTOCOL_LIMITS, WS_CLOSE_CODES, type ServerMsg, type SessionState } from '@aiclistudio/shared';
+import { api } from '../api';
+import {
+  ArrowDownIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  SearchIcon,
+  TrashIcon,
+  XIcon,
+} from '../components/Icons';
+import type { TerminalAppearance } from './terminalSettings';
+
+interface TerminalViewProps {
+  sessionId: string;
+  reconnectKey: number;
+  appearance: TerminalAppearance;
+  onStateChange: (state: SessionState) => void;
+  onDimensionsChange?: (cols: number, rows: number) => void;
+  onRegisterSender?: (sender: ((text: string) => void) | null) => void;
+  onOutputChunk?: (text: string) => void;
+  onOpenCommandPalette?: () => void;
+  onExit: (exitCode: number | null) => void;
+  onTakenOver: () => void;
+  onError: (msg: string) => void;
+}
+
+export function TerminalView({
+  sessionId,
+  reconnectKey,
+  appearance,
+  onStateChange,
+  onDimensionsChange,
+  onRegisterSender,
+  onOutputChunk,
+  onOpenCommandPalette,
+  onExit,
+  onTakenOver,
+  onError,
+}: TerminalViewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const term = new Terminal({
+      cursorBlink: appearance.cursorBlink,
+      cursorStyle: appearance.cursorStyle,
+      fontSize: appearance.fontSize,
+      fontFamily: appearance.fontFamily,
+      theme: {
+        background: appearance.background,
+        foreground: appearance.foreground,
+        cursor: appearance.cursor,
+      },
+      scrollback: 20000,
+      smoothScrollDuration: 120,
+      scrollSensitivity: 1.5,
+      fastScrollSensitivity: 5,
+      scrollOnUserInput: true,
+    });
+    termRef.current = term;
+
+    const fitAddon = new FitAddon();
+    fitRef.current = fitAddon;
+    const searchAddon = new SearchAddon();
+    searchRef.current = searchAddon;
+    const webLinksAddon = new WebLinksAddon((_event, uri) => {
+      window.open(uri, '_blank', 'noopener,noreferrer');
+    });
+
+    term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
+    term.loadAddon(webLinksAddon);
+    term.open(container);
+
+    let webglAddon: WebglAddon | null = null;
+    try {
+      webglAddon = new WebglAddon();
+      webglAddon.onContextLoss(() => {
+        webglAddon?.dispose();
+        webglAddon = null;
+      });
+      term.loadAddon(webglAddon);
+    } catch {
+      webglAddon = null;
+    }
+
+    fitAddon.fit();
+    term.focus();
+
+    // Intercept Ctrl+F (Search) and Ctrl+K (Command Palette) inside terminal
+    term.attachCustomKeyEventHandler((ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.type === 'keydown') {
+        const key = ev.key.toLowerCase();
+        if (key === 'f') {
+          setSearchOpen(true);
+          window.setTimeout(() => searchInputRef.current?.focus(), 0);
+          return false;
+        }
+        if (key === 'k') {
+          onOpenCommandPalette?.();
+          return false;
+        }
+      }
+      return true;
+    });
+
+    let ws: WebSocket | null = null;
+    let disposed = false;
+    let pendingBytes = 0;
+    let clientPaused = false;
+    let resizeTimer: number | null = null;
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+
+    const sendBinaryInput = (text: string) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const bytes = encoder.encode(text);
+      const chunkSize = PROTOCOL_LIMITS.PASTE_CHUNK_BYTES;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        ws.send(bytes.slice(offset, offset + chunkSize));
+      }
+    };
+
+    const termDataDisp = term.onData((data) => {
+      sendBinaryInput(data);
+    });
+
+    // Alt+Click moves the CLI input cursor horizontally via Left/Right arrow escapes
+    const handleAltClickMouseDown = (ev: MouseEvent) => {
+      if (!ev.altKey || ev.button !== 0) return;
+      if (term.modes.mouseTrackingMode !== 'none') return;
+      const screenEl = term.element?.querySelector('.xterm-screen') as HTMLElement | null;
+      if (!screenEl) return;
+
+      const rect = screenEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0 || term.cols <= 0 || term.rows <= 0) return;
+
+      const clickCol = Math.max(0, Math.min(term.cols - 1, Math.floor(((ev.clientX - rect.left) / rect.width) * term.cols)));
+      const clickRow = Math.max(0, Math.min(term.rows - 1, Math.floor(((ev.clientY - rect.top) / rect.height) * term.rows)));
+
+      const buf = term.buffer.active;
+      const cursorViewportRow = buf.baseY + buf.cursorY - buf.viewportY;
+      if (cursorViewportRow < 0 || cursorViewportRow >= term.rows) return;
+
+      let canMove = clickRow === cursorViewportRow;
+      if (!canMove) {
+        const startRow = Math.min(cursorViewportRow, clickRow) + 1;
+        const endRow = Math.max(cursorViewportRow, clickRow);
+        canMove = true;
+        for (let r = startRow; r <= endRow; r++) {
+          if (!buf.getLine(buf.viewportY + r)?.isWrapped) {
+            canMove = false;
+            break;
+          }
+        }
+      }
+      if (!canMove) return;
+
+      ev.preventDefault();
+      ev.stopPropagation();
+      term.focus();
+
+      const delta = (clickRow - cursorViewportRow) * term.cols + (clickCol - buf.cursorX);
+      if (delta === 0 || Math.abs(delta) > 500) return;
+      const arrow = delta > 0 ? '\x1b[C' : '\x1b[D';
+      sendBinaryInput(arrow.repeat(Math.abs(delta)));
+    };
+    container.addEventListener('mousedown', handleAltClickMouseDown, { capture: true });
+
+    onRegisterSender?.((promptText: string) => {
+      term.paste(promptText);
+      window.setTimeout(() => {
+        sendBinaryInput('\r');
+        term.focus();
+      }, 40);
+    });
+
+    const sendResize = () => {
+      fitAddon.fit();
+      const dims = fitAddon.proposeDimensions();
+      if (dims && dims.cols >= PROTOCOL_LIMITS.COLS_MIN && dims.rows >= PROTOCOL_LIMITS.ROWS_MIN) {
+        onDimensionsChange?.(dims.cols, dims.rows);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+        }
+      }
+    };
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(sendResize, 50);
+    });
+    resizeObserver.observe(container);
+
+    const connect = async () => {
+      try {
+        const { ticket } = await api.issueWsTicket(sessionId);
+        if (disposed) return;
+
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(ticket)}`;
+        ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+        ws.binaryType = 'arraybuffer';
+
+        ws.onopen = () => {
+          fitAddon.fit();
+        };
+
+        ws.onmessage = (ev) => {
+          if (ev.data instanceof ArrayBuffer) {
+            const chunk = new Uint8Array(ev.data);
+            pendingBytes += chunk.byteLength;
+
+            if (!clientPaused && pendingBytes >= PROTOCOL_LIMITS.CLIENT_HIGH_WATER_BYTES) {
+              clientPaused = true;
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: 'flow', action: 'pause' }));
+              }
+            }
+
+            if (onOutputChunk) {
+              const decoded = decoder.decode(chunk, { stream: true });
+              if (decoded) onOutputChunk(decoded);
+            }
+
+            term.write(chunk, () => {
+              pendingBytes = Math.max(0, pendingBytes - chunk.byteLength);
+              if (clientPaused && pendingBytes <= PROTOCOL_LIMITS.CLIENT_LOW_WATER_BYTES) {
+                clientPaused = false;
+                if (ws && ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: 'flow', action: 'resume' }));
+                }
+              }
+            });
+            return;
+          }
+
+          if (typeof ev.data === 'string') {
+            try {
+              const msg = JSON.parse(ev.data) as ServerMsg;
+              switch (msg.type) {
+                case 'ready':
+                  term.reset();
+                  pendingBytes = 0;
+                  clientPaused = false;
+                  onStateChange(msg.state);
+                  fitAddon.fit();
+                  {
+                    const dims = fitAddon.proposeDimensions();
+                    if (dims) {
+                      onDimensionsChange?.(dims.cols, dims.rows);
+                      if (
+                        (dims.cols !== msg.cols || dims.rows !== msg.rows) &&
+                        dims.cols >= PROTOCOL_LIMITS.COLS_MIN &&
+                        dims.rows >= PROTOCOL_LIMITS.ROWS_MIN &&
+                        ws &&
+                        ws.readyState === WebSocket.OPEN
+                      ) {
+                        ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+                      }
+                    }
+                  }
+                  term.focus();
+                  break;
+                case 'status':
+                  onStateChange(msg.state);
+                  break;
+                case 'exit':
+                  onExit(msg.exitCode);
+                  break;
+                case 'error':
+                  onError(msg.message);
+                  break;
+              }
+            } catch {
+              // Ignore malformed JSON
+            }
+          }
+        };
+
+        ws.onclose = (ev) => {
+          if (disposed) return;
+          if (ev.code === WS_CLOSE_CODES.TAKEN_OVER) {
+            onTakenOver();
+          } else if (ev.code !== 1000 && ev.code !== 1001) {
+            onStateChange('detached');
+          }
+        };
+      } catch (err) {
+        if (!disposed) {
+          onError(err instanceof Error ? err.message : String(err));
+        }
+      }
+    };
+
+    connect();
+
+    return () => {
+      disposed = true;
+      onRegisterSender?.(null);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });
+      resizeObserver.disconnect();
+      termDataDisp.dispose();
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close(1000, 'CLIENT_UNMOUNT');
+      }
+      wsRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
+      termRef.current = null;
+      try {
+        webglAddon?.dispose();
+      } catch {
+        // Ignore if already disposed
+      }
+      term.dispose();
+    };
+  }, [sessionId, reconnectKey]);
+
+  // Live-update font & theme without reconnecting PTY
+  useEffect(() => {
+    const term = termRef.current;
+    const fitAddon = fitRef.current;
+    if (!term) return;
+    term.options.fontFamily = appearance.fontFamily;
+    term.options.fontSize = appearance.fontSize;
+    term.options.cursorStyle = appearance.cursorStyle;
+    term.options.cursorBlink = appearance.cursorBlink;
+    term.options.theme = {
+      background: appearance.background,
+      foreground: appearance.foreground,
+      cursor: appearance.cursor,
+    };
+    if (fitAddon) {
+      fitAddon.fit();
+      const ws = wsRef.current;
+      const dims = fitAddon.proposeDimensions();
+      if (ws && ws.readyState === WebSocket.OPEN && dims && dims.cols >= PROTOCOL_LIMITS.COLS_MIN && dims.rows >= PROTOCOL_LIMITS.ROWS_MIN) {
+        onDimensionsChange?.(dims.cols, dims.rows);
+        ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+      }
+    }
+  }, [appearance]);
+
+  const sendCtrlC = () => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(new Uint8Array([0x03]));
+    }
+    termRef.current?.focus();
+  };
+
+  const findNext = () => {
+    if (searchTerm) searchRef.current?.findNext(searchTerm);
+  };
+
+  const findPrev = () => {
+    if (searchTerm) searchRef.current?.findPrevious(searchTerm);
+  };
+
+  return (
+    <div className="terminal-shell" style={{ background: appearance.background }}>
+      <div className="terminal-toolbar">
+        <div className="terminal-toolbar-group">
+          <span
+            style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}
+            title="Giữ Alt + Click trên dòng đang nhập để di chuyển con trỏ nhanh"
+          >
+            CONPTY · UTF-8 · Alt+Click di chuyển con trỏ
+          </span>
+        </div>
+        <div className="terminal-toolbar-group">
+          <button
+            type="button"
+            className="btn btn-icon-mini"
+            title="Tìm kiếm trong Terminal (Ctrl+F)"
+            onClick={() => {
+              setSearchOpen((v) => !v);
+              window.setTimeout(() => searchInputRef.current?.focus(), 0);
+            }}
+          >
+            <SearchIcon size={12} />
+            <span>Tìm (Ctrl+F)</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon-mini"
+            title="Cuộn xuống cuối"
+            onClick={() => {
+              termRef.current?.scrollToBottom();
+              termRef.current?.focus();
+            }}
+          >
+            <ArrowDownIcon size={12} />
+            <span>Cuối</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon-mini"
+            title="Xóa màn hình hiển thị cục bộ"
+            onClick={() => {
+              termRef.current?.clear();
+              termRef.current?.focus();
+            }}
+          >
+            <TrashIcon size={12} />
+            <span>Clear</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon-mini"
+            title="Gửi tín hiệu ngắt Ctrl+C tới tiến trình"
+            onClick={sendCtrlC}
+          >
+            <span>Ctrl+C</span>
+          </button>
+        </div>
+      </div>
+
+      {searchOpen && (
+        <div className="terminal-search-bar" role="search" aria-label="Tìm kiếm trong Terminal">
+          <input
+            ref={searchInputRef}
+            className="terminal-search-input"
+            value={searchTerm}
+            placeholder="Tìm trong terminal..."
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              if (e.target.value) searchRef.current?.findNext(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (e.shiftKey) findPrev();
+                else findNext();
+              } else if (e.key === 'Escape') {
+                setSearchOpen(false);
+                termRef.current?.focus();
+              }
+            }}
+          />
+          <button type="button" className="btn btn-icon-mini" onClick={findPrev} aria-label="Kết quả trước">
+            <ChevronUpIcon size={13} />
+          </button>
+          <button type="button" className="btn btn-icon-mini" onClick={findNext} aria-label="Kết quả tiếp theo">
+            <ChevronDownIcon size={13} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon-mini"
+            onClick={() => {
+              setSearchOpen(false);
+              termRef.current?.focus();
+            }}
+            aria-label="Đóng tìm kiếm"
+          >
+            <XIcon size={13} />
+          </button>
+        </div>
+      )}
+
+      <div
+        className="terminal-box"
+        tabIndex={0}
+        onClick={() => termRef.current?.focus()}
+      >
+        <div ref={containerRef} className="terminal-inner" />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,126 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { AgyAdapter } from './adapters/AgyAdapter.js';
+import { ClaudeAdapter } from './adapters/ClaudeAdapter.js';
+import { CodexAdapter } from './adapters/CodexAdapter.js';
+import { loadConfig } from './config/config.js';
+import { createApiRouter } from './http/routes.js';
+import { mountStaticClient } from './http/static.js';
+import { logger } from './logger/logger.js';
+import { ProcessRegistry } from './pty/processRegistry.js';
+import { PtySessionManager } from './pty/PtySessionManager.js';
+import { AuthService } from './security/auth.js';
+import { WorkspaceGuard } from './security/workspaceGuard.js';
+import { WsGateway } from './ws/WsGateway.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+async function startServer(): Promise<void> {
+  const config = loadConfig();
+  const registry = new ProcessRegistry();
+
+  const lock = registry.acquireServerLock();
+  if (!lock.ok) {
+    console.error(`[AICliStudio] Another server instance is already running (PID ${lock.existingPid}).`);
+    process.exit(1);
+  }
+
+  const swept = registry.sweepOrphans();
+  if (swept > 0) {
+    console.log(`[AICliStudio] Swept ${swept} orphaned child process(es) from previous run.`);
+  }
+
+  const auth = new AuthService(config.port);
+  const guard = new WorkspaceGuard(config.allowedRoots);
+  const sessions = new PtySessionManager(registry, 4);
+  sessions.registerAdapter(new CodexAdapter(config));
+  sessions.registerAdapter(new ClaudeAdapter(config));
+  sessions.registerAdapter(new AgyAdapter(config));
+
+  const app = express();
+  const server = http.createServer(app);
+  const wsGateway = new WsGateway(server, auth, sessions, config.maxConcurrentWs);
+
+  let shuttingDown = false;
+  const shutdown = (reason: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('Shutting down server', { reason });
+    sessions.killAll();
+    wsGateway.close();
+    registry.releaseServerLock();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  app.use('/api', createApiRouter({
+    auth,
+    guard,
+    sessions,
+    onShutdownRequested: () => shutdown('API_SHUTDOWN'),
+  }));
+
+  const clientDistDir = path.resolve(__dirname, '../../client/dist');
+  if (fs.existsSync(clientDistDir)) {
+    mountStaticClient(app, clientDistDir, config.port, auth);
+  }
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    registry.releaseServerLock();
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[AICliStudio] Port ${config.port} is already in use on ${config.host}.`);
+    } else {
+      console.error('[AICliStudio] Server error:', err.message);
+    }
+    process.exit(1);
+  });
+
+  server.listen(config.port, config.host, () => {
+    const url = `http://${config.host}:${config.port}/#token=${auth.sessionToken}`;
+    console.log(`\n========================================`);
+    console.log(`AICliStudio Server running!`);
+    console.log(`Open URL: ${url}`);
+    console.log(`========================================\n`);
+
+    if (config.autoOpenBrowser && fs.existsSync(clientDistDir) && process.env.AICLI_NO_OPEN !== '1') {
+      spawn('cmd.exe', ['/d', '/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+    }
+  });
+
+  let promptingSigint = false;
+  const handleSignal = (sig: string) => {
+    if (sig === 'SIGINT' && sessions.activeSessionCount() > 0 && process.stdin.isTTY) {
+      if (promptingSigint) {
+        shutdown('DOUBLE_SIGINT');
+        return;
+      }
+      promptingSigint = true;
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      rl.question(`\n[AICliStudio] ${sessions.activeSessionCount()} active PTY session(s) running. Kill and exit? (y/N) `, (ans) => {
+        rl.close();
+        promptingSigint = false;
+        if (ans.trim().toLowerCase() === 'y') {
+          shutdown('SIGINT_CONFIRMED');
+        }
+      });
+      return;
+    }
+    shutdown(sig);
+  };
+
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+  process.on('SIGBREAK', () => handleSignal('SIGBREAK'));
+}
+
+startServer().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -1,0 +1,17 @@
+# Dependencies & Build outputs
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Environment & Local secrets
+.env
+.env.*
+!.env.example
+
+# Local runtime / IDE / OS files
+.aiclistudio/
+.brain/
+logs/
+*.log
+.DS_Store
+Thumbs.db
