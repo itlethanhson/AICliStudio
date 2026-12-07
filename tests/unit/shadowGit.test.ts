@@ -5,7 +5,14 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { APP_DATA_DIR } from '../../server/src/config/config.js';
 import { WorkspaceGuard } from '../../server/src/security/workspaceGuard.js';
-import { createCheckpoint, getCheckpointStatus, undoCheckpoint } from '../../server/src/services/shadowGitService.js';
+import {
+  createCheckpoint,
+  getCheckpointCommitDiff,
+  getCheckpointStatus,
+  listCheckpointTimeline,
+  restoreCheckpointByHash,
+  undoCheckpoint,
+} from '../../server/src/services/shadowGitService.js';
 
 describe('ShadowGitService (/undo)', () => {
   let tmpDir: string;
@@ -55,5 +62,29 @@ describe('ShadowGitService (/undo)', () => {
     expect(undo2.restored).toBe(true);
     expect(undo2.mode).toBe('previous-commit');
     expect(fs.readFileSync(path.join(realWs, 'app.ts'), 'utf8')).toBe('const v = 1;\n');
+  });
+
+  it('lists timeline, returns commit diff, and restores a specific checkpoint by hash', async () => {
+    fs.writeFileSync(path.join(realWs, 'app.ts'), 'const v = 10;\n', 'utf8');
+    await createCheckpoint(realWs, guard, 'Milestone A');
+
+    fs.writeFileSync(path.join(realWs, 'app.ts'), 'const v = 20;\n', 'utf8');
+    fs.writeFileSync(path.join(realWs, 'extra.ts'), 'export const y = 2;\n', 'utf8');
+    await createCheckpoint(realWs, guard, 'Milestone B');
+
+    const tl = await listCheckpointTimeline(realWs, guard);
+    expect(tl.entries.length).toBeGreaterThanOrEqual(2);
+    expect(tl.entries[0].label).toBe('Milestone B');
+    expect(tl.entries[0].isHead).toBe(true);
+
+    const diffB = await getCheckpointCommitDiff(realWs, guard, tl.entries[0].hash);
+    expect(diffB.files.some((f) => f.path === 'extra.ts')).toBe(true);
+    expect(diffB.patch).toContain('const v = 20;');
+
+    const milestoneA = tl.entries.find((e) => e.label === 'Milestone A')!;
+    const restored = await restoreCheckpointByHash(realWs, guard, milestoneA.hash);
+    expect(restored.restored).toBe(true);
+    expect(fs.readFileSync(path.join(realWs, 'app.ts'), 'utf8')).toBe('const v = 10;\n');
+    expect(fs.existsSync(path.join(realWs, 'extra.ts'))).toBe(false);
   });
 });

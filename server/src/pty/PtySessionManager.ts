@@ -16,6 +16,7 @@ import { logger } from '../logger/logger.js';
 import { saveSessionTranscript } from '../services/persistentContextService.js';
 import { HeadlessScreenBuffer } from './HeadlessScreenBuffer.js';
 import { ProcessRegistry } from './processRegistry.js';
+import { createPtyInputWriter, type PtyInputWriter } from './ptyInputWriter.js';
 import { killWindowsProcessTree, spawnWindowsPty } from './windowsSpawn.js';
 
 export class RingBuffer {
@@ -82,6 +83,7 @@ class PtySession {
 
   private readonly registry: ProcessRegistry;
   private readonly onDispose: (id: string) => void;
+  private readonly inputWriter: PtyInputWriter;
 
   constructor(
     sessionId: string,
@@ -104,6 +106,11 @@ class PtySession {
     this.screen = new HeadlessScreenBuffer(cols, rows);
     this.registry = registry;
     this.onDispose = onDispose;
+    this.inputWriter = createPtyInputWriter(cli, (text) => {
+      if (this.ptyProc && (this.state === 'running' || this.state === 'detached')) {
+        this.ptyProc.write(text);
+      }
+    });
   }
 
   start(adapter: PtyCliAdapter, model?: string, resume?: ResumeTarget): void {
@@ -232,7 +239,7 @@ class PtySession {
 
   writeInput(buf: Buffer): void {
     if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return;
-    this.ptyProc.write(buf.toString('utf8'));
+    this.inputWriter.write(buf);
   }
 
   resize(cols: number, rows: number): void {
@@ -323,6 +330,7 @@ class PtySession {
   }
 
   private clearTimers(): void {
+    this.inputWriter.dispose();
     if (this.graceTimer) {
       clearTimeout(this.graceTimer);
       this.graceTimer = null;

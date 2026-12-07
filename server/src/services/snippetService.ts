@@ -53,6 +53,36 @@ export const BUILTIN_SNIPPETS: PromptSnippet[] = [
     content: 'Kiểm tra điểm nghẽn hiệu năng và memory trong đoạn code này, đề xuất và áp dụng cải tiến cụ thể.',
     builtin: true,
   },
+  {
+    id: 'builtin-plan',
+    title: 'Lên kế hoạch trước khi sửa',
+    content: 'Chưa sửa code vội. Hãy đọc các file liên quan, chỉ rõ nguyên nhân/kiến trúc và lên kế hoạch các bước sửa gọn nhất để tôi duyệt trước.',
+    builtin: true,
+  },
+  {
+    id: 'builtin-commit',
+    title: 'Tạo Commit chuẩn & kiểm tra diff',
+    content: 'Kiểm tra `git status` và `git diff`, tóm tắt thay đổi và đề xuất commit message chuẩn Conventional Commits (feat/fix/chore) trước khi commit.',
+    builtin: true,
+  },
+  {
+    id: 'builtin-handoff',
+    title: 'Bàn giao ngữ cảnh (Handoff + AGENTS.md)',
+    content: 'Tổng hợp việc đã xong, file đã sửa, quyết định kỹ thuật và việc còn lại vào `.agents/context_handoff.md` rồi cập nhật ngắn gọn `AGENTS.md`.',
+    builtin: true,
+  },
+  {
+    id: 'builtin-verify',
+    title: 'Kiểm chứng Build & Test',
+    content: 'Chạy build và toàn bộ test hiện có; nếu có lỗi hãy sửa triệt để rồi báo cáo chính xác kết quả sau lần sửa cuối.',
+    builtin: true,
+  },
+  {
+    id: 'builtin-refactor',
+    title: 'Tái cấu trúc gọn code',
+    content: 'Rà soát module/đoạn code này để bỏ logic trùng lặp, giảm lồng ghép điều kiện nhưng giữ nguyên hành vi cũ, sau đó chạy test xác nhận.',
+    builtin: true,
+  },
 ];
 
 function readCustomSnippets(): PromptSnippet[] {

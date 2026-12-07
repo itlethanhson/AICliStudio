@@ -26,6 +26,7 @@ import {
   importConversationBundle,
 } from '../services/conversationPortabilityService.js';
 import { searchWorkspaceFiles } from '../services/fileSearchService.js';
+import { execGitCommandInWorkspace } from '../services/gitExecService.js';
 import {
   getGitChangedFiles,
   getGitFileDiffContent,
@@ -41,7 +42,14 @@ import {
   saveProjectContext,
   setHistoryEnabled,
 } from '../services/persistentContextService.js';
-import { createCheckpoint, getCheckpointStatus, undoCheckpoint } from '../services/shadowGitService.js';
+import {
+  createCheckpoint,
+  getCheckpointCommitDiff,
+  getCheckpointStatus,
+  listCheckpointTimeline,
+  restoreCheckpointByHash,
+  undoCheckpoint,
+} from '../services/shadowGitService.js';
 import { getSharedContext, saveAndSyncRules, saveHandoffFile } from '../services/sharedContextService.js';
 import {
   addCustomSlashCommand,
@@ -447,6 +455,70 @@ export function createApiRouter(deps: {
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/sessions/:id/checkpoints/timeline', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const limit = Number(req.query.limit) || 40;
+      const result = await listCheckpointTimeline(session.workspaceRoot, deps.guard, limit);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/sessions/:id/checkpoints/:hash/diff', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const result = await getCheckpointCommitDiff(session.workspaceRoot, deps.guard, req.params.hash);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'INVALID_CHECKPOINT_HASH' ? 400 : 500).json({ error: msg });
+    }
+  });
+
+  router.post('/sessions/:id/checkpoints/:hash/restore', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      const result = await restoreCheckpointByHash(session.workspaceRoot, deps.guard, req.params.hash);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'INVALID_CHECKPOINT_HASH' ? 400 : 500).json({ error: msg });
+    }
+  });
+
+  router.post('/sessions/:id/git/exec', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const { command } = (req.body ?? {}) as { command?: string };
+    if (typeof command !== 'string' || !command.trim()) {
+      res.status(400).json({ error: 'MISSING_GIT_COMMAND' });
+      return;
+    }
+    try {
+      const result = await execGitCommandInWorkspace(session.workspaceRoot, deps.guard, command);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

@@ -70,5 +70,6 @@ export function buildWhitelistedPtyEnv(config: AppConfig, extraKeys: string[] = 
   env.FORCE_COLOR = '3';
   env.CI = 'false';
   env.LANG = 'en_US.UTF-8';
+  env.LC_ALL = 'en_US.UTF-8';
   return env;
 }

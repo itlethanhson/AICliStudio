@@ -117,6 +117,35 @@ export interface CheckpointUndoResult {
   status: CheckpointStatus;
 }
 
+export interface CheckpointTimelineEntry {
+  hash: string;
+  shortHash: string;
+  label: string;
+  createdAt: string;
+  isHead: boolean;
+}
+
+export interface CheckpointTimelineResult {
+  status: CheckpointStatus;
+  entries: CheckpointTimelineEntry[];
+}
+
+export interface CheckpointDiffResult {
+  hash: string;
+  shortHash: string;
+  label: string;
+  createdAt: string;
+  files: Array<{ status: string; path: string }>;
+  patch: string;
+}
+
+export interface CheckpointRestoreResult {
+  restored: boolean;
+  restoredHash: string;
+  restoredLabel: string | null;
+  status: CheckpointStatus;
+}
+
 export type RuleTargetState = 'missing' | 'symlink' | 'synced' | 'custom';
 
 export interface SharedContextData {
@@ -294,6 +323,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  getCheckpointTimeline: (sessionId: string, limit = 40) =>
+    apiFetch<CheckpointTimelineResult>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints/timeline?limit=${limit}`
+    ),
+  getCheckpointDiff: (sessionId: string, hash: string) =>
+    apiFetch<CheckpointDiffResult>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints/${encodeURIComponent(hash)}/diff`
+    ),
+  restoreCheckpoint: (sessionId: string, hash: string) =>
+    apiFetch<CheckpointRestoreResult>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints/${encodeURIComponent(hash)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    ),
   getSharedContext: (sessionId: string) =>
     apiFetch<SharedContextData>(`/api/sessions/${encodeURIComponent(sessionId)}/shared-context`),
   saveSharedRules: (sessionId: string, content: string, forceOverwrite: boolean) =>
@@ -455,6 +500,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sessionId }),
     }),
+  execSessionGit: (sessionId: string, command: string) =>
+    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/git/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ command }),
+      }
+    ),
   shutdownServer: () =>
     apiFetch<{ ok: boolean }>('/api/shutdown', {
       method: 'POST',

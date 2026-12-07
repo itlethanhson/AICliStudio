@@ -103,17 +103,24 @@ export function TerminalView({
     fitAddon.fit();
     term.focus();
 
-    // Intercept Ctrl+F (Search) and Ctrl+K (Command Palette) inside terminal
+    // Intercept Ctrl+F (Search), Ctrl+K (Command Palette), and Alt+I / Ctrl+. (Focus Composer) inside terminal
     term.attachCustomKeyEventHandler((ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.type === 'keydown') {
-        const key = ev.key.toLowerCase();
-        if (key === 'f') {
+      if (ev.type === 'keydown') {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
           setSearchOpen(true);
           window.setTimeout(() => searchInputRef.current?.focus(), 0);
           return false;
         }
-        if (key === 'k') {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
           onOpenCommandPalette?.();
+          return false;
+        }
+        if (
+          (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'i') ||
+          ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key === '.')
+        ) {
+          ev.preventDefault();
+          window.dispatchEvent(new CustomEvent('aicli:focus-composer'));
           return false;
         }
       }
@@ -133,8 +140,19 @@ export function TerminalView({
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const bytes = encoder.encode(text);
       const chunkSize = PROTOCOL_LIMITS.PASTE_CHUNK_BYTES;
-      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        ws.send(bytes.slice(offset, offset + chunkSize));
+      let offset = 0;
+      while (offset < bytes.length) {
+        let end = Math.min(offset + chunkSize, bytes.length);
+        // Never slice through the middle of a multi-byte UTF-8 character
+        if (end < bytes.length) {
+          let back = 0;
+          while (end > offset && back < 3 && (bytes[end] & 0xc0) === 0x80) {
+            end--;
+            back++;
+          }
+        }
+        ws.send(bytes.slice(offset, end));
+        offset = end;
       }
     };
 
@@ -186,10 +204,11 @@ export function TerminalView({
 
     onRegisterSender?.((promptText: string) => {
       term.paste(promptText);
+      const pasteDelayMs = Math.min(400, 40 + Math.ceil(promptText.length / 20));
       window.setTimeout(() => {
         sendBinaryInput('\r');
         term.focus();
-      }, 40);
+      }, pasteDelayMs);
     });
 
     const sendResize = () => {

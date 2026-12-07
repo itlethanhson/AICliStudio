@@ -4,6 +4,7 @@ import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConvers
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliSettingsModal } from './components/CliSettingsModal';
+import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import {
   CpuIcon,
   FileTextIcon,
@@ -210,6 +211,7 @@ export function App() {
   const [showCliSettings, setShowCliSettings] = useState(false);
   const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy'>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
+  const [showTimeline, setShowTimeline] = useState(false);
   const [showCodePane, setShowCodePane] = useState(false);
   const [ideWidthPct, setIdeWidthPct] = useState<number>(loadIdeWidthPct);
   const [ideSide, setIdeSide] = useState<'left' | 'right'>(loadIdeSide);
@@ -687,6 +689,14 @@ export function App() {
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (
+        (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'i') ||
+        ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key === '.')
+      ) {
+        ev.preventDefault();
+        window.dispatchEvent(new CustomEvent('aicli:focus-composer'));
         return;
       }
       if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'g') {
@@ -1381,6 +1391,10 @@ export function App() {
                           setUndoPreviewStatus(st);
                           setConfirmAction('undo');
                         }}
+                        onOpenTimeline={() => {
+                          setActiveTabId(tab.id);
+                          setShowTimeline(true);
+                        }}
                         onOpenSharedContext={() => {
                           setActiveTabId(tab.id);
                           setShowSharedContext(true);
@@ -1638,6 +1652,17 @@ export function App() {
           sessionId={session?.sessionId}
           onSendToTerminal={(promptText) => terminalSenderRef.current?.(promptText)}
           onClose={() => setShowSharedContext(false)}
+        />
+      )}
+
+      {showTimeline && session?.sessionId && (
+        <CheckpointTimelineModal
+          sessionId={session.sessionId}
+          onRestored={(msg) => {
+            setCheckpointRefreshKey((k) => k + 1);
+            setInfoMsg(msg);
+          }}
+          onClose={() => setShowTimeline(false)}
         />
       )}
 

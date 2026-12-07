@@ -27,6 +27,35 @@ export interface CheckpointUndoResult {
   status: CheckpointStatus;
 }
 
+export interface CheckpointTimelineEntry {
+  hash: string;
+  shortHash: string;
+  label: string;
+  createdAt: string;
+  isHead: boolean;
+}
+
+export interface CheckpointTimelineResult {
+  status: CheckpointStatus;
+  entries: CheckpointTimelineEntry[];
+}
+
+export interface CheckpointDiffResult {
+  hash: string;
+  shortHash: string;
+  label: string;
+  createdAt: string;
+  files: Array<{ status: string; path: string }>;
+  patch: string;
+}
+
+export interface CheckpointRestoreResult {
+  restored: boolean;
+  restoredHash: string;
+  restoredLabel: string | null;
+  status: CheckpointStatus;
+}
+
 function getShadowPaths(workspaceRealRoot: string): { baseDir: string; gitDir: string } {
   const hash = crypto.createHash('sha256').update(workspaceRealRoot.toLowerCase()).digest('hex').slice(0, 16);
   const baseDir = path.join(APP_DATA_DIR, 'checkpoints', hash);
@@ -171,4 +200,120 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
   }
 
   return { restored: false, mode: 'none', restoredLabel: before.latestLabel, status: before };
+}
+
+const VALID_HASH_RE = /^[0-9a-f]{7,40}$/i;
+
+export async function listCheckpointTimeline(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  limit = 40
+): Promise<CheckpointTimelineResult> {
+  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
+  const status = await getCheckpointStatus(workTree, guard);
+  if (status.count === 0) {
+    return { status, entries: [] };
+  }
+
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const raw = await runShadowGit(gitDir, workTree, [
+    'log',
+    '-n',
+    String(safeLimit),
+    '--format=%H%x09%h%x09%s%x09%cI',
+  ]);
+
+  let headHash = '';
+  try {
+    headHash = (await runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD'])).trim();
+  } catch {
+    headHash = '';
+  }
+
+  const entries: CheckpointTimelineEntry[] = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [hash, shortHash, label, createdAt] = line.split('\t');
+      return {
+        hash: hash ?? '',
+        shortHash: shortHash ?? '',
+        label: label || 'Checkpoint',
+        createdAt: createdAt || '',
+        isHead: Boolean(headHash && hash === headHash),
+      };
+    })
+    .filter((e) => e.hash.length > 0);
+
+  return { status, entries };
+}
+
+export async function getCheckpointCommitDiff(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  hash: string
+): Promise<CheckpointDiffResult> {
+  if (!VALID_HASH_RE.test(hash)) {
+    throw new Error('INVALID_CHECKPOINT_HASH');
+  }
+  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
+  const resolved = (await runShadowGit(gitDir, workTree, ['rev-parse', '--verify', `${hash}^{commit}`])).trim();
+  const metaRaw = (await runShadowGit(gitDir, workTree, ['log', '-1', '--format=%h%x09%s%x09%cI', resolved])).trim();
+  const [shortHash, label, createdAt] = metaRaw.split('\t');
+
+  const filesRaw = await runShadowGit(gitDir, workTree, [
+    'diff-tree',
+    '--root',
+    '--no-commit-id',
+    '--name-status',
+    '-r',
+    resolved,
+  ]);
+  const files = filesRaw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const [st, ...rest] = l.split(/\s+/);
+      return { status: st || 'M', path: rest.join(' ') };
+    });
+
+  let patch = await runShadowGit(gitDir, workTree, ['show', '--root', '--format=', '--no-color', resolved]);
+  if (patch.length > 64_000) {
+    patch = `${patch.slice(0, 64_000)}\n\n... (Diff đã được rút gọn ở 64 KB)`;
+  }
+
+  return {
+    hash: resolved,
+    shortHash: shortHash || resolved.slice(0, 7),
+    label: label || 'Checkpoint',
+    createdAt: createdAt || '',
+    files,
+    patch: patch.trim(),
+  };
+}
+
+export async function restoreCheckpointByHash(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  hash: string
+): Promise<CheckpointRestoreResult> {
+  if (!VALID_HASH_RE.test(hash)) {
+    throw new Error('INVALID_CHECKPOINT_HASH');
+  }
+  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
+  const resolved = (await runShadowGit(gitDir, workTree, ['rev-parse', '--verify', `${hash}^{commit}`])).trim();
+  const label = (await runShadowGit(gitDir, workTree, ['log', '-1', '--format=%s', resolved])).trim() || null;
+
+  await runShadowGit(gitDir, workTree, ['read-tree', '--reset', '-u', resolved]);
+  await runShadowGit(gitDir, workTree, ['clean', '-fd']);
+
+  const status = await getCheckpointStatus(workTree, guard);
+  return {
+    restored: true,
+    restoredHash: resolved,
+    restoredLabel: label,
+    status,
+  };
 }

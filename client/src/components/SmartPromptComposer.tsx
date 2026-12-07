@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet } from '../api';
-import { FileTextIcon, ImageIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { FileTextIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -16,33 +16,140 @@ interface SmartPromptComposerProps {
   checkpointRefreshKey?: number;
   onSendToTerminal: (text: string) => void;
   onRequestUndo: (status: CheckpointStatus | null) => void;
+  onOpenTimeline?: () => void;
   onOpenSharedContext: () => void;
   onError: (msg: string) => void;
+}
+
+const SNIPPETS_ORDER_STORAGE_KEY = 'aiclistudio_snippets_order';
+
+interface GitPresetCommand {
+  group: string;
+  step?: string;
+  cmd: string;
+  desc: string;
+}
+
+const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
+  // Nhóm 1: Đẩy dự án lần đầu lên Git (theo đúng thứ tự 1 -> 5)
+  {
+    group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
+    step: 'B1',
+    cmd: 'git init',
+    desc: 'Bước 1: Khởi tạo Git trong thư mục gốc dự án (nhớ tạo .gitignore trước)',
+  },
+  {
+    group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
+    step: 'B2',
+    cmd: 'git status -s',
+    desc: 'Bước 2: Kiểm tra danh sách file sẽ commit (tránh dính node_modules, .env)',
+  },
+  {
+    group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
+    step: 'B3',
+    cmd: 'git add . && git commit -m "Initial commit"',
+    desc: 'Bước 3: Thêm toàn bộ code sạch và tạo commit đầu tiên',
+  },
+  {
+    group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
+    step: 'B4',
+    cmd: 'git branch -M main && git remote add origin <URL_REPO>',
+    desc: 'Bước 4: Đổi nhánh mặc định thành main và gắn link repo GitHub/GitLab',
+  },
+  {
+    group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
+    step: 'B5',
+    cmd: 'git push -u origin main',
+    desc: 'Bước 5: Đẩy toàn bộ code lên Git lần đầu và lưu tracking nhánh main',
+  },
+
+  // Nhóm 2: Đẩy code những lần sau (khi đã push 1 lần rồi)
+  {
+    group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
+    step: 'B1',
+    cmd: 'git status -s',
+    desc: 'Bước 1: Xem nhanh các file vừa chỉnh sửa hoặc mới thêm',
+  },
+  {
+    group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
+    step: 'B2',
+    cmd: 'git pull --rebase',
+    desc: 'Bước 2 (tùy chọn): Kéo code mới nhất từ GitHub nếu làm trên nhiều máy',
+  },
+  {
+    group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
+    step: 'B3',
+    cmd: 'git add . && git commit -m "chore: update"',
+    desc: 'Bước 3: Đóng gói toàn bộ thay đổi mới thành commit (sửa lại mô tả nếu muốn)',
+  },
+  {
+    group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
+    step: 'B4',
+    cmd: 'git push',
+    desc: 'Bước 4: Đẩy commit mới lên GitHub/GitLab',
+  },
+
+  // Nhóm 3: Kiểm tra & Xử lý nhanh
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git diff --stat', desc: 'Thống kê file & số dòng đã thay đổi' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git log -10 --oneline --graph', desc: 'Xem 10 commit gần nhất dạng cây' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git remote -v', desc: 'Kiểm tra địa chỉ remote GitHub/GitLab đang gắn' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git checkout -b feat/', desc: 'Tạo và chuyển sang nhánh tính năng mới' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash push -m "wip"', desc: 'Cất tạm các thay đổi chưa commit' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash pop', desc: 'Khôi phục lại thay đổi vừa cất bằng stash' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất' },
+];
+
+function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: string[]): T[] {
+  if (orderIds.length === 0) return items;
+  const indexMap = new Map(orderIds.map((id, idx) => [id, idx]));
+  return [...items].sort((a, b) => {
+    const ia = indexMap.get(a.id);
+    const ib = indexMap.get(b.id);
+    if (ia !== undefined && ib !== undefined) return ia - ib;
+    if (ia !== undefined) return -1;
+    if (ib !== undefined) return 1;
+    return 0;
+  });
 }
 
 const CLI_SLASH_COMMANDS: Record<CliId, { cmd: string; desc: string }[]> = {
   codex: [
     { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
+    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
     { cmd: '/model', desc: 'Đổi model hoặc reasoning effort' },
     { cmd: '/status', desc: 'Xem trạng thái phiên & token' },
+    { cmd: '/diff', desc: 'Xem nhanh toàn bộ diff code đã sửa trong phiên' },
+    { cmd: '/review', desc: 'Review thay đổi hiện tại trước khi commit' },
     { cmd: '/compact', desc: 'Nén ngữ cảnh hội thoại' },
     { cmd: '/new', desc: 'Bắt đầu hội thoại mới' },
-    { cmd: '/review', desc: 'Review thay đổi hiện tại' },
+    { cmd: '/init', desc: 'Tạo khung AGENTS.md chuẩn cho dự án mới' },
   ],
   claude: [
     { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
+    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
     { cmd: '/model', desc: 'Chuyển model Claude (Sonnet/Opus)' },
+    { cmd: '/review', desc: 'Review code & thay đổi trước khi commit' },
     { cmd: '/compact', desc: 'Tóm tắt ngữ cảnh để tiết kiệm token' },
     { cmd: '/clear', desc: 'Xóa lịch sử hội thoại hiện tại' },
     { cmd: '/cost', desc: 'Xem chi phí & token đã dùng' },
+    { cmd: '/memory', desc: 'Mở/quản lý bộ nhớ dự án CLAUDE.md' },
+    { cmd: '/init', desc: 'Khởi tạo file CLAUDE.md cho dự án mới' },
+    { cmd: '/doctor', desc: 'Kiểm tra cấu hình, môi trường & quyền tool' },
     { cmd: '/help', desc: 'Danh sách lệnh Claude Code' },
   ],
   agy: [
     { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
-    { cmd: '/help', desc: 'Xem toàn bộ slash commands' },
+    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    { cmd: '/plan', desc: 'Lập kế hoạch từng bước trước khi sửa nhiều file' },
+    { cmd: '/boost', desc: 'Suy luận sâu & kiểm chứng chặt cho bài toán khó' },
+    { cmd: '/grill-me', desc: 'Hỏi đáp nhanh để chốt quyết định thiết kế' },
+    { cmd: '/goal', desc: 'Chạy mục tiêu dài, tự kiểm tra kỹ tới khi xong' },
+    { cmd: '/compact', desc: 'Nén ngữ cảnh hiện tại' },
+    { cmd: '/save-agent', desc: 'Lưu ngữ cảnh vào AGENTS.md (đồng bộ CLAUDE.md)' },
+    { cmd: '/learn', desc: 'Ghi nhớ quy tắc/bài học cho các phiên sau' },
     { cmd: '/model', desc: 'Đổi model Antigravity' },
     { cmd: '/clear', desc: 'Làm mới hội thoại' },
-    { cmd: '/compact', desc: 'Nén ngữ cảnh hiện tại' },
+    { cmd: '/help', desc: 'Xem toàn bộ slash commands' },
   ],
 };
 
@@ -53,6 +160,7 @@ export function SmartPromptComposer({
   checkpointRefreshKey = 0,
   onSendToTerminal,
   onRequestUndo,
+  onOpenTimeline,
   onOpenSharedContext,
   onError,
 }: SmartPromptComposerProps) {
@@ -65,6 +173,35 @@ export function SmartPromptComposer({
   const [dragSlashKey, setDragSlashKey] = useState<string | null>(null);
   const [dropSlashKey, setDropSlashKey] = useState<string | null>(null);
   const [showSnippets, setShowSnippets] = useState(false);
+  const [popoverTab, setPopoverTab] = useState<'prompts' | 'git'>('prompts');
+  const [gitShellCmd, setGitShellCmd] = useState('git status -s');
+  const [gitShellRunning, setGitShellRunning] = useState(false);
+  const [gitShellResult, setGitShellResult] = useState<{
+    cmd: string;
+    ok: boolean;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+  } | null>(null);
+  const gitShellInputRef = useRef<HTMLInputElement | null>(null);
+  const [hoveredTip, setHoveredTip] = useState<{
+    title: string;
+    desc: string;
+    hint?: string;
+    left: number;
+    top: number;
+    maxHeight: number;
+  } | null>(null);
+
+  const showHoverTip = (el: HTMLElement, title: string, desc: string, hint?: string) => {
+    const popRect = popoverRef.current?.getBoundingClientRect() ?? el.getBoundingClientRect();
+    const panelW = 310;
+    const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, popRect.right + 10));
+    const top = Math.max(12, popRect.top);
+    const maxHeight = Math.max(160, Math.min(340, popRect.height || 320));
+    setHoveredTip({ title, desc, hint, left, top, maxHeight });
+  };
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [addingSnippet, setAddingSnippet] = useState(false);
@@ -86,9 +223,37 @@ export function SmartPromptComposer({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    api.listSnippets().then((res) => setSnippets(res.snippets)).catch(() => {});
+    const onFocusComposer = () => {
+      const el = textareaRef.current;
+      if (!el || el.disabled || el.offsetParent === null) return;
+      el.focus();
+    };
+    window.addEventListener('aicli:focus-composer', onFocusComposer);
+    return () => window.removeEventListener('aicli:focus-composer', onFocusComposer);
+  }, []);
+
+  useEffect(() => {
+    api
+      .listSnippets()
+      .then((res) => {
+        try {
+          const savedRaw = localStorage.getItem(SNIPPETS_ORDER_STORAGE_KEY);
+          if (savedRaw) {
+            const savedIds = JSON.parse(savedRaw);
+            if (Array.isArray(savedIds) && savedIds.length > 0) {
+              setSnippets(applyOrderByIds(res.snippets, savedIds));
+              return;
+            }
+          }
+        } catch {
+          // Ignore storage errors
+        }
+        setSnippets(res.snippets);
+      })
+      .catch(() => {});
     api
       .listSlashCommands()
       .then((res) => {
@@ -233,6 +398,13 @@ export function SmartPromptComposer({
       return;
     }
 
+    if (trimmed === '/timeline' && images.length === 0) {
+      setText('');
+      setSlashQuery(null);
+      onOpenTimeline?.();
+      return;
+    }
+
     const parts: string[] = [];
     for (const img of images) {
       parts.push(`@${img.relativePath}`);
@@ -296,29 +468,75 @@ export function SmartPromptComposer({
     }
   };
 
-  const handleDropSlash = (targetKey: string) => {
-    if (!dragSlashKey || dragSlashKey === targetKey) return;
+  const runGitShellCommand = async (rawCmd: string) => {
+    const trimmed = rawCmd.trim();
+    if (!trimmed || gitShellRunning) return;
+    setGitShellCmd(trimmed);
+    if (trimmed.includes('<URL_REPO>') || trimmed.endsWith('feat/')) {
+      setGitShellResult({
+        cmd: trimmed,
+        ok: false,
+        exitCode: 0,
+        stdout: '',
+        stderr: 'Hãy sửa <URL_REPO> hoặc tên nhánh trong ô lệnh phía trên rồi nhấn Enter / Chạy.',
+        durationMs: 0,
+      });
+      window.setTimeout(() => gitShellInputRef.current?.focus(), 0);
+      return;
+    }
+    setGitShellRunning(true);
+    try {
+      const res = await api.execSessionGit(sessionId, trimmed);
+      setGitShellResult({ cmd: trimmed, ...res });
+    } catch (err) {
+      setGitShellResult({
+        cmd: trimmed,
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : String(err),
+        durationMs: 0,
+      });
+    } finally {
+      setGitShellRunning(false);
+    }
+  };
+
+  const handleDropSlash = (targetKey: string, sourceKeyOverride?: string) => {
+    const sourceKey = sourceKeyOverride || dragSlashKey;
+    if (!sourceKey || sourceKey === targetKey) return;
     const keys = mergedSlashCommands.map((item) => item.key);
-    const fromIdx = keys.indexOf(dragSlashKey);
+    const fromIdx = keys.indexOf(sourceKey);
     const toIdx = keys.indexOf(targetKey);
     if (fromIdx === -1 || toIdx === -1) return;
     const next = [...keys];
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
     setSlashOrderByCli((prev) => ({ ...prev, [cli]: next }));
-    api.reorderSlashCommands(cli, next).catch(() => {});
+    api.reorderSlashCommands(cli, next).catch((err) => {
+      onError(err instanceof Error ? err.message : 'Không thể lưu thứ tự slash command');
+    });
   };
 
-  const handleDropSnippet = (targetId: string) => {
-    if (!dragSnippetId || dragSnippetId === targetId) return;
-    const fromIdx = snippets.findIndex((s) => s.id === dragSnippetId);
+  const handleDropSnippet = (targetId: string, sourceIdOverride?: string) => {
+    const sourceId = sourceIdOverride || dragSnippetId;
+    if (!sourceId || sourceId === targetId) return;
+    const fromIdx = snippets.findIndex((s) => s.id === sourceId);
     const toIdx = snippets.findIndex((s) => s.id === targetId);
     if (fromIdx === -1 || toIdx === -1) return;
     const next = [...snippets];
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
+    const orderedIds = next.map((s) => s.id);
     setSnippets(next);
-    api.reorderSnippets(next.map((s) => s.id)).catch(() => {});
+    try {
+      localStorage.setItem(SNIPPETS_ORDER_STORAGE_KEY, JSON.stringify(orderedIds));
+    } catch {
+      // Ignore storage errors
+    }
+    api.reorderSnippets(orderedIds).catch((err) => {
+      onError(err instanceof Error ? err.message : 'Không thể lưu thứ tự mẫu prompt');
+    });
   };
 
   const handleDeleteSnippet = async (id: string) => {
@@ -378,22 +596,177 @@ export function SmartPromptComposer({
       )}
 
       {showSnippets && (
-        <div className="composer-snippets-popover" role="dialog" aria-label="Bộ mẫu lệnh & Slash Commands">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 600 }}>Mẫu lệnh & Slash ({cli})</span>
-            <button type="button" className="btn btn-icon-mini" onClick={() => setShowSnippets(false)}>
+        <div ref={popoverRef} className="composer-snippets-popover" role="dialog" aria-label="Bộ mẫu lệnh & Slash Commands">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                className={`btn btn-icon-mini ${popoverTab === 'prompts' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setHoveredTip(null);
+                  setPopoverTab('prompts');
+                }}
+              >
+                Mẫu & Slash ({cli})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-icon-mini ${popoverTab === 'git' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setHoveredTip(null);
+                  setPopoverTab('git');
+                }}
+              >
+                Lệnh Git ({GIT_PRESET_COMMANDS.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              onClick={() => {
+                setHoveredTip(null);
+                setShowSnippets(false);
+              }}
+            >
               <XIcon size={12} />
             </button>
           </div>
 
-          <div className="snippet-section-title">Slash commands (kéo thả để sắp xếp)</div>
+          {popoverTab === 'git' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="git-shell-bar">
+                <input
+                  ref={gitShellInputRef}
+                  className="input"
+                  style={{ height: 28, fontSize: 11.5, fontFamily: 'var(--font-mono)', flex: 1 }}
+                  value={gitShellCmd}
+                  onChange={(e) => setGitShellCmd(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void runGitShellCommand(gitShellCmd);
+                    }
+                  }}
+                  placeholder="git status -s (Enter để chạy thẳng Shell, 0 token AI)"
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon-mini"
+                  disabled={gitShellRunning || !gitShellCmd.trim()}
+                  onClick={() => void runGitShellCommand(gitShellCmd)}
+                >
+                  <PlayIcon size={11} />
+                  <span>{gitShellRunning ? 'Đang chạy...' : 'Chạy Shell'}</span>
+                </button>
+              </div>
+
+              {gitShellResult && (
+                <div className={`git-shell-output ${gitShellResult.ok ? 'is-ok' : 'is-err'}`}>
+                  <div className="git-shell-output-head">
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                      {gitShellResult.ok ? '✓ OK' : `✕ Lỗi (${gitShellResult.exitCode})`}
+                      {gitShellResult.durationMs > 0 ? ` · ${gitShellResult.durationMs}ms` : ''}
+                      {' · '}
+                      {gitShellResult.cmd}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      style={{ padding: '0 4px', minWidth: 18, height: 18 }}
+                      onClick={() => setGitShellResult(null)}
+                      aria-label="Đóng kết quả Git"
+                    >
+                      <XIcon size={10} />
+                    </button>
+                  </div>
+                  <pre className="git-shell-output-body">
+                    {[gitShellResult.stdout, gitShellResult.stderr].filter(Boolean).join('\n') || '(Không có output)'}
+                  </pre>
+                </div>
+              )}
+
+              {Array.from(new Set(GIT_PRESET_COMMANDS.map((g) => g.group))).map((group) => (
+                <div key={group}>
+                  <div className="snippet-section-title">{group}</div>
+                  <div className="snippet-list">
+                    {GIT_PRESET_COMMANDS.filter((g) => g.group === group).map((g) => (
+                      <div key={`${group}-${g.cmd}`} className="snippet-row">
+                        <button
+                          type="button"
+                          className="snippet-pick"
+                          onMouseEnter={(e) =>
+                            showHoverTip(
+                              e.currentTarget,
+                              g.cmd,
+                              g.desc,
+                              'Click: nạp vào ô Shell & Composer · Nút Shell: chạy ngay (0 token)'
+                            )
+                          }
+                          onMouseLeave={() => setHoveredTip(null)}
+                          onClick={() => {
+                            setHoveredTip(null);
+                            setGitShellCmd(g.cmd);
+                            setText(g.cmd);
+                            gitShellInputRef.current?.focus();
+                          }}
+                        >
+                          <span style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
+                            {g.step ? (
+                              <span style={{ color: 'var(--accent-emerald, #34d399)', marginRight: 6 }}>{g.step}</span>
+                            ) : null}
+                            {g.cmd}
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{g.desc}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-icon-mini"
+                          disabled={gitShellRunning}
+                          onMouseEnter={(e) =>
+                            showHoverTip(e.currentTarget, g.cmd, `Chạy trực tiếp trên Shell (0 token AI): ${g.cmd}`)
+                          }
+                          onMouseLeave={() => setHoveredTip(null)}
+                          onClick={() => void runGitShellCommand(g.cmd)}
+                          title="Chạy Shell trực tiếp"
+                        >
+                          <PlayIcon size={10} />
+                          <span>Shell</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          disabled={disabled}
+                          onMouseEnter={(e) =>
+                            showHoverTip(e.currentTarget, g.cmd, `Gửi lệnh này vào Terminal AI CLI: ${g.cmd}`)
+                          }
+                          onMouseLeave={() => setHoveredTip(null)}
+                          onClick={() => {
+                            setHoveredTip(null);
+                            onSendToTerminal(g.cmd);
+                            setShowSnippets(false);
+                          }}
+                          title="Gửi cho AI CLI"
+                        >
+                          <SendIcon size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="snippet-section-title">Slash commands (kéo thả để sắp xếp)</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
             {mergedSlashCommands.map((item) => (
               <div
                 key={item.key}
                 draggable
                 onDragStart={(e) => {
+                  setHoveredTip(null);
                   setDragSlashKey(item.key);
+                  e.dataTransfer.setData('text/plain', item.key);
                   e.dataTransfer.effectAllowed = 'move';
                 }}
                 onDragOver={(e) => {
@@ -405,7 +778,8 @@ export function SmartPromptComposer({
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  handleDropSlash(item.key);
+                  const sourceKey = e.dataTransfer.getData('text/plain');
+                  handleDropSlash(item.key, sourceKey);
                   setDragSlashKey(null);
                   setDropSlashKey(null);
                 }}
@@ -421,8 +795,12 @@ export function SmartPromptComposer({
                 <button
                   type="button"
                   className="btn btn-icon-mini"
-                  title={`${item.desc} · Kéo để sắp xếp`}
+                  onMouseEnter={(e) =>
+                    showHoverTip(e.currentTarget, item.cmd, item.desc, 'Click để chèn · Kéo để sắp xếp')
+                  }
+                  onMouseLeave={() => setHoveredTip(null)}
                   onClick={() => {
+                    setHoveredTip(null);
                     setText(item.cmd);
                     setShowSnippets(false);
                     textareaRef.current?.focus();
@@ -510,7 +888,9 @@ export function SmartPromptComposer({
                 key={s.id}
                 draggable
                 onDragStart={(e) => {
+                  setHoveredTip(null);
                   setDragSnippetId(s.id);
+                  e.dataTransfer.setData('text/plain', s.id);
                   e.dataTransfer.effectAllowed = 'move';
                 }}
                 onDragOver={(e) => {
@@ -522,7 +902,8 @@ export function SmartPromptComposer({
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  handleDropSnippet(s.id);
+                  const sourceId = e.dataTransfer.getData('text/plain');
+                  handleDropSnippet(s.id, sourceId);
                   setDragSnippetId(null);
                   setDropSnippetId(null);
                 }}
@@ -538,7 +919,12 @@ export function SmartPromptComposer({
                 <button
                   type="button"
                   className="snippet-pick"
+                  onMouseEnter={(e) =>
+                    showHoverTip(e.currentTarget, s.title, s.content, 'Click để chèn · Kéo ⋮⋮ để sắp xếp')
+                  }
+                  onMouseLeave={() => setHoveredTip(null)}
                   onClick={() => {
+                    setHoveredTip(null);
                     setText((prev) => (prev ? `${prev}\n${s.content}` : s.content));
                     setShowSnippets(false);
                     textareaRef.current?.focus();
@@ -616,6 +1002,18 @@ export function SmartPromptComposer({
               </div>
             )}
           </div>
+            </>
+          )}
+          {hoveredTip && (
+            <div
+              className="cmd-hover-tooltip"
+              style={{ left: hoveredTip.left, top: hoveredTip.top, maxHeight: hoveredTip.maxHeight }}
+            >
+              <div className="cmd-hover-tooltip-title">{hoveredTip.title}</div>
+              <div className="cmd-hover-tooltip-desc">{hoveredTip.desc}</div>
+              {hoveredTip.hint && <div className="cmd-hover-tooltip-hint">{hoveredTip.hint}</div>}
+            </div>
+          )}
         </div>
       )}
 
@@ -686,6 +1084,17 @@ export function SmartPromptComposer({
             <UndoIcon size={12} />
             <span>Hoàn tác{checkpointStatus && checkpointStatus.count > 0 ? ` (${checkpointStatus.count})` : ''}</span>
           </button>
+          {onOpenTimeline && (
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Mở Checkpoint Timeline (/timeline) xem diff & khôi phục theo mốc"
+              disabled={disabled}
+              onClick={onOpenTimeline}
+            >
+              <span>Timeline</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-icon-mini"
@@ -714,10 +1123,15 @@ export function SmartPromptComposer({
           rows={2}
           disabled={disabled}
           value={text}
-          placeholder="Soạn prompt nhiều dòng (Enter xuống dòng, Ctrl+Enter gửi · / lệnh · @ file · Ctrl+V ảnh)..."
+          placeholder="Nhập prompt (Enter gửi · Shift+Enter xuống dòng · Alt+I / Ctrl+. nhảy vào ô này)..."
           onChange={(e) => {
             setText(e.target.value);
-            detectMentions(e.target.value, e.target.selectionStart);
+            if (!(e.nativeEvent as InputEvent).isComposing) {
+              detectMentions(e.target.value, e.target.selectionStart);
+            }
+          }}
+          onCompositionEnd={(e) => {
+            detectMentions(e.currentTarget.value, e.currentTarget.selectionStart);
           }}
           onPaste={(e) => {
             const items = e.clipboardData?.items;
@@ -774,7 +1188,7 @@ export function SmartPromptComposer({
                 return;
               }
             }
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               handleSend();
             }
@@ -787,7 +1201,7 @@ export function SmartPromptComposer({
           style={{ height: 34, padding: '0 14px', flexShrink: 0 }}
           disabled={disabled || (!text.trim() && images.length === 0)}
           onClick={handleSend}
-          title="Gửi vào terminal (Ctrl+Enter)"
+          title="Gửi vào terminal (Enter hoặc Ctrl+Enter)"
         >
           <SendIcon size={13} />
           <span>Gửi</span>
