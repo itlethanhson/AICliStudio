@@ -40,7 +40,7 @@ export class AgyAdapter implements PtyCliAdapter {
     }
 
     try {
-      const { stdout } = await execFileAsync(exePath, ['--version'], { timeout: 5000 });
+      const { stdout } = await execFileAsync(exePath, ['--version'], { timeout: 5000, windowsHide: true });
       const version = stdout.trim();
       const versionWarning = version.includes('1.0.') ? undefined : `Tested with agy 1.0.x, found ${version}`;
       return {

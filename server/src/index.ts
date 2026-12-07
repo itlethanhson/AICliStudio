@@ -14,6 +14,7 @@ import { mountStaticClient } from './http/static.js';
 import { logger } from './logger/logger.js';
 import { ProcessRegistry } from './pty/processRegistry.js';
 import { PtySessionManager } from './pty/PtySessionManager.js';
+import { TelegramBridgeService } from './services/telegramBridgeService.js';
 import { AuthService } from './security/auth.js';
 import { WorkspaceGuard } from './security/workspaceGuard.js';
 import { WsGateway } from './ws/WsGateway.js';
@@ -41,6 +42,7 @@ async function startServer(): Promise<void> {
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
+  const telegramBridge = new TelegramBridgeService(sessions);
 
   const app = express();
   const server = http.createServer(app);
@@ -51,6 +53,7 @@ async function startServer(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info('Shutting down server', { reason });
+    telegramBridge.dispose();
     sessions.killAll();
     wsGateway.close();
     registry.releaseServerLock();
@@ -64,6 +67,7 @@ async function startServer(): Promise<void> {
     auth,
     guard,
     sessions,
+    telegramBridge,
     onShutdownRequested: () => shutdown('API_SHUTDOWN'),
   }));
 
@@ -90,7 +94,12 @@ async function startServer(): Promise<void> {
     console.log(`========================================\n`);
 
     if (config.autoOpenBrowser && fs.existsSync(clientDistDir) && process.env.AICLI_NO_OPEN !== '1') {
-      spawn('cmd.exe', ['/d', '/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref();
+      // rundll32.exe is a GUI-subsystem binary, so it opens the browser without flashing a cmd.exe console window
+      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
     }
   });
 

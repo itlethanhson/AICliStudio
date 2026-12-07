@@ -333,12 +333,27 @@ export function SharedContextModal({
   const historyItems = projectCtx?.history ?? [];
   const allHistorySelected =
     historyItems.length > 0 && historyItems.every((h) => selectedHistoryIds.includes(h.sessionId));
+  const zeroKbHistoryIds = historyItems
+    .filter((h) => (h.bytes / 1024).toFixed(1) === '0.0')
+    .map((h) => h.sessionId);
+  const allZeroKbSelected =
+    zeroKbHistoryIds.length > 0 && zeroKbHistoryIds.every((id) => selectedHistoryIds.includes(id));
 
   const toggleSelectAllHistory = () => {
     if (allHistorySelected) {
       setSelectedHistoryIds([]);
     } else {
       setSelectedHistoryIds(historyItems.map((h) => h.sessionId));
+    }
+  };
+
+  const toggleSelectZeroKbHistory = () => {
+    if (zeroKbHistoryIds.length === 0) return;
+    if (allZeroKbSelected) {
+      const zeroSet = new Set(zeroKbHistoryIds);
+      setSelectedHistoryIds((prev) => prev.filter((id) => !zeroSet.has(id)));
+    } else {
+      setSelectedHistoryIds((prev) => Array.from(new Set([...prev, ...zeroKbHistoryIds])));
     }
   };
 
@@ -539,14 +554,26 @@ export function SharedContextModal({
 
             {historyItems.length > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={allHistorySelected}
-                    onChange={toggleSelectAllHistory}
-                  />
-                  <span>Chọn tất cả ({selectedHistoryIds.length}/{historyItems.length})</span>
-                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={allHistorySelected}
+                      onChange={toggleSelectAllHistory}
+                    />
+                    <span>Chọn tất cả ({selectedHistoryIds.length}/{historyItems.length})</span>
+                  </label>
+                  {zeroKbHistoryIds.length > 0 && (
+                    <button
+                      type="button"
+                      className={`btn btn-icon-mini ${allZeroKbSelected ? 'btn-primary' : ''}`}
+                      onClick={toggleSelectZeroKbHistory}
+                      title="Chọn / bỏ chọn nhanh tất cả phiên có dung lượng 0.0 KB"
+                    >
+                      <span>Chọn phiên 0.0 KB ({zeroKbHistoryIds.length})</span>
+                    </button>
+                  )}
+                </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {selectedHistoryIds.length > 0 && (

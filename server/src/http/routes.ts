@@ -28,6 +28,24 @@ import {
 import { searchWorkspaceFiles } from '../services/fileSearchService.js';
 import { execGitCommandInWorkspace } from '../services/gitExecService.js';
 import {
+  cloneGitRepo,
+  createGitBranch,
+  createGitHubRepo,
+  deleteGitBranch,
+  deleteGitHubRepo,
+  getGitIdentityAndRemote,
+  initGitRepoWithGitignore,
+  listGitBranches,
+  listGitHubRepos,
+  listManagedRepos,
+  mergeGitBranch,
+  pushGitBranch,
+  saveGitIdentity,
+  saveGitRemote,
+  switchGitBranch,
+  testGitRemoteConnection,
+} from '../services/gitManagerService.js';
+import {
   getGitChangedFiles,
   getGitFileDiffContent,
   listWorkspaceTree,
@@ -51,6 +69,7 @@ import {
   undoCheckpoint,
 } from '../services/shadowGitService.js';
 import { getSharedContext, saveAndSyncRules, saveHandoffFile } from '../services/sharedContextService.js';
+import type { TelegramBridgeService } from '../services/telegramBridgeService.js';
 import {
   addCustomSlashCommand,
   addCustomSnippet,
@@ -70,6 +89,7 @@ export function createApiRouter(deps: {
   auth: AuthService;
   guard: WorkspaceGuard;
   sessions: PtySessionManager;
+  telegramBridge?: TelegramBridgeService;
   onShutdownRequested: () => void;
 }): Router {
   const router = express.Router();
@@ -269,6 +289,7 @@ export function createApiRouter(deps: {
       const { stdout } = await execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
         cwd: validation.realPath,
         timeout: 1500,
+        windowsHide: true,
       });
       res.json({ branch: stdout.trim() || null });
     } catch {
@@ -828,6 +849,294 @@ export function createApiRouter(deps: {
       res.json(await getGitFileDiffContent(workspace, deps.guard, relPath));
     } catch (err) {
       res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Git Manager (Identity, Remote, Branches, Multi-Repo & Clone)
+  router.get('/git/repos', async (_req, res) => {
+    try {
+      res.json({ repos: await listManagedRepos(deps.guard) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/github-repos', async (_req, res) => {
+    try {
+      res.json(await listGitHubRepos());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/clone', async (req, res) => {
+    const { parentDir, url, folderName } = (req.body ?? {}) as {
+      parentDir?: string;
+      url?: string;
+      folderName?: string;
+    };
+    if (!parentDir || !url) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.status(201).json(await cloneGitRepo(parentDir, url, folderName, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/github-create', async (req, res) => {
+    const { workspace, name, visibility, description, pushCurrent } = (req.body ?? {}) as {
+      workspace?: string;
+      name?: string;
+      visibility?: 'public' | 'private';
+      description?: string;
+      pushCurrent?: boolean;
+    };
+    if (!workspace || !name) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.status(201).json(
+        await createGitHubRepo(workspace, deps.guard, {
+          name,
+          visibility: visibility === 'public' ? 'public' : 'private',
+          description,
+          pushCurrent: Boolean(pushCurrent),
+        })
+      );
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/github-delete', async (req, res) => {
+    const { nameWithOwner } = (req.body ?? {}) as { nameWithOwner?: string };
+    if (!nameWithOwner) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await deleteGitHubRepo(nameWithOwner));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/info', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await getGitIdentityAndRemote(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.put('/git/identity', async (req, res) => {
+    const { workspace, scope, name, email } = (req.body ?? {}) as {
+      workspace?: string;
+      scope?: 'global' | 'local';
+      name?: string;
+      email?: string;
+    };
+    if (!workspace || !name || !email) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await saveGitIdentity(workspace, deps.guard, { scope: scope === 'local' ? 'local' : 'global', name, email }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.put('/git/remote', async (req, res) => {
+    const { workspace, url } = (req.body ?? {}) as { workspace?: string; url?: string };
+    if (!workspace || !url) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await saveGitRemote(workspace, deps.guard, url));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/test-remote', async (req, res) => {
+    const { workspace } = (req.body ?? {}) as { workspace?: string };
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await testGitRemoteConnection(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/init', async (req, res) => {
+    const { workspace, template } = (req.body ?? {}) as {
+      workspace?: string;
+      template?: 'node' | 'php' | 'python' | 'none';
+    };
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await initGitRepoWithGitignore(workspace, deps.guard, template ?? 'node'));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/branches', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await listGitBranches(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/branches/create', async (req, res) => {
+    const { workspace, name, checkout } = (req.body ?? {}) as {
+      workspace?: string;
+      name?: string;
+      checkout?: boolean;
+    };
+    if (!workspace || !name) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await createGitBranch(workspace, deps.guard, name, checkout !== false));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/branches/switch', async (req, res) => {
+    const { workspace, name } = (req.body ?? {}) as { workspace?: string; name?: string };
+    if (!workspace || !name) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await switchGitBranch(workspace, deps.guard, name));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/branches/merge', async (req, res) => {
+    const { workspace, sourceBranch } = (req.body ?? {}) as { workspace?: string; sourceBranch?: string };
+    if (!workspace || !sourceBranch) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await mergeGitBranch(workspace, deps.guard, sourceBranch));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/branches/delete', async (req, res) => {
+    const { workspace, name, force } = (req.body ?? {}) as {
+      workspace?: string;
+      name?: string;
+      force?: boolean;
+    };
+    if (!workspace || !name) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await deleteGitBranch(workspace, deps.guard, name, Boolean(force)));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/branches/push', async (req, res) => {
+    const { workspace, name } = (req.body ?? {}) as { workspace?: string; name?: string };
+    if (!workspace || !name) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await pushGitBranch(workspace, deps.guard, name));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/telegram/status', (_req, res) => {
+    if (!deps.telegramBridge) {
+      res.status(503).json({ error: 'TELEGRAM_BRIDGE_UNAVAILABLE' });
+      return;
+    }
+    res.json(deps.telegramBridge.getStatus());
+  });
+
+  router.put('/telegram/config', (req, res) => {
+    if (!deps.telegramBridge) {
+      res.status(503).json({ error: 'TELEGRAM_BRIDGE_UNAVAILABLE' });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      enabled?: boolean;
+      botToken?: string;
+      chatId?: string;
+      notifyOnPermission?: boolean;
+      notifyOnComplete?: boolean;
+    };
+    try {
+      res.json(deps.telegramBridge.updateConfig(body));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/telegram/toggle', (req, res) => {
+    if (!deps.telegramBridge) {
+      res.status(503).json({ error: 'TELEGRAM_BRIDGE_UNAVAILABLE' });
+      return;
+    }
+    const { enabled } = (req.body ?? {}) as { enabled?: boolean };
+    if (typeof enabled !== 'boolean') {
+      res.status(400).json({ error: 'MISSING_ENABLED_FLAG' });
+      return;
+    }
+    try {
+      res.json(deps.telegramBridge.toggle(enabled));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/telegram/test', async (_req, res) => {
+    if (!deps.telegramBridge) {
+      res.status(503).json({ error: 'TELEGRAM_BRIDGE_UNAVAILABLE' });
+      return;
+    }
+    try {
+      res.json(await deps.telegramBridge.testConnection());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

@@ -302,7 +302,7 @@ export async function getAgyAccountStatus(): Promise<AgyAccountStatus> {
     return { installed: false, loggedIn: false, usageLines: [], quotas: [], error: 'agy.exe not found' };
   }
   try {
-    const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 6000 });
+    const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 6000, windowsHide: true });
     const lines = stdout
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -324,7 +324,7 @@ export async function listAgyModels(): Promise<AgyModelItem[]> {
   const exe = resolveAgyEntry();
   if (!exe) return [];
   try {
-    const { stdout } = await execFileAsync(exe, ['models'], { timeout: 8000 });
+    const { stdout } = await execFileAsync(exe, ['models'], { timeout: 8000, windowsHide: true });
     const models: AgyModelItem[] = [];
     for (const line of stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -631,7 +631,7 @@ export async function listAgyConversations(
       const { stdout } = await execFileAsync(
         exe,
         ['conversations', 'list', '--limit', '0', '--sort', 'age'],
-        { timeout: 8000, maxBuffer: 2 * 1024 * 1024 }
+        { timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
       );
       for (const line of stdout.split(/\r?\n/)) {
         const m = line.match(/^([0-9a-f-]{36})\s+(\S+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$/i);
@@ -770,6 +770,104 @@ export function classifyAgyHandoffError(err: unknown): AgyHandoffError {
   );
 }
 
+function cleanUserRequestTag(raw: string): string {
+  const userReqMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(raw);
+  if (userReqMatch) return userReqMatch[1].trim();
+  return raw.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '').trim();
+}
+
+function buildBrainHandoffFallback(conversationId: string): string | null {
+  const baseDir = process.env.AICLI_AGY_DIR || getAntigravityBaseDir();
+  const brainDir = path.join(baseDir, 'brain', conversationId);
+  const pbPath = path.join(baseDir, 'conversations', `${conversationId}.pb`);
+  const hasBrain = fs.existsSync(brainDir);
+  const hasPb = fs.existsSync(pbPath);
+  if (!hasBrain && !hasPb) return null;
+
+  const sections: string[] = [];
+  if (hasBrain) {
+    try {
+      const mdFiles = fs
+        .readdirSync(brainDir)
+        .filter((f) => f.toLowerCase().endsWith('.md'))
+        .slice(0, 5);
+      for (const docName of mdFiles) {
+        const full = path.join(brainDir, docName);
+        try {
+          const content = fs.readFileSync(full, 'utf8').trim();
+          if (content) {
+            sections.push(`### ${docName}\n${content.slice(0, 1500)}`);
+          }
+        } catch {
+          // Ignore unreadable brain artifact
+        }
+      }
+    } catch {
+      // Ignore unreadable brain dir
+    }
+
+    const transcriptPath = path.join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
+    if (fs.existsSync(transcriptPath)) {
+      try {
+        const lines = fs
+          .readFileSync(transcriptPath, 'utf8')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const recentTurns: string[] = [];
+        for (const line of lines.slice(-120)) {
+          try {
+            const parsed = JSON.parse(line) as {
+              role?: string;
+              source?: string;
+              type?: string;
+              text?: string;
+              content?: string;
+              response?: string;
+              message?: string;
+            };
+            const typeUpper = (parsed.type || '').toUpperCase();
+            const sourceUpper = (parsed.source || '').toUpperCase();
+            const roleLower = (parsed.role || '').toLowerCase();
+
+            const isUser =
+              roleLower === 'user' || typeUpper === 'USER_INPUT' || sourceUpper === 'USER_EXPLICIT';
+            const isAssistant =
+              roleLower === 'assistant' ||
+              roleLower === 'model' ||
+              typeUpper === 'PLANNER_RESPONSE';
+
+            if (!isUser && !isAssistant) continue;
+            const rawText = parsed.response || parsed.text || parsed.content || parsed.message || '';
+            if (typeof rawText !== 'string') continue;
+            const cleanText = isUser ? cleanUserRequestTag(rawText) : rawText.trim();
+            if (!cleanText) continue;
+
+            const label = isUser ? 'User' : 'Assistant';
+            recentTurns.push(`- **${label}:** ${cleanText.slice(0, 450)}`);
+          } catch {
+            // Skip malformed JSONL line
+          }
+        }
+        if (recentTurns.length > 0) {
+          sections.push(`### Lịch sử trao đổi gần nhất\n${recentTurns.slice(-10).join('\n')}`);
+        }
+      } catch {
+        // Ignore unreadable transcript
+      }
+    }
+  }
+
+  if (sections.length === 0 && !hasPb) return null;
+  if (sections.length === 0 && hasPb) {
+    sections.push(
+      `Conversation \`${conversationId}\` tồn tại ở dạng Antigravity Desktop/IDE (\`.pb\`) nhưng chưa có file tóm tắt Markdown.`
+    );
+  }
+  const combined = `# Handoff Context (Trích xuất từ Antigravity Brain)\n\n${sections.join('\n\n')}`;
+  return redactTranscriptSecrets(combined).slice(0, 6000);
+}
+
 export async function exportAgyConversationToHandoff(
   conversationId: string,
   workspaceRoot: string,
@@ -794,10 +892,22 @@ export async function exportAgyConversationToHandoff(
           cwd: workspaceRoot,
           timeout: 60_000,
           maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
         });
     stdout = res.stdout;
   } catch (err) {
     const classified = classifyAgyHandoffError(err);
+    if (classified.code === 'AGY_CONVERSATION_NOT_FOUND') {
+      const fallback = buildBrainHandoffFallback(conversationId);
+      if (fallback) {
+        saveHandoffFile(
+          workspaceRoot,
+          guard,
+          `<!-- Exported from Antigravity Brain ${conversationId} -->\n\n${fallback}\n`
+        );
+        return { exported: true, content: fallback };
+      }
+    }
     logger.warn('Failed to export Agy conversation for handoff', {
       conversationId,
       code: classified.code,

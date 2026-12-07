@@ -17,6 +17,7 @@ interface SmartPromptComposerProps {
   onSendToTerminal: (text: string) => void;
   onRequestUndo: (status: CheckpointStatus | null) => void;
   onOpenTimeline?: () => void;
+  onOpenGitManager?: () => void;
   onOpenSharedContext: () => void;
   onError: (msg: string) => void;
 }
@@ -161,6 +162,7 @@ export function SmartPromptComposer({
   onSendToTerminal,
   onRequestUndo,
   onOpenTimeline,
+  onOpenGitManager,
   onOpenSharedContext,
   onError,
 }: SmartPromptComposerProps) {
@@ -185,8 +187,28 @@ export function SmartPromptComposer({
     durationMs: number;
   } | null>(null);
   const [gitCopied, setGitCopied] = useState(false);
-  const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; height: number } | null>(null);
+  const [gitPanelWidth, setGitPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('aiclistudio_git_panel_width'));
+      return Number.isFinite(saved) && saved >= 320 && saved <= 760 ? saved : 410;
+    } catch {
+      return 410;
+    }
+  });
+  const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; height: number; maxWidth: number } | null>(
+    null
+  );
   const gitShellInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateGitPanelWidth = (next: number) => {
+    const clamped = Math.max(320, Math.min(760, Math.round(next)));
+    setGitPanelWidth(clamped);
+    try {
+      localStorage.setItem('aiclistudio_git_panel_width', String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [hoveredTip, setHoveredTip] = useState<{
     title: string;
     desc: string;
@@ -200,11 +222,12 @@ export function SmartPromptComposer({
     const el = popoverRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const panelW = 410;
-    const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, rect.right + 10));
+    const maxWidth = Math.max(320, window.innerWidth - rect.right - 22);
+    const desiredW = Math.min(gitPanelWidth, maxWidth);
+    const left = Math.max(12, Math.min(window.innerWidth - desiredW - 12, rect.right + 10));
     const top = Math.max(12, rect.top);
     const height = Math.max(240, rect.height || 320);
-    setPopoverRect({ left, top, height });
+    setPopoverRect({ left, top, height, maxWidth });
   };
 
   useEffect(() => {
@@ -218,7 +241,7 @@ export function SmartPromptComposer({
       window.cancelAnimationFrame(id);
       window.removeEventListener('resize', syncPopoverRect);
     };
-  }, [showSnippets, popoverTab, gitShellResult]);
+  }, [showSnippets, popoverTab, gitShellResult, gitPanelWidth]);
 
   const showHoverTip = (el: HTMLElement, title: string, desc: string, hint?: string) => {
     const popRect = popoverRef.current?.getBoundingClientRect() ?? el.getBoundingClientRect();
@@ -645,6 +668,20 @@ export function SmartPromptComposer({
               >
                 Lệnh Git ({GIT_PRESET_COMMANDS.length})
               </button>
+              {onOpenGitManager && (
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  onClick={() => {
+                    setHoveredTip(null);
+                    setShowSnippets(false);
+                    onOpenGitManager();
+                  }}
+                  title="Mở Git Manager (Cấu hình Email, Nhánh, Clone & Multi-Repo)"
+                >
+                  Git Manager
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -1008,8 +1045,31 @@ export function SmartPromptComposer({
           {popoverTab === 'git' && gitShellResult && popoverRect ? (
             <div
               className={`git-side-panel ${gitShellResult.ok ? 'is-ok' : 'is-err'}`}
-              style={{ left: popoverRect.left, top: popoverRect.top, height: popoverRect.height }}
+              style={{
+                left: popoverRect.left,
+                top: popoverRect.top,
+                height: popoverRect.height,
+                width: Math.min(gitPanelWidth, popoverRect.maxWidth),
+              }}
             >
+              <div
+                className="git-side-panel-resizer"
+                title="Kéo mép phải để chỉnh chiều rộng"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  const startX = e.clientX;
+                  const startW = Math.min(gitPanelWidth, popoverRect.maxWidth);
+                  const onMove = (ev: MouseEvent) => {
+                    updateGitPanelWidth(startW + (ev.clientX - startX));
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                }}
+              />
               <div className="git-side-panel-head">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span className={`badge ${gitShellResult.ok ? 'muted' : 'err'}`} style={{ fontSize: 11 }}>
@@ -1020,6 +1080,18 @@ export function SmartPromptComposer({
                   )}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {[360, 480, 620].map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      className={`btn btn-icon-mini ${gitPanelWidth === w ? 'btn-primary' : ''}`}
+                      style={{ padding: '0 5px', fontSize: 10.5 }}
+                      onClick={() => updateGitPanelWidth(w)}
+                      title={`Đặt chiều rộng ${w}px`}
+                    >
+                      {w}
+                    </button>
+                  ))}
                   <button
                     type="button"
                     className="btn btn-icon-mini"

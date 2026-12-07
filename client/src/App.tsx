@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type SessionInfo } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type SessionInfo, type TelegramBridgeStatus } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliSettingsModal } from './components/CliSettingsModal';
 import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
+import { GitManagerModal } from './components/GitManagerModal';
+import { TelegramBridgeModal } from './components/TelegramBridgeModal';
 import {
   CpuIcon,
   FileTextIcon,
@@ -14,6 +16,7 @@ import {
   PowerIcon,
   RefreshIcon,
   SearchIcon,
+  SendIcon,
   SettingsIcon,
   ShieldIcon,
   SquareIcon,
@@ -212,6 +215,7 @@ export function App() {
   const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy'>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
+  const [showGitManager, setShowGitManager] = useState(false);
   const [showCodePane, setShowCodePane] = useState(false);
   const [ideWidthPct, setIdeWidthPct] = useState<number>(loadIdeWidthPct);
   const [ideSide, setIdeSide] = useState<'left' | 'right'>(loadIdeSide);
@@ -241,6 +245,8 @@ export function App() {
   const activeTabIdRef = useRef(activeTab.id);
   activeTabIdRef.current = activeTab.id;
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [telegramStatus, setTelegramStatus] = useState<TelegramBridgeStatus | null>(null);
+  const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [appearance, setAppearance] = useState<TerminalAppearance>(() => loadTerminalAppearance());
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     () => (localStorage.getItem('aicli_perm_mode') as PermissionMode) || 'default'
@@ -308,6 +314,7 @@ export function App() {
         }
         setCliStatus(status);
         refreshCliModels();
+    api.getTelegramStatus().then(setTelegramStatus).catch(() => {});
         if (status.agy?.available) {
           api.getAgyAccount().then(setAgyAccount).catch(() => {});
           api.listAgyModels().then((r) => setAgyModels(r.models)).catch(() => {});
@@ -1188,6 +1195,16 @@ export function App() {
 
           <button
             className="btn btn-icon-mini"
+            style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+            disabled={!workspacePath}
+            onClick={() => setShowGitManager(true)}
+            title="Git Manager: Cấu hình Email/Tài khoản, Quản lý Nhánh & Dự án Git"
+          >
+            <span>Git</span>
+          </button>
+
+          <button
+            className="btn btn-icon-mini"
             style={{ height: 30, width: 32, padding: 0 }}
             onClick={() => setShowAppearance(true)}
             title="Tùy chỉnh Font chữ & Màu sắc"
@@ -1395,6 +1412,10 @@ export function App() {
                           setActiveTabId(tab.id);
                           setShowTimeline(true);
                         }}
+                        onOpenGitManager={() => {
+                          setActiveTabId(tab.id);
+                          setShowGitManager(true);
+                        }}
                         onOpenSharedContext={() => {
                           setActiveTabId(tab.id);
                           setShowSharedContext(true);
@@ -1549,6 +1570,43 @@ export function App() {
             </button>
           )}
           <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className={`statusbar-pill ${telegramStatus?.enabled ? 'ok' : ''}`}
+              style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+              title={
+                telegramStatus?.botTokenConfigured && telegramStatus?.chatId
+                  ? 'Bật/Tắt nhanh Telegram Bridge (Remote Mode)'
+                  : 'Cấu hình Telegram Bridge (Remote Mode)'
+              }
+              onClick={async () => {
+                if (telegramStatus?.botTokenConfigured && telegramStatus?.chatId) {
+                  try {
+                    const next = await api.toggleTelegramBridge(!telegramStatus.enabled);
+                    setTelegramStatus(next);
+                  } catch {
+                    setShowTelegramModal(true);
+                  }
+                } else {
+                  setShowTelegramModal(true);
+                }
+              }}
+            >
+              <SendIcon size={11} />
+              <span>{telegramStatus?.enabled ? 'Telegram: ON' : 'Telegram: OFF'}</span>
+            </button>
+            <button
+              type="button"
+              className="statusbar-pill"
+              style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', padding: '2px 6px' }}
+              title="Cấu hình Telegram Bridge (Bot Token & Chat ID)"
+              aria-label="Cấu hình Telegram Bridge"
+              onClick={() => setShowTelegramModal(true)}
+            >
+              <SettingsIcon size={11} />
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -1666,6 +1724,22 @@ export function App() {
         />
       )}
 
+      {showGitManager && workspacePath && (
+        <GitManagerModal
+          workspacePath={workspacePath}
+          onSelectWorkspace={(nextPath) => {
+            if (isSessionActive) {
+              const newTab = createEmptyTab(activeTab.cli, nextPath);
+              setTabs((prev) => [...prev, newTab]);
+              setActiveTabId(newTab.id);
+            } else {
+              setWorkspacePath(nextPath);
+            }
+          }}
+          onClose={() => setShowGitManager(false)}
+        />
+      )}
+
       {showCliSettings && (
         <CliSettingsModal
           initialTab={cliSettingsTab}
@@ -1688,6 +1762,7 @@ export function App() {
           onClose={() => {
             setShowCliSettings(false);
             refreshCliModels();
+    api.getTelegramStatus().then(setTelegramStatus).catch(() => {});
           }}
         />
       )}
@@ -1708,6 +1783,14 @@ export function App() {
         commands={paletteCommands}
         onClose={() => setPaletteOpen(false)}
       />
+
+      {showTelegramModal && (
+        <TelegramBridgeModal
+          initialStatus={telegramStatus}
+          onStatusChange={setTelegramStatus}
+          onClose={() => setShowTelegramModal(false)}
+        />
+      )}
     </div>
   );
 }

@@ -47,7 +47,7 @@ export class ClaudeAdapter implements PtyCliAdapter {
           ? ['--version']
           : ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, '--version'];
 
-      const { stdout } = await execFileAsync(cmd, args, { timeout: 5000 });
+      const { stdout } = await execFileAsync(cmd, args, { timeout: 5000, windowsHide: true });
       const version = stdout.trim();
       const versionWarning = version.includes('2.1.') ? undefined : `Tested with Claude Code 2.1.x, found ${version}`;
       return {

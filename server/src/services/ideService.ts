@@ -147,6 +147,7 @@ export async function getGitChangedFiles(
     const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
       cwd: root,
       timeout: 4000,
+      windowsHide: true,
     });
     const files: GitChangedFile[] = [];
     for (const line of stdout.split(/\r?\n/)) {
@@ -179,6 +180,7 @@ export async function getGitFileDiffContent(
       cwd: root,
       timeout: 4000,
       maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
     });
     original = stdout;
   } catch {

@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-07 12:25 (via `/save-agent`)
+> **Last updated:** 2026-12-07 15:55 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -21,24 +21,26 @@
   - `monaco-editor` 0.58 dùng `exports` map: import worker bằng `monaco-editor/editor/editor.worker.js?worker` (không dùng `esm/vs/...`).
   - `testCliConnection` phải đóng stdin (`stdio: ['ignore', 'pipe', 'pipe']`) để `codex exec` không treo 25s.
   - `agy conversations list` mặc định giới hạn 20 và sort theo size; cần truyền `--limit 0 --sort age`.
-- **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, Emerald `#10b981`, Warn `#d97706`, 100% inline SVG, `outline: none` trên input/textarea/select, dark scrollbars). Giữ `TerminalView` mounted trong DOM (dùng CSS `flex-direction: row-reverse` khi đổi vị trí Trái/Phải) để không ngắt WS. Mọi thay đổi cần chạy `npm run build` và `npm test`.
+- **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Warn `#f59e0b`, 100% inline SVG, `outline: none` trên input/textarea/select, dark scrollbars). Tất cả `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` màu xanh lá đậm (`#047857` checked / `#059669` border / tick `#ffffff`); mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`). Giữ `TerminalView` mounted trong DOM (dùng CSS `flex-direction: row-reverse` khi đổi vị trí Trái/Phải) để không ngắt WS. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline Upgrades (`npm run build` PASS, `npm test` **17/17 test files / 55/55 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram Bridge Upgrades (`npm run build` PASS, `npm test` **19/19 test files / 60/60 tests PASS**).
 - **Recently completed:**
-  - **Checkpoint Timeline (`/timeline`):** `shadowGitService.ts` (`listCheckpointTimeline`, `getCheckpointCommitDiff`, `restoreCheckpointByHash` dùng `git read-tree --reset -u` + `git clean -fd`), API routes `/checkpoints/timeline`, `/:hash/diff`, `/:hash/restore`, và `CheckpointTimelineModal.tsx` (tạo mốc có nhãn, xem diff tô màu, khôi phục 2 bước).
-  - **Composer, Git Shell & Side Inspector (`SmartPromptComposer.tsx`, `gitExecService.ts`, `snippetService.ts`):** Tab **Lệnh Git** chia 2 quy trình (Đẩy lần đầu B1→B5 & Cập nhật hằng ngày B1→B4) + **Chạy Shell trực tiếp** (0 token AI qua `POST /api/sessions/:id/git/exec` dùng `execFile('git', ...)` an toàn); bổ sung lệnh `/` cho Codex/Claude/Agy + 5 mẫu prompt mới (`BUILTIN_SNIPPETS`); Side Inspector cố định bên phải mép ngoài popover; sửa lưu thứ tự kéo thả mẫu prompt (`localStorage` + `/api/snippets/reorder`).
-  - **Vietnamese Input & Composer UX (`ptyInputWriter.ts`, `TerminalView.tsx`, `envBuilder.ts`):** `StringDecoder('utf8')` + UTF-8 boundary chunking + `Backspace + Unicode` pacing cho `claude`; `LC_ALL='en_US.UTF-8'`; `Enter` gửi (`Shift+Enter` xuống dòng, `isComposing` guard); `Alt+I` / `Ctrl+.` nhảy vào Composer.
-  - **Hot-Switch & Context Modal (`App.tsx`, `SharedContextModal.tsx`, `MarkdownPreview.tsx`):** Đổi nóng CLI/Model Agy; `Ctrl+Shift+G` Git Diff, `Alt+1..9` chuyển Tab; 3 chế độ **Xem trước · Sửa · Chia đôi** + đồng bộ 2 chiều theo dòng (`data-line`).
-- **Key files:** `server/src/services/shadowGitService.ts`, `server/src/services/gitExecService.ts`, `server/src/pty/ptyInputWriter.ts`, `client/src/components/CheckpointTimelineModal.tsx`, `client/src/components/SmartPromptComposer.tsx`, `client/src/components/SharedContextModal.tsx`, `client/src/App.tsx`.
+  - **Telegram Bridge Toggle (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `docs/TELEGRAM_BRIDGE_GUIDE.md`):** Nút `Telegram: ON/OFF` + cài đặt trên Status Bar, modal `.modal-card` cấu hình Bot Token (`@BotFather`) & Chat ID (`@userinfobot`) lưu tại `~/.aiclistudio/telegram.json` (mask token trên UI), tự đẩy cảnh báo xin quyền `(y/n)` kèm nút Inline và nhận lệnh từ xa (`y`/`n`/`/status`/`/send`), kèm unit test (`telegramBridgeService.test.ts`).
+  - **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`, `README.md`):** Cấu hình `user.name`/`user.email` (Global & Local), Remote `origin` + test `ls-remote`, khởi tạo Git + `.gitignore` mẫu (`Node/TS`, `PHP`, `Python`), quản lý nhánh (tạo/chuyển/merge/push/xóa), Multi-Repo, Clone từ URL, tạo Repo mới trên GitHub (`gh repo create` với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`), xóa Repo trên GitHub (`POST /api/git/github-delete`, `deleteGitHubRepo()`, cần scope `delete_repo`), tìm nhanh Repository dạng Autocomplete (`gh repo list --limit 100`, lọc real-time cả GitHub & Workspace local, highlight `<mark className="repo-match-highlight">`, điều hướng `↑`/`↓`/`Enter`/`Esc`), hộp **Hướng dẫn & Phân quyền** trong modal kèm nút **Copy lệnh** `gh auth refresh`, tài liệu `docs/GITHUB_SETUP_GUIDE.md` + mục Docs trong `README.md`, và nâng timeout `gitManagerService.test.ts` lên `15_000ms`.
+  - **Handoff Brain Fallback & No-CMD Startup (`cliSettingsService.ts`, `index.ts`):** `buildBrainHandoffFallback()` đọc `USER_INPUT`/`PLANNER_RESPONSE` trong `transcript.jsonl` + `*.md` + `.pb` khi `agy` CLI báo `trajectory not found`; mở trình duyệt bằng `rundll32.exe` + `windowsHide: true` trên mọi lệnh ngầm (`cliSettingsService`, `routes`, `ideService`, `shadowGitService`, adapters) không nháy CMD.
+  - **Context & Rules (`SharedContextModal.tsx`, `.agents/rules.md`):** Thêm nút **Chọn phiên `0.0 KB`** trong tab Lịch sử Phiên; tạo file quy tắc chung `.agents/rules.md`; 3 chế độ **Xem trước · Sửa · Chia đôi** + đồng bộ 2 chiều theo dòng.
+  - **Checkpoint Timeline (`/timeline`):** `shadowGitService.ts` (`listCheckpointTimeline`, `getCheckpointCommitDiff`, `restoreCheckpointByHash` dùng `git read-tree --reset -u` + `git clean -fd`), API routes & `CheckpointTimelineModal.tsx`.
+  - **Composer, Git Shell & Side Inspector (`SmartPromptComposer.tsx`, `gitExecService.ts`, `snippetService.ts`):** Tab **Lệnh Git** 2 quy trình + **Chạy Shell** trực tiếp (0 token AI), panel kết quả Git bên phải tùy chỉnh chiều rộng (`360/480/620` hoặc kéo mép phải), Side Inspector cố định bên phải, bộ lệnh `/` + 5 mẫu prompt mới, sửa lưu thứ tự kéo thả mẫu prompt.
+  - **Vietnamese Input & Context Modal (`ptyInputWriter.ts`, `TerminalView.tsx`, `SharedContextModal.tsx`, `MarkdownPreview.tsx`, `App.tsx`):** `StringDecoder('utf8')` + `Backspace + Unicode` pacing cho `claude`; `Enter` gửi (`Alt+I`/`Ctrl+.` nhảy vào Composer); Đổi nóng CLI/Model; `Ctrl+Shift+G` Git Diff, `Alt+1..9` chuyển Tab; 3 chế độ **Xem trước · Sửa · Chia đôi** + đồng bộ 2 chiều theo dòng.
+- **Key files:** `server/src/index.ts`, `server/src/services/telegramBridgeService.ts`, `server/src/services/gitManagerService.ts`, `server/src/services/cliSettingsService.ts`, `server/src/services/shadowGitService.ts`, `client/src/components/TelegramBridgeModal.tsx`, `client/src/components/GitManagerModal.tsx`, `client/src/components/SmartPromptComposer.tsx`, `client/src/App.tsx`.
 
 ## 4. Next Steps (Backlog trong `PLAN.md` Mục 11.2)
 - [ ] Commit & push các thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp backend routes mới (`/git/exec`, `/checkpoints/timeline`).
-- [ ] **Telegram Bridge Toggle:** Nút Remote Mode trên Status Bar.
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp backend routes mới (`/telegram/*`, `/git/github-delete`, `/git/exec`, `/checkpoints/timeline`) — tránh lỗi `HTTP_404`.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)
 - `.brain/brain.json`, `.brain/session.json`, `.brain/handover.md`
-- `README.md` & `UI_DESIGN_SYSTEM.md`
+- `README.md`, `UI_DESIGN_SYSTEM.md`, `docs/GITHUB_SETUP_GUIDE.md` & `docs/TELEGRAM_BRIDGE_GUIDE.md`
 <!-- save-agent:end -->

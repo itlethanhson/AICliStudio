@@ -58,11 +58,74 @@ select:focus-visible {
   outline: none;
 }
 
-input[type="checkbox"] {
-  accent-color: var(--accent-emerald);
+input[type="checkbox"],
+input[type="radio"] {
+  -webkit-appearance: none;
+  appearance: none;
+  accent-color: #047857;
   cursor: pointer;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin: 0;
+  background: var(--bg-canvas);
+  border: 1.5px solid #059669;
+  display: inline-grid;
+  place-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+input[type="checkbox"] {
+  border-radius: 4px;
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px rgba(4, 120, 87, 0.28);
+}
+
+input[type="checkbox"]:checked {
+  background-color: #047857;
+  border-color: #059669;
+}
+
+input[type="checkbox"]:checked:hover:not(:disabled) {
+  background-color: #065f46;
+  border-color: #10b981;
+}
+
+input[type="checkbox"]:checked::before {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  border: solid #ffffff;
+  border-width: 0 2.2px 2.2px 0;
+  transform: rotate(45deg);
+  margin-top: -1.5px;
+}
+
+input[type="radio"]:checked {
+  border-color: #059669;
+  background-color: rgba(4, 120, 87, 0.3);
+}
+
+input[type="radio"]:checked::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #059669;
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 input[type="color"] {
@@ -1557,7 +1620,7 @@ input[type="color"]::-moz-color-swatch {
 .git-side-panel {
   position: fixed;
   z-index: 90;
-  width: 410px;
+  min-width: 320px;
   max-width: calc(100vw - 24px);
   border-radius: 8px;
   background: var(--bg-surface, #10151c);
@@ -1567,6 +1630,20 @@ input[type="color"]::-moz-color-swatch {
   flex-direction: column;
   overflow: hidden;
   animation: cmdTooltipFade 0.12s ease-out;
+}
+
+.git-side-panel-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+.git-side-panel-resizer:hover {
+  background: rgba(16, 185, 129, 0.35);
 }
 
 .git-side-panel.is-ok {
@@ -1790,6 +1867,28 @@ input[type="color"]::-moz-color-swatch {
   text-align: center;
   font-size: 12px;
   color: var(--text-dim);
+}
+
+.git-mgr-box {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.repo-match-highlight {
+  background: rgba(16, 185, 129, 0.28);
+  color: #6ee7b7;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.dir-item.is-repo-active {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.1);
 }
 
 .drag-grip:active {

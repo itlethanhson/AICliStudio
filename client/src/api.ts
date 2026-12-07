@@ -90,6 +90,47 @@ export interface PromptSnippet {
   builtin?: boolean;
 }
 
+export interface GitIdentitySide {
+  name: string;
+  email: string;
+}
+
+export interface GitWorkspaceInfo {
+  workspace: string;
+  isGitRepo: boolean;
+  currentBranch: string | null;
+  dirtyCount: number;
+  remoteOrigin: string;
+  globalIdentity: GitIdentitySide;
+  localIdentity: GitIdentitySide;
+  ghUser: string | null;
+}
+
+export interface GitBranchItem {
+  name: string;
+  isCurrent: boolean;
+  isRemote: boolean;
+  upstream: string;
+  track: string;
+}
+
+export interface ManagedGitRepoItem {
+  path: string;
+  name: string;
+  exists: boolean;
+  isGitRepo: boolean;
+  branch: string | null;
+  dirtyCount: number;
+  remoteOrigin: string | null;
+}
+
+export interface GitHubRepoItem {
+  nameWithOwner: string;
+  url: string;
+  isPrivate: boolean;
+  updatedAt: string;
+}
+
 export interface CustomSlashCommand {
   id: string;
   cli: CliId | 'all';
@@ -508,9 +549,114 @@ export const api = {
         body: JSON.stringify({ command }),
       }
     ),
+  getGitInfo: (workspace: string) =>
+    apiFetch<GitWorkspaceInfo>(`/api/git/info?workspace=${encodeURIComponent(workspace)}`),
+  saveGitIdentity: (workspace: string, scope: 'global' | 'local', name: string, email: string) =>
+    apiFetch<GitWorkspaceInfo>('/api/git/identity', {
+      method: 'PUT',
+      body: JSON.stringify({ workspace, scope, name, email }),
+    }),
+  saveGitRemote: (workspace: string, url: string) =>
+    apiFetch<GitWorkspaceInfo>('/api/git/remote', {
+      method: 'PUT',
+      body: JSON.stringify({ workspace, url }),
+    }),
+  testGitRemote: (workspace: string) =>
+    apiFetch<{ ok: boolean; message: string }>('/api/git/test-remote', {
+      method: 'POST',
+      body: JSON.stringify({ workspace }),
+    }),
+  initGitRepo: (workspace: string, template: 'node' | 'php' | 'python' | 'none') =>
+    apiFetch<GitWorkspaceInfo>('/api/git/init', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, template }),
+    }),
+  listGitBranches: (workspace: string) =>
+    apiFetch<{ current: string | null; branches: GitBranchItem[] }>(
+      `/api/git/branches?workspace=${encodeURIComponent(workspace)}`
+    ),
+  createGitBranch: (workspace: string, name: string, checkout = true) =>
+    apiFetch<{ ok: boolean; branch: string }>('/api/git/branches/create', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, name, checkout }),
+    }),
+  switchGitBranch: (workspace: string, name: string) =>
+    apiFetch<{ ok: boolean; branch: string }>('/api/git/branches/switch', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, name }),
+    }),
+  mergeGitBranch: (workspace: string, sourceBranch: string) =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/branches/merge', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, sourceBranch }),
+    }),
+  deleteGitBranch: (workspace: string, name: string, force = false) =>
+    apiFetch<{ ok: boolean }>('/api/git/branches/delete', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, name, force }),
+    }),
+  pushGitBranch: (workspace: string, name: string) =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/branches/push', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, name }),
+    }),
+  listManagedGitRepos: () => apiFetch<{ repos: ManagedGitRepoItem[] }>('/api/git/repos'),
+  listGitHubRepos: () => apiFetch<{ available: boolean; repos: GitHubRepoItem[] }>('/api/git/github-repos'),
+  cloneGitRepo: (parentDir: string, url: string, folderName?: string) =>
+    apiFetch<{ clonedPath: string }>('/api/git/clone', {
+      method: 'POST',
+      body: JSON.stringify({ parentDir, url, folderName }),
+    }),
+  createGitHubRepo: (
+    workspace: string,
+    options: { name: string; visibility: 'public' | 'private'; description?: string; pushCurrent?: boolean }
+  ) =>
+    apiFetch<{ ok: boolean; url: string; output: string }>('/api/git/github-create', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, ...options }),
+    }),
+  deleteGitHubRepo: (nameWithOwner: string) =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/github-delete', {
+      method: 'POST',
+      body: JSON.stringify({ nameWithOwner }),
+    }),
+  getTelegramStatus: () => apiFetch<TelegramBridgeStatus>('/api/telegram/status'),
+  saveTelegramConfig: (patch: {
+    enabled?: boolean;
+    botToken?: string;
+    chatId?: string;
+    notifyOnPermission?: boolean;
+    notifyOnComplete?: boolean;
+  }) =>
+    apiFetch<TelegramBridgeStatus>('/api/telegram/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  toggleTelegramBridge: (enabled: boolean) =>
+    apiFetch<TelegramBridgeStatus>('/api/telegram/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  testTelegramBridge: () =>
+    apiFetch<{ ok: boolean; botUsername: string | null }>('/api/telegram/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   shutdownServer: () =>
     apiFetch<{ ok: boolean }>('/api/shutdown', {
       method: 'POST',
       body: JSON.stringify({}),
     }),
 };
+
+export interface TelegramBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  botTokenConfigured: boolean;
+  botTokenMasked: string;
+  chatId: string;
+  notifyOnPermission: boolean;
+  notifyOnComplete: boolean;
+  botUsername: string | null;
+  lastError: string | null;
+}

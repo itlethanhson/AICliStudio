@@ -47,7 +47,7 @@ export class CodexAdapter implements PtyCliAdapter {
           ? [resolved.targetPath, '--version']
           : ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, '--version'];
 
-      const { stdout } = await execFileAsync(cmd, args, { timeout: 5000 });
+      const { stdout } = await execFileAsync(cmd, args, { timeout: 5000, windowsHide: true });
       const version = stdout.trim();
       const versionWarning = version.includes('0.172.') ? undefined : `Tested with codex-cli 0.172.x, found ${version}`;
       return {

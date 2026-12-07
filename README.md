@@ -259,3 +259,12 @@ npm run dev:client
 npm test
 ```
 Bộ test sử dụng **Vitest** (`tests/unit/*` và `tests/integration/ws-lifecycle.test.ts`), kiểm tra từ bảo mật `auth`, `WorkspaceGuard`, `HeadlessScreenBuffer` replay, `ShadowGitService` (`/undo`), `cliSettings`, `ideService`, đến vòng đời WebSocket PTY thực tế.
+
+---
+
+## 8. Tài liệu hướng dẫn (Docs)
+
+- [Hướng dẫn Cài đặt Kết nối & Phân quyền GitHub (`docs/GITHUB_SETUP_GUIDE.md`)](./docs/GITHUB_SETUP_GUIDE.md) — Cài đặt Git & GitHub CLI (`gh`), đăng nhập `gh auth login`, cấp đủ scopes (`repo`, `delete_repo`, `read:org`, `workflow`), cấu hình `origin`/danh tính Git và xử lý lỗi (`HTTP_404`, `MISSING_DELETE_REPO_SCOPE`).
+- [Hướng dẫn Tạo Bot & Kết nối Telegram Bridge (`docs/TELEGRAM_BRIDGE_GUIDE.md`)](./docs/TELEGRAM_BRIDGE_GUIDE.md) — Tạo bot qua `@BotFather`, lấy `Chat ID` từ `@userinfobot`, kết nối Remote Mode và điều khiển duyệt quyền `y/n` từ xa.
+- [Quy chuẩn Thiết kế Giao diện (`UI_DESIGN_SYSTEM.md`)](./UI_DESIGN_SYSTEM.md) — Bảng màu Dark Slate + Emerald, typography và chuẩn SVG/scrollbar.
+- [Ngữ cảnh & Quy tắc cho AI CLI (`AGENTS.md`)](./AGENTS.md) — Tổng hợp kiến trúc, gotchas và tiến độ dùng chung cho Codex, Claude Code và Antigravity.

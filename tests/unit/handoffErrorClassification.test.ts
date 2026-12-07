@@ -64,4 +64,48 @@ describe('fix_khoitao: Agy handoff error classification & context_handoff.md pat
       statusCode: 404,
     });
   });
+
+  it('falls back to local brain artifacts when agy CLI reports trajectory not found', async () => {
+    const raw = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-handoff-brain-'));
+    const wsRoot = fs.realpathSync.native(raw);
+    tempDirs.push(wsRoot);
+    const guard = new WorkspaceGuard([wsRoot]);
+    const agyBase = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-agy-base-'));
+    tempDirs.push(agyBase);
+
+    const convId = '22222222-3333-4444-5555-666666666666';
+    const brainDir = path.join(agyBase, 'brain', convId);
+    fs.mkdirSync(path.join(brainDir, '.system_generated', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(brainDir, 'task.md'), '- [x] Built Git Manager', 'utf8');
+    fs.writeFileSync(
+      path.join(brainDir, '.system_generated', 'logs', 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          content: '<USER_REQUEST>\nHãy tiếp tục làm Git Manager\n</USER_REQUEST>',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          source: 'MODEL',
+          response: 'Đã hoàn thành Git Manager.',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const prevEnv = process.env.AICLI_AGY_DIR;
+    process.env.AICLI_AGY_DIR = agyBase;
+    try {
+      const res = await exportAgyConversationToHandoff(convId, wsRoot, guard, async () => {
+        throw Object.assign(new Error('Command failed'), { stderr: 'trajectory not found' });
+      });
+      expect(res.exported).toBe(true);
+      expect(res.content).toContain('Built Git Manager');
+      expect(res.content).toContain('Hãy tiếp tục làm Git Manager');
+    } finally {
+      if (prevEnv === undefined) delete process.env.AICLI_AGY_DIR;
+      else process.env.AICLI_AGY_DIR = prevEnv;
+    }
+  });
 });

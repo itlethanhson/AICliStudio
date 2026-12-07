@@ -83,6 +83,8 @@ class PtySession {
 
   private readonly registry: ProcessRegistry;
   private readonly onDispose: (id: string) => void;
+  private readonly onDataHook?: (info: PtySessionInfo, raw: string) => void;
+  private readonly onExitHook?: (info: PtySessionInfo, exitCode: number) => void;
   private readonly inputWriter: PtyInputWriter;
 
   constructor(
@@ -94,7 +96,11 @@ class PtySession {
     permissionMode: PermissionMode,
     reasoningEffort: ReasoningEffort,
     registry: ProcessRegistry,
-    onDispose: (id: string) => void
+    onDispose: (id: string) => void,
+    hooks?: {
+      onData?: (info: PtySessionInfo, raw: string) => void;
+      onExit?: (info: PtySessionInfo, exitCode: number) => void;
+    }
   ) {
     this.sessionId = sessionId;
     this.cli = cli;
@@ -106,6 +112,8 @@ class PtySession {
     this.screen = new HeadlessScreenBuffer(cols, rows);
     this.registry = registry;
     this.onDispose = onDispose;
+    this.onDataHook = hooks?.onData;
+    this.onExitHook = hooks?.onExit;
     this.inputWriter = createPtyInputWriter(cli, (text) => {
       if (this.ptyProc && (this.state === 'running' || this.state === 'detached')) {
         this.ptyProc.write(text);
@@ -131,6 +139,7 @@ class PtySession {
     proc.onData((raw) => {
       const buf = Buffer.from(raw, 'utf8');
       this.screen.write(buf);
+      this.onDataHook?.(this.info(), raw);
 
       if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
         this.activeWs.send(buf, { binary: true });
@@ -151,6 +160,7 @@ class PtySession {
 
       this.sendJson({ type: 'exit', exitCode, signal: signal ? String(signal) : null });
       this.sendJson({ type: 'status', state: 'exited' });
+      this.onExitHook?.(this.info(), exitCode);
 
       void this.screen.snapshotAsync().then((snap) => {
         try {
@@ -358,10 +368,22 @@ export class PtySessionManager {
   private readonly adapters = new Map<CliId, PtyCliAdapter>();
   private readonly registry: ProcessRegistry;
   private readonly maxSessions: number;
+  private readonly dataListeners = new Set<(info: PtySessionInfo, raw: string) => void>();
+  private readonly exitListeners = new Set<(info: PtySessionInfo, exitCode: number) => void>();
 
   constructor(registry: ProcessRegistry, maxSessions = 1) {
     this.registry = registry;
     this.maxSessions = maxSessions;
+  }
+
+  onSessionData(listener: (info: PtySessionInfo, raw: string) => void): () => void {
+    this.dataListeners.add(listener);
+    return () => this.dataListeners.delete(listener);
+  }
+
+  onSessionExit(listener: (info: PtySessionInfo, exitCode: number) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => this.exitListeners.delete(listener);
   }
 
   registerAdapter(adapter: PtyCliAdapter): void {
@@ -418,6 +440,14 @@ export class PtySessionManager {
       this.registry,
       (id) => {
         this.sessions.delete(id);
+      },
+      {
+        onData: (info, raw) => {
+          for (const fn of this.dataListeners) fn(info, raw);
+        },
+        onExit: (info, code) => {
+          for (const fn of this.exitListeners) fn(info, code);
+        },
       }
     );
     this.sessions.set(sessionId, session);

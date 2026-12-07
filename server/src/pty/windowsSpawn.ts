@@ -18,7 +18,7 @@ export function getWindowsProcessStartTime(pid: number): string | null {
     const out = execFileSync(
       'powershell.exe',
       ['-NoLogo', '-NoProfile', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToString('o')`],
-      { encoding: 'utf8', timeout: 3000 }
+      { encoding: 'utf8', timeout: 3000, windowsHide: true }
     ).trim();
     return out || null;
   } catch {
@@ -37,7 +37,7 @@ export function isProcessAlive(pid: number): boolean {
 
 export function killWindowsProcessTree(pid: number): void {
   try {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', timeout: 4000 });
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
   } catch {
     // Ignore if already exited
   }

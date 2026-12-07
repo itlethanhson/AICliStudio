@@ -68,6 +68,7 @@ async function runShadowGit(gitDir: string, workTree: string, args: string[]): P
     cwd: workTree,
     timeout: 15_000,
     maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
   });
   return stdout;
 }
@@ -82,7 +83,7 @@ async function ensureShadowRepo(workspaceRoot: string, guard: WorkspaceGuard): P
 
   if (!fs.existsSync(path.join(gitDir, 'HEAD'))) {
     fs.mkdirSync(baseDir, { recursive: true });
-    await execFileAsync('git', ['init', baseDir], { timeout: 10_000 });
+    await execFileAsync('git', ['init', baseDir], { timeout: 10_000, windowsHide: true });
     await runShadowGit(gitDir, workTree, ['config', 'user.name', 'AICliStudio Shadow']);
     await runShadowGit(gitDir, workTree, ['config', 'user.email', 'shadow@aiclistudio.local']);
     await runShadowGit(gitDir, workTree, ['config', 'core.autocrlf', 'false']);
