@@ -1,6 +1,6 @@
 # Context Handoff — AICliStudio
 
-> **Cập nhật:** 2026-12-07 14:20 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **18/18 test files (58/58 tests)**.
+> **Cập nhật:** 2026-12-07 16:43 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **19/19 test files (60/60 tests)**.
 
 ## 1. Mục tiêu phiên vừa thực hiện
 1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
@@ -10,19 +10,26 @@
    - Thêm **Side Inspector** cố định bên phải mép ngoài popover và chế độ **Chạy Shell Git trực tiếp (0 token AI)** qua `POST /api/sessions/:id/git/exec` với panel kết quả tùy chỉnh chiều rộng (`360/480/620` hoặc kéo mép phải).
 2. **Checkpoint Timeline (`/timeline`) (`shadowGitService.ts`, `CheckpointTimelineModal.tsx`):**
    - Xem danh sách mốc Shadow Git, tạo checkpoint có nhãn, xem diff tô màu (`+`/`-`/`@@`), khôi phục 2 bước về bất kỳ mốc nào bằng `git read-tree --reset -u` + `git clean -fd` (giữ nguyên toàn bộ lịch sử mốc mới hơn).
-3. **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`):**
-   - 3 tab: **Tài khoản & Remote** (`user.name`/`user.email` Global & Local, `origin` URL + `ls-remote`, `git init` + `.gitignore` mẫu Node/PHP/Python), **Nhánh** (tạo/chuyển/merge/push/xóa), **Dự án Git** (`recentWorkspaces` status, Clone từ URL, gợi ý `gh repo list`, và **Tạo Repo mới trên GitHub** qua `gh repo create` với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`).
-4. **Sửa lỗi `AGY_CONVERSATION_NOT_FOUND` & nháy CMD lúc khởi động (`cliSettingsService.ts`, `index.ts`):**
+3. **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`):**
+   - 3 tab: **Tài khoản & Remote** (`user.name`/`user.email` Global & Local, `origin` URL + `ls-remote`, `git init` + `.gitignore` mẫu Node/PHP/Python), **Nhánh** (tạo/chuyển/merge/push/xóa), **Dự án Git** (`recentWorkspaces` status, Clone từ URL, gợi ý `gh repo list --limit 100`, tạo Repo mới trên GitHub với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`, xóa Repo trên GitHub `POST /api/git/github-delete`, tìm nhanh Repository dạng Autocomplete highlight `<mark className="repo-match-highlight">` + điều hướng `↑`/`↓`/`Enter`/`Esc`, hộp **Hướng dẫn & Phân quyền** kèm nút Copy lệnh `gh auth refresh`).
+   - Nâng timeout `tests/unit/gitManagerService.test.ts` lên `15_000ms` để ổn định trên Windows.
+4. **Telegram Bridge Toggle — Remote Mode (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `docs/TELEGRAM_BRIDGE_GUIDE.md`):**
+   - Nút bật/tắt nhanh **`Telegram: ON / OFF`** + nút cài đặt ngay trên **Status Bar**, modal `.modal-card` cấu hình Bot Token (`@BotFather`) & Chat ID (`@userinfobot`) lưu riêng tại `~/.aiclistudio/telegram.json` (luôn che token khi trả về UI).
+   - Hook `PtySessionManager.onSessionData` / `onSessionExit`: tự phân biệt prompt `(y/n)` và menu chọn số (`❯ 1. Yes` / `2. No`) qua `detectPromptKind()` để gửi nút Inline tương ứng (`y`/`n` hoặc `1`/`2`), hỗ trợ `/status` (nút **🎯 Chọn** tab & **📺 Tail**), `/use <mã_phiên>`, `/tail` (20–40 dòng cuối TUI), `/send <lệnh>`, `/menu` (`setMyCommands` cho nút `≡ Menu` + `ReplyKeyboardMarkup` cố định), `/help`, chat trực tiếp không cần `/send` vào tab đang chọn, và tự động lọc ANSI/spinner (`formatTuiResponseChunk`) trả kết quả AI về Telegram sau 3.5 giây idle, kèm unit test `tests/unit/telegramBridgeService.test.ts`.
+5. **Chuẩn hóa UI Design System (`UI_DESIGN_SYSTEM.md`, `client/src/index.css`):**
+   - Toàn bộ `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` với viền `#059669`, nền khi chọn xanh lá đậm `#047857` (hover `#065f46`), dấu tick trắng `#ffffff` (dùng biến `--accent: #10b981`, không dùng `--accent-emerald`).
+   - Chuẩn hóa mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`).
+6. **Sửa lỗi `AGY_CONVERSATION_NOT_FOUND` & nháy CMD lúc khởi động (`cliSettingsService.ts`, `index.ts`):**
    - `buildBrainHandoffFallback()` đọc `USER_INPUT` / `PLANNER_RESPONSE` trong `transcript.jsonl` + `*.md` + `.pb` khi `agy` CLI báo `trajectory not found` đối với conversation từ Antigravity Desktop/IDE (đã kiểm chứng thực tế khi chuyển conversation sang Codex/Claude).
    - Dùng `rundll32.exe` (`url.dll,FileProtocolHandler`) thay `cmd.exe /c start` và đặt `windowsHide: true` cho toàn bộ lệnh `execFile` chạy ngầm (`cliSettingsService.ts`, `routes.ts`, `ideService.ts`, `shadowGitService.ts`, CLI adapters, `windowsSpawn.ts`).
-5. **Context Modal & Rules (`SharedContextModal.tsx`, `.agents/rules.md`):**
+7. **Context Modal & Rules (`SharedContextModal.tsx`, `.agents/rules.md`):**
    - Thêm nút **Chọn phiên `0.0 KB`** trong tab **Lịch sử Phiên**; tạo file quy tắc chung `.agents/rules.md`.
 
 ## 2. Các file đã tạo / chỉnh sửa trong phiên
-- **Server:** `server/src/index.ts`, `server/src/pty/ptyInputWriter.ts` (mới), `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter}.ts`, `server/src/services/{cliSettingsService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService}.ts`, `server/src/http/routes.ts`.
-- **Client:** `client/src/components/{GitManagerModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
-- **Tests & Docs:** `tests/unit/{ptyInputWriter,gitExecService,gitManagerService,shadowGit,handoffErrorClassification}.test.ts`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
+- **Server:** `server/src/index.ts`, `server/src/pty/ptyInputWriter.ts` (mới), `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter}.ts`, `server/src/services/{cliSettingsService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
+- **Client:** `client/src/components/{GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
+- **Tests & Docs:** `tests/unit/{ptyInputWriter,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
 
 ## 3. Việc cần làm tiếp theo (Next Steps)
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp bản build mới nhất (`/telegram/*` với `/tail`, `/help`, menu số `1`/`2` và `/git/github-delete`).
 - [ ] Commit & push toàn bộ thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
-- [ ] **Telegram Bridge Toggle** trên Status Bar (mục cuối còn lại trong `PLAN.md` Mục 11.2).

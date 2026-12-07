@@ -66,10 +66,16 @@ Tính năng **Telegram Bridge (Remote Mode)** cho phép bạn theo dõi trạng 
 
 | Tình huống / Lệnh | Tác dụng |
 | :--- | :--- |
-| Bấm nút **`✅ Đồng ý (y)`** hoặc **`❌ Từ chối (n)`** | Gửi ngay `y` hoặc `n` vào phiên CLI đang hỏi quyền |
-| Nhắn `y`, `yes`, `n`, `no` | Gửi `y` hoặc `n` tới phiên CLI đang chờ gần nhất |
-| Nhắn `/status` hoặc `/sessions` | Liệt kê các phiên CLI đang chạy (`sessionId`, `cli`, thư mục dự án) |
+| Bấm nút **`✅ Đồng ý (y)`** / **`❌ Từ chối (n)`** | Gửi ngay `y` hoặc `n` vào phiên CLI đang hỏi quyền `(y/n)` |
+| Bấm nút **`✅ Chọn 1 (Yes)`** / **`❌ Chọn 2 (No)`** | Tự nhận diện menu chọn số (`❯ 1. Yes / 2. No`) và gửi `1` hoặc `2` |
+| Nhắn `y`, `yes`, `n`, `no`, `1`, `2` | Trả lời nhanh prompt đang chờ trên TUI |
+| Nhắn `/status` hoặc `/sessions` | Liệt kê các phiên CLI đang chạy kèm nút **🎯 Chọn** tab & **📺 Tail** từng phiên |
+| Nhắn `/use <mã_phiên>` | Ghim tab CLI làm đích điều khiển (gõ `/use` không kèm mã để bỏ ghim) |
+| Nhắn `/tail` (hoặc `/tail 30`, `/tail <mã>`) | Xem nhanh 20 dòng cuối (tối đa 40 dòng) trên màn hình TUI |
+| Nhắn nội dung chat bất kỳ (không bắt đầu bằng `/`) | Tự động gửi thẳng tới tab CLI đang chọn (hỗ trợ tiếng Việt có dấu) và tự trả phản hồi của AI về Telegram sau khi chạy xong |
 | Nhắn `/send <nội dung>` | Gửi một dòng lệnh/phản hồi tùy ý (kèm Enter) vào phiên đang hoạt động |
+| Bấm nút **`≡ Menu`** ở góc ô chat hoặc gõ `/menu` | Mở menu lệnh (`/status`, `/tail`, `/use`, `/send`, `/help`) & bàn phím nút bấm nhanh dưới ô chat |
+| Nhắn `/help` | Hiển thị danh sách các lệnh hỗ trợ kèm bàn phím nút bấm nhanh |
 
 ---
 

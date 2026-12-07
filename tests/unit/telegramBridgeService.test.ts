@@ -7,6 +7,8 @@ import { PtySessionManager } from '../../server/src/pty/PtySessionManager.js';
 import {
   TelegramBridgeService,
   detectPermissionPrompt,
+  detectPromptKind,
+  formatTuiResponseChunk,
   maskBotToken,
   stripAnsiForTelegram,
 } from '../../server/src/services/telegramBridgeService.js';
@@ -26,9 +28,14 @@ describe('telegramBridgeService', () => {
     const clean = stripAnsiForTelegram(raw);
     expect(clean).toBe('Run command? Do you want to proceed? (y/n)');
     expect(detectPermissionPrompt(clean)).toBe(true);
-    expect(detectPermissionPrompt('Allow once for this tool [Y/n]')).toBe(true);
-    expect(detectPermissionPrompt('❯ 1. Yes\n  2. No')).toBe(true);
-    expect(detectPermissionPrompt('Building project... 42 modules transformed.')).toBe(false);
+    expect(detectPromptKind(clean)).toBe('yn');
+    expect(detectPromptKind('Allow once for this tool [Y/n]')).toBe('yn');
+    expect(detectPromptKind('❯ 1. Yes\n  2. No')).toBe('numbered');
+    expect(detectPromptKind('1. Yes, allow\n2. No, skip')).toBe('numbered');
+    expect(detectPromptKind('Building project... 42 modules transformed.')).toBeNull();
+    expect(
+      formatTuiResponseChunk('\x1b[32m⠋\nWorking...\rDone!\x1b[0m\n\n\nResult: OK')
+    ).toBe('Done!\n\nResult: OK');
   });
 
   it('masks bot tokens and persists config safely without exposing raw token', () => {

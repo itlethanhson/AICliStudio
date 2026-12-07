@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-07 15:55 (via `/save-agent`)
+> **Last updated:** 2026-12-07 16:43 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -26,7 +26,7 @@
 ## 3. Current Status & Recent Work
 - **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram Bridge Upgrades (`npm run build` PASS, `npm test` **19/19 test files / 60/60 tests PASS**).
 - **Recently completed:**
-  - **Telegram Bridge Toggle (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `docs/TELEGRAM_BRIDGE_GUIDE.md`):** Nút `Telegram: ON/OFF` + cài đặt trên Status Bar, modal `.modal-card` cấu hình Bot Token (`@BotFather`) & Chat ID (`@userinfobot`) lưu tại `~/.aiclistudio/telegram.json` (mask token trên UI), tự đẩy cảnh báo xin quyền `(y/n)` kèm nút Inline và nhận lệnh từ xa (`y`/`n`/`/status`/`/send`), kèm unit test (`telegramBridgeService.test.ts`).
+  - **Telegram Bridge Toggle (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `docs/TELEGRAM_BRIDGE_GUIDE.md`):** Nút `Telegram: ON/OFF` + cài đặt trên Status Bar, modal `.modal-card` cấu hình Bot Token (`@BotFather`) & Chat ID (`@userinfobot`) lưu tại `~/.aiclistudio/telegram.json` (mask token trên UI), `detectPromptKind()` phân biệt `(y/n)` và menu chọn số (`❯ 1. Yes`/`2. No`) để gửi nút Inline (`y`/`n` hoặc `1`/`2`), hỗ trợ `/status` (nút chọn tab & Tail), `/use <mã>`, `/tail`, `/send`, `/menu` (`setMyCommands` + `ReplyKeyboardMarkup`), `/help`, chat trực tiếp (không cần `/send`) vào tab đang chọn + tự động lọc ANSI/spinner (`formatTuiResponseChunk`) trả phản hồi AI về Telegram sau 3.5s idle, kèm unit test (`telegramBridgeService.test.ts`).
   - **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`, `README.md`):** Cấu hình `user.name`/`user.email` (Global & Local), Remote `origin` + test `ls-remote`, khởi tạo Git + `.gitignore` mẫu (`Node/TS`, `PHP`, `Python`), quản lý nhánh (tạo/chuyển/merge/push/xóa), Multi-Repo, Clone từ URL, tạo Repo mới trên GitHub (`gh repo create` với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`), xóa Repo trên GitHub (`POST /api/git/github-delete`, `deleteGitHubRepo()`, cần scope `delete_repo`), tìm nhanh Repository dạng Autocomplete (`gh repo list --limit 100`, lọc real-time cả GitHub & Workspace local, highlight `<mark className="repo-match-highlight">`, điều hướng `↑`/`↓`/`Enter`/`Esc`), hộp **Hướng dẫn & Phân quyền** trong modal kèm nút **Copy lệnh** `gh auth refresh`, tài liệu `docs/GITHUB_SETUP_GUIDE.md` + mục Docs trong `README.md`, và nâng timeout `gitManagerService.test.ts` lên `15_000ms`.
   - **Handoff Brain Fallback & No-CMD Startup (`cliSettingsService.ts`, `index.ts`):** `buildBrainHandoffFallback()` đọc `USER_INPUT`/`PLANNER_RESPONSE` trong `transcript.jsonl` + `*.md` + `.pb` khi `agy` CLI báo `trajectory not found`; mở trình duyệt bằng `rundll32.exe` + `windowsHide: true` trên mọi lệnh ngầm (`cliSettingsService`, `routes`, `ideService`, `shadowGitService`, adapters) không nháy CMD.
   - **Context & Rules (`SharedContextModal.tsx`, `.agents/rules.md`):** Thêm nút **Chọn phiên `0.0 KB`** trong tab Lịch sử Phiên; tạo file quy tắc chung `.agents/rules.md`; 3 chế độ **Xem trước · Sửa · Chia đôi** + đồng bộ 2 chiều theo dòng.
