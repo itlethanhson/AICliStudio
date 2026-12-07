@@ -184,6 +184,8 @@ export function SmartPromptComposer({
     stderr: string;
     durationMs: number;
   } | null>(null);
+  const [gitCopied, setGitCopied] = useState(false);
+  const [popoverRect, setPopoverRect] = useState<{ left: number; top: number; height: number } | null>(null);
   const gitShellInputRef = useRef<HTMLInputElement | null>(null);
   const [hoveredTip, setHoveredTip] = useState<{
     title: string;
@@ -193,6 +195,30 @@ export function SmartPromptComposer({
     top: number;
     maxHeight: number;
   } | null>(null);
+
+  const syncPopoverRect = () => {
+    const el = popoverRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const panelW = 410;
+    const left = Math.max(12, Math.min(window.innerWidth - panelW - 12, rect.right + 10));
+    const top = Math.max(12, rect.top);
+    const height = Math.max(240, rect.height || 320);
+    setPopoverRect({ left, top, height });
+  };
+
+  useEffect(() => {
+    if (!showSnippets) {
+      setPopoverRect(null);
+      return;
+    }
+    const id = window.requestAnimationFrame(syncPopoverRect);
+    window.addEventListener('resize', syncPopoverRect);
+    return () => {
+      window.cancelAnimationFrame(id);
+      window.removeEventListener('resize', syncPopoverRect);
+    };
+  }, [showSnippets, popoverTab, gitShellResult]);
 
   const showHoverTip = (el: HTMLElement, title: string, desc: string, hint?: string) => {
     const popRect = popoverRef.current?.getBoundingClientRect() ?? el.getBoundingClientRect();
@@ -660,31 +686,6 @@ export function SmartPromptComposer({
                 </button>
               </div>
 
-              {gitShellResult && (
-                <div className={`git-shell-output ${gitShellResult.ok ? 'is-ok' : 'is-err'}`}>
-                  <div className="git-shell-output-head">
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-                      {gitShellResult.ok ? '✓ OK' : `✕ Lỗi (${gitShellResult.exitCode})`}
-                      {gitShellResult.durationMs > 0 ? ` · ${gitShellResult.durationMs}ms` : ''}
-                      {' · '}
-                      {gitShellResult.cmd}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-icon-mini"
-                      style={{ padding: '0 4px', minWidth: 18, height: 18 }}
-                      onClick={() => setGitShellResult(null)}
-                      aria-label="Đóng kết quả Git"
-                    >
-                      <XIcon size={10} />
-                    </button>
-                  </div>
-                  <pre className="git-shell-output-body">
-                    {[gitShellResult.stdout, gitShellResult.stderr].filter(Boolean).join('\n') || '(Không có output)'}
-                  </pre>
-                </div>
-              )}
-
               {Array.from(new Set(GIT_PRESET_COMMANDS.map((g) => g.group))).map((group) => (
                 <div key={group}>
                   <div className="snippet-section-title">{group}</div>
@@ -1004,15 +1005,72 @@ export function SmartPromptComposer({
           </div>
             </>
           )}
-          {hoveredTip && (
+          {popoverTab === 'git' && gitShellResult && popoverRect ? (
             <div
-              className="cmd-hover-tooltip"
-              style={{ left: hoveredTip.left, top: hoveredTip.top, maxHeight: hoveredTip.maxHeight }}
+              className={`git-side-panel ${gitShellResult.ok ? 'is-ok' : 'is-err'}`}
+              style={{ left: popoverRect.left, top: popoverRect.top, height: popoverRect.height }}
             >
-              <div className="cmd-hover-tooltip-title">{hoveredTip.title}</div>
-              <div className="cmd-hover-tooltip-desc">{hoveredTip.desc}</div>
-              {hoveredTip.hint && <div className="cmd-hover-tooltip-hint">{hoveredTip.hint}</div>}
+              <div className="git-side-panel-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={`badge ${gitShellResult.ok ? 'muted' : 'err'}`} style={{ fontSize: 11 }}>
+                    {gitShellResult.ok ? '✓ Thành công' : `✕ Lỗi (${gitShellResult.exitCode})`}
+                  </span>
+                  {gitShellResult.durationMs > 0 && (
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>{gitShellResult.durationMs}ms</span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    onClick={() => {
+                      const full = [gitShellResult.stdout, gitShellResult.stderr].filter(Boolean).join('\n');
+                      void navigator.clipboard?.writeText(full || gitShellResult.cmd);
+                      setGitCopied(true);
+                      window.setTimeout(() => setGitCopied(false), 1500);
+                    }}
+                  >
+                    {gitCopied ? 'Đã copy' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    onClick={() => setGitShellResult(null)}
+                    aria-label="Đóng kết quả Git"
+                  >
+                    <XIcon size={11} />
+                  </button>
+                </div>
+              </div>
+              <div className="git-side-panel-cmd">$ {gitShellResult.cmd}</div>
+              <div className="git-side-panel-body">
+                {gitShellResult.stdout && <pre className="git-side-panel-pre">{gitShellResult.stdout}</pre>}
+                {gitShellResult.stderr && <pre className="git-side-panel-err">{gitShellResult.stderr}</pre>}
+                {!gitShellResult.stdout && !gitShellResult.stderr && (
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)', fontStyle: 'italic' }}>
+                    (Lệnh đã chạy xong, không có output)
+                  </div>
+                )}
+              </div>
+              {hoveredTip && (
+                <div className="git-side-panel-hoverbar">
+                  <strong style={{ color: '#34d399', fontFamily: 'var(--font-mono)' }}>{hoveredTip.title}</strong>
+                  {' — '}
+                  <span>{hoveredTip.desc}</span>
+                </div>
+              )}
             </div>
+          ) : (
+            hoveredTip && (
+              <div
+                className="cmd-hover-tooltip"
+                style={{ left: hoveredTip.left, top: hoveredTip.top, maxHeight: hoveredTip.maxHeight }}
+              >
+                <div className="cmd-hover-tooltip-title">{hoveredTip.title}</div>
+                <div className="cmd-hover-tooltip-desc">{hoveredTip.desc}</div>
+                {hoveredTip.hint && <div className="cmd-hover-tooltip-hint">{hoveredTip.hint}</div>}
+              </div>
+            )
           )}
         </div>
       )}
