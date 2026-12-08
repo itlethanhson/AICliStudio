@@ -357,9 +357,36 @@ export function SmartPromptComposer({
       if (!el || el.disabled || el.offsetParent === null) return;
       el.focus();
     };
+    const onInsertToComposer = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string; text?: string }>).detail;
+      if (!detail || detail.sessionId !== sessionId || !detail.text) return;
+      const snippet = detail.text;
+      setText((prev) => {
+        const el = textareaRef.current;
+        const pos = el?.selectionStart ?? prev.length;
+        const before = prev.slice(0, pos);
+        const after = prev.slice(pos);
+        const sepBefore = before && !before.endsWith('\n') ? '\n' : '';
+        const sepAfter = after && !after.startsWith('\n') ? '\n' : '';
+        const next = `${before}${sepBefore}${snippet}${sepAfter}${after}`;
+        const caretPos = before.length + sepBefore.length + snippet.length + 1;
+        window.setTimeout(() => {
+          const target = textareaRef.current;
+          if (!target) return;
+          target.focus();
+          const finalPos = Math.min(next.length, caretPos);
+          target.setSelectionRange(finalPos, finalPos);
+        }, 0);
+        return next;
+      });
+    };
     window.addEventListener('aicli:focus-composer', onFocusComposer);
-    return () => window.removeEventListener('aicli:focus-composer', onFocusComposer);
-  }, []);
+    window.addEventListener('aicli:insert-to-composer', onInsertToComposer);
+    return () => {
+      window.removeEventListener('aicli:focus-composer', onFocusComposer);
+      window.removeEventListener('aicli:insert-to-composer', onInsertToComposer);
+    };
+  }, [sessionId]);
 
   useEffect(() => {
     api
@@ -404,12 +431,14 @@ export function SmartPromptComposer({
         .searchSessionFiles(sessionId, fileQuery)
         .then((res) => {
           if (!cancelled) {
-            const entries =
-              res.entries ??
-              res.files.map((p) => ({
-                path: p,
-                kind: (p.endsWith('/') ? 'dir' : 'file') as 'dir' | 'file',
-              }));
+            const entries = Array.isArray(res?.entries)
+              ? res.entries
+              : Array.isArray(res?.files)
+                ? res.files.map((p) => ({
+                    path: p,
+                    kind: (p.endsWith('/') ? 'dir' : 'file') as 'dir' | 'file',
+                  }))
+                : [];
             setFileResults(entries);
             setFileIndex(0);
           }
@@ -423,7 +452,7 @@ export function SmartPromptComposer({
   }, [sessionId, fileQuery]);
 
   const rawSlashCommands: Array<{ key: string; id?: string; cmd: string; desc: string; custom?: boolean }> = [
-    ...CLI_SLASH_COMMANDS[cli].map((item) => ({ ...item, key: item.cmd })),
+    ...(CLI_SLASH_COMMANDS[cli] ?? UNIVERSAL_QUALITY_SLASH_COMMANDS).map((item) => ({ ...item, key: item.cmd })),
     ...customSlashCommands
       .filter((c) => c.cli === 'all' || c.cli === cli)
       .map((c) => ({ key: c.id, id: c.id, cmd: c.cmd, desc: c.desc, custom: true })),

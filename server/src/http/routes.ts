@@ -3,7 +3,8 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
 import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
@@ -16,10 +17,24 @@ import {
   getCliSettingsView,
   listAgyConversations,
   listAgyModels,
+  probeModelsEndpoint,
   saveClaudeSettings,
   saveCodexSettings,
   testCliConnection,
 } from '../services/cliSettingsService.js';
+import {
+  deleteCustomCli,
+  getCustomCli,
+  listCustomClis,
+  saveCustomCli,
+} from '../services/customCliService.js';
+import {
+  applyModelProfile,
+  deleteModelProfile,
+  getModelProfileSecret,
+  listModelProfilesView,
+  saveModelProfile,
+} from '../services/modelProfileService.js';
 import {
   exportConversationBundle,
   exportPinnedConversationsBatch,
@@ -82,8 +97,8 @@ import {
   reorderSnippets,
 } from '../services/snippetService.js';
 
-const VALID_CLIS: CliId[] = ['codex', 'claude', 'agy'];
 const execFileAsync = promisify(execFile);
+const CLI_STATUS_TTL_MS = 30_000;
 
 export function createApiRouter(deps: {
   auth: AuthService;
@@ -92,6 +107,11 @@ export function createApiRouter(deps: {
   telegramBridge?: TelegramBridgeService;
   onShutdownRequested: () => void;
 }): Router {
+  let cliStatusCache: { at: number; data: Record<string, unknown> } | null = null;
+  let cliStatusInflight: Promise<Record<string, unknown>> | null = null;
+  const isRegisteredCli = (cli?: string): cli is CliId =>
+    Boolean(cli && (deps.sessions.getAdapter(cli) || (BUILTIN_CLIS as readonly string[]).includes(cli)));
+
   const router = express.Router();
   router.use('/sessions/:id/attachments', express.json({ limit: '15mb' }));
   router.use('/cli/agy/conversations/import', express.json({ limit: '50mb' }));
@@ -120,7 +140,7 @@ export function createApiRouter(deps: {
     const validPerms: PermissionMode[] = ['default', 'full-access'];
     const validEfforts: ReasoningEffort[] = ['default', 'low', 'medium', 'high', 'xhigh'];
     const next = saveCliPreferences({
-      defaultCli: body.cli && VALID_CLIS.includes(body.cli) ? body.cli : undefined,
+      defaultCli: isRegisteredCli(body.cli) ? body.cli : undefined,
       defaultPermissionMode: body.permissionMode && validPerms.includes(body.permissionMode) ? body.permissionMode : undefined,
       defaultReasoningEffort: body.reasoningEffort && validEfforts.includes(body.reasoningEffort) ? body.reasoningEffort : undefined,
       defaultAgyModel: typeof body.agyModel === 'string' ? body.agyModel.trim() : undefined,
@@ -133,13 +153,43 @@ export function createApiRouter(deps: {
     });
   });
 
-  router.get('/cli/status', async (_req, res) => {
-    const [codex, claude, agy] = await Promise.all([
-      deps.sessions.getAdapter('codex')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
-      deps.sessions.getAdapter('claude')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
-      deps.sessions.getAdapter('agy')?.detectAvailability() ?? Promise.resolve({ available: false, error: 'Not registered' }),
-    ]);
-    res.json({ codex, claude, agy });
+  router.get('/cli/status', async (req, res) => {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const now = Date.now();
+    if (!force && cliStatusCache && now - cliStatusCache.at < CLI_STATUS_TTL_MS) {
+      res.json(cliStatusCache.data);
+      return;
+    }
+    if (!cliStatusInflight) {
+      cliStatusInflight = (async () => {
+        const customMap = new Map(listCustomClis().map((c) => [c.id, c]));
+        const adapters = deps.sessions.listAdapters();
+        const entries = await Promise.all(
+          adapters.map(async (ad) => {
+            const avail = await ad.detectAvailability();
+            const custom = customMap.get(ad.id);
+            return [
+              ad.id,
+              custom
+                ? {
+                    ...avail,
+                    name: custom.name,
+                    builtin: false,
+                    defaultModel: custom.defaultModel,
+                    models: custom.models,
+                  }
+                : { ...avail, builtin: true },
+            ] as const;
+          })
+        );
+        const payload = Object.fromEntries(entries);
+        cliStatusCache = { at: Date.now(), data: payload };
+        return payload;
+      })().finally(() => {
+        cliStatusInflight = null;
+      });
+    }
+    res.json(await cliStatusInflight);
   });
 
   router.get('/cli/settings', (_req, res) => {
@@ -162,12 +212,14 @@ export function createApiRouter(deps: {
     }
   });
 
-  router.get('/cli/agy/account', async (_req, res) => {
-    res.json(await getAgyAccountStatus());
+  router.get('/cli/agy/account', async (req, res) => {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.json(await getAgyAccountStatus(force));
   });
 
-  router.get('/cli/agy/models', async (_req, res) => {
-    res.json({ models: await listAgyModels() });
+  router.get('/cli/agy/models', async (req, res) => {
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    res.json({ models: await listAgyModels(force) });
   });
 
   router.get('/cli/agy/conversations', async (req, res) => {
@@ -266,12 +318,106 @@ export function createApiRouter(deps: {
   });
 
   router.post('/cli/test', async (req, res) => {
-    const { cli, model } = (req.body ?? {}) as { cli?: CliId; model?: string };
-    if (!cli || !VALID_CLIS.includes(cli)) {
+    const { cli, model, mode, baseUrl, apiKey, authHeader } = (req.body ?? {}) as {
+      cli?: CliId;
+      model?: string;
+      mode?: 'fast' | 'deep';
+      baseUrl?: string;
+      apiKey?: string;
+      authHeader?: 'bearer' | 'x-api-key' | 'none';
+    };
+    if (!isRegisteredCli(cli)) {
       res.status(400).json({ error: 'INVALID_CLI' });
       return;
     }
-    res.json(await testCliConnection(cli, model));
+    const custom = getCustomCli(cli);
+    res.json(
+      await testCliConnection(cli, model, {
+        mode,
+        baseUrl: baseUrl || custom?.baseUrl,
+        apiKey,
+        authHeader,
+        customCommand: custom?.command,
+        customTestArgs: custom?.testArgs,
+      })
+    );
+  });
+
+  router.post('/cli/probe-models', async (req, res) => {
+    const { baseUrl, apiKey, authHeader, profileId } = (req.body ?? {}) as {
+      baseUrl?: string;
+      apiKey?: string;
+      authHeader?: 'bearer' | 'x-api-key' | 'none';
+      profileId?: string;
+    };
+    const prof = profileId ? getModelProfileSecret(profileId) : null;
+    const targetUrl = (baseUrl || prof?.baseUrl || '').trim();
+    const effectiveKey = apiKey?.trim() || prof?.apiKey;
+    const effectiveAuth = authHeader ?? prof?.authHeader ?? 'bearer';
+    res.json(await probeModelsEndpoint({ baseUrl: targetUrl, apiKey: effectiveKey, authHeader: effectiveAuth }));
+  });
+
+  router.get('/cli/custom', (_req, res) => {
+    res.json({ clis: listCustomClis() });
+  });
+
+  router.post('/cli/custom', (req, res) => {
+    try {
+      const saved = saveCustomCli(req.body ?? {});
+      const cfg = loadConfig();
+      if (saved.enabled) {
+        deps.sessions.registerAdapter(new CustomCliAdapter(saved, cfg));
+      } else {
+        deps.sessions.unregisterAdapter(saved.id);
+      }
+      cliStatusCache = null;
+      res.json({ cli: saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/cli/custom/:id', (req, res) => {
+    try {
+      const removed = deleteCustomCli(req.params.id);
+      if (removed) {
+        deps.sessions.unregisterAdapter(req.params.id.trim().toLowerCase());
+        cliStatusCache = null;
+      }
+      res.json({ ok: removed });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/cli/profiles', (_req, res) => {
+    res.json({ profiles: listModelProfilesView() });
+  });
+
+  router.post('/cli/profiles', (req, res) => {
+    try {
+      res.json({ profile: saveModelProfile(req.body ?? {}) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/cli/profiles/:id', (req, res) => {
+    res.json({ ok: deleteModelProfile(req.params.id) });
+  });
+
+  router.post('/cli/profiles/:id/apply', (req, res) => {
+    try {
+      const result = applyModelProfile(req.params.id);
+      const custom = getCustomCli(result.appliedTo);
+      if (custom && custom.enabled) {
+        deps.sessions.registerAdapter(new CustomCliAdapter(custom, loadConfig()));
+        cliStatusCache = null;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.get('/fs/git-branch', async (req, res) => {
@@ -355,7 +501,7 @@ export function createApiRouter(deps: {
       conversationId?: string;
     };
     const cfg = loadConfig();
-    const cli: CliId = body.cli && VALID_CLIS.includes(body.cli) ? body.cli : cfg.defaultCli;
+    const cli: CliId = isRegisteredCli(body.cli) ? body.cli : cfg.defaultCli;
 
     const cols = isValidResize(body.cols, body.rows) ? body.cols! : 100;
     const rows = isValidResize(body.cols, body.rows) ? body.rows! : 30;
@@ -1177,6 +1323,10 @@ export function createApiRouter(deps: {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  router.use((_req, res) => {
+    res.status(404).json({ error: 'API_ROUTE_NOT_FOUND' });
   });
 
   return router;

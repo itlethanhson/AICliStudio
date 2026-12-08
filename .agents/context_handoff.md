@@ -1,6 +1,6 @@
 # Context Handoff — AICliStudio
 
-> **Cập nhật:** 2026-12-08 13:15 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **20/20 test files (61/61 tests)**.
+> **Cập nhật:** 2026-12-08 16:56 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (63/63 tests)**.
 
 ## 1. Mục tiêu phiên vừa thực hiện
 1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
@@ -10,6 +10,13 @@
    - Thêm **Side Inspector** cố định bên phải mép ngoài popover và chế độ **Chạy Shell Git trực tiếp (0 token AI)** qua `POST /api/sessions/:id/git/exec` với panel kết quả tùy chỉnh chiều rộng (`360/480/620` hoặc kéo mép phải), khung xanh lá `.git-side-panel-ok` khi `git push` thành công (`exitCode === 0`) và tô màu vàng `.git-warn-text` (`#fbbf24`) cho dòng có `warning:`.
    - Mở rộng bộ **Slash Commands & Macros**: thêm lệnh 0-token `/checkpoint [nhãn]` & `/git`, macro dùng chung cho cả 3 CLI (`/caveman`, `/handoff`, `/recap`, `/verify`, `/debug`, `/audit`, `/simplify`) tự tạo mốc Shadow Git trước khi chạy, cùng lệnh gốc từng CLI (`/approvals`, `/fork`, `/mcp`, `/context`, `/permissions`, `/resume`, `/teamwork`, `/browser`, `/plugin`).
    - Nâng cấp **`@File & Thư mục` (`fileSearchService.ts`, `FilePickerPopover.tsx`, `routes.ts`)**: lập chỉ mục BFS (tối đa `20.000` mục, cache 3s) trả về cả `dir` & `file` gồm `.agents/`, `.github/`, `.vscode/`; thêm `GET /api/ide/search`; inline `@` highlight & `Tab` drill-down vào `@thư_mục/`; nút `@File` mở Popover duyệt cây thư mục đầy đủ, lọc `Tất cả/File/Thư mục` và chọn nhiều mục bằng checkbox `#047857`, kèm `tests/unit/fileSearchService.test.ts`.
+8. **Tăng tốc Load, Thêm Custom CLI, Model Profiles & Sửa Màn hình đen (`customCliService.ts`, `CustomCliAdapter.ts`, `modelProfileService.ts`, `CliSettingsModal.tsx`, `main.tsx`):**
+   - Server TTL Cache + In-Flight Lock (`listAgyModels` 5m, `getAgyAccountStatus` 60s, `/cli/status` 30s) + Progressive Loading UI + `POST /api/cli/probe-models` (`Ping nhanh < 300ms`).
+   - Mở rộng `CliId = string` (`BUILTIN_CLIS`), CRUD Custom CLI (`~/.aiclistudio/custom_clis.json`, hot-reload vào `PtySessionManager` & Topbar), và Model/Provider Profiles (`~/.aiclistudio/model_profiles.json`, mask `apiKey`, 8 Preset, Tab `+ Custom CLI & Models`), kèm `tests/unit/customCliAndProfiles.test.ts`.
+   - Sửa tab CSS `.git-mgr-tabs`/`.git-mgr-tab` & `.btn-icon`, bổ sung JSON 404 fallback `/api/*`, `Array.isArray` guards và `AppErrorBoundary`, cập nhật quy chuẩn vào `UI_DESIGN_SYSTEM.md`.
+9. **TUI `Ctrl+C`/`Ctrl+V` & Chọn đoạn/dòng đưa xuống ô chat (`TerminalView.tsx`, `SmartPromptComposer.tsx`, `index.css`):**
+   - `Ctrl+C` tự copy khi đang bôi đen (gửi `\x03` khi không bôi đen); `Ctrl+V` đọc Clipboard dán chuẩn qua `term.paste()`.
+   - Khi bôi đen trên TUI hiện pill nổi `.terminal-selection-bar` (**Đưa xuống ô chat (`Alt+Q`)**, **Copy**, **X**), hoặc dùng `Shift+Alt+Click` / `Alt+Q` lấy trọn dòng logic (kể cả wrap) đẩy thẳng xuống ô chat đúng `sessionId` tab (tự bọc ```` ```...``` ```` nếu nhiều dòng).
 2. **Checkpoint Timeline (`/timeline`) (`shadowGitService.ts`, `CheckpointTimelineModal.tsx`):**
    - Xem danh sách mốc Shadow Git, tạo checkpoint có nhãn, xem diff tô màu (`+`/`-`/`@@`), khôi phục 2 bước về bất kỳ mốc nào bằng `git read-tree --reset -u` + `git clean -fd` (giữ nguyên toàn bộ lịch sử mốc mới hơn).
 3. **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`):**
@@ -32,10 +39,11 @@
    - Thêm nút **Chọn phiên `0.0 KB`** trong tab **Lịch sử Phiên**; tạo file quy tắc chung `.agents/rules.md`.
 
 ## 2. Các file đã tạo / chỉnh sửa trong phiên
-- **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter}.ts`, `server/src/services/{cliSettingsService,fileSearchService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
-- **Client:** `client/src/components/{FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
-- **Tests & Docs:** `tests/unit/{ptyInputWriter,fileSearchService,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
+- **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter,CustomCliAdapter}.ts`, `server/src/services/{cliSettingsService,customCliService,modelProfileService,fileSearchService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
+- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
+- **Tests & Docs:** `tests/unit/{ptyInputWriter,fileSearchService,customCliAndProfiles,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex,kehoach_google_quota,kehoach_cli_custom_perf}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
 
 ## 3. Việc cần làm tiếp theo (Next Steps)
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp đồng bộ bản build mới nhất (`/api/ide/search`, Menu Telegram 2 hàng, `--no-alt-screen` Codex, `maxConcurrentWs = 8`, Agy CLI Test).
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp đồng bộ bản build mới nhất (`/api/cli/custom`, `/api/cli/profiles`, `/api/cli/probe-models`, `/api/ide/search`, Menu Telegram 2 hàng, `--no-alt-screen` Codex, `maxConcurrentWs = 8`).
 - [ ] Commit & push toàn bộ thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
+- [ ] Triển khai `kehoach/kehoach_google_quota.md` (Quản lý Usage & Bộ đếm ngược thời gian hồi Quota cho Tab Agy).

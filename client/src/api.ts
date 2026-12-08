@@ -60,6 +60,44 @@ export interface CliStatusItem {
   path?: string;
   versionWarning?: string;
   error?: string;
+  name?: string;
+  builtin?: boolean;
+  defaultModel?: string;
+  models?: string[];
+}
+
+export interface CustomCliDefinition {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  modelFlag: string;
+  defaultModel: string;
+  models: string[];
+  baseUrl: string;
+  envVars: Record<string, string>;
+  testArgs: string[];
+  enabled: boolean;
+}
+
+export interface ModelProfileView {
+  id: string;
+  name: string;
+  targetCli: string;
+  provider: string;
+  baseUrl: string;
+  apiKeyConfigured: boolean;
+  apiKeyMasked: string;
+  model: string;
+  authHeader: 'bearer' | 'x-api-key' | 'none';
+}
+
+export interface ProbeModelsResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  endpointUsed?: string;
+  error?: string;
 }
 
 export type CliStatusResponse = Record<CliId, CliStatusItem>;
@@ -309,7 +347,8 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
-  getCliStatus: () => apiFetch<CliStatusResponse>('/api/cli/status'),
+  getCliStatus: (forceRefresh = false) =>
+    apiFetch<CliStatusResponse>(`/api/cli/status${forceRefresh ? '?refresh=1' : ''}`),
   getGitBranch: (workspacePath: string) =>
     apiFetch<{ branch: string | null }>(`/api/fs/git-branch?path=${encodeURIComponent(workspacePath)}`),
   listDirs: (dirPath?: string) =>
@@ -418,8 +457,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
-  getAgyAccount: () => apiFetch<AgyAccountStatus>('/api/cli/agy/account'),
-  listAgyModels: () => apiFetch<{ models: AgyModelItem[] }>('/api/cli/agy/models'),
+  getAgyAccount: (forceRefresh = false) =>
+    apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
+  listAgyModels: (forceRefresh = false) =>
+    apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
     const params = new URLSearchParams();
     if (options?.workspace) params.set('workspace', options.workspace);
@@ -455,11 +496,64 @@ export const api = {
         body: JSON.stringify({ workspacePath }),
       }
     ),
-  testCliConnection: (cli: CliId, model?: string) =>
+  testCliConnection: (
+    cli: CliId,
+    model?: string,
+    options?: {
+      mode?: 'fast' | 'deep';
+      baseUrl?: string;
+      apiKey?: string;
+      authHeader?: 'bearer' | 'x-api-key' | 'none';
+    }
+  ) =>
     apiFetch<CliTestResult>('/api/cli/test', {
       method: 'POST',
-      body: JSON.stringify({ cli, model }),
+      body: JSON.stringify({ cli, model, ...options }),
     }),
+  probeModelsEndpoint: (payload: {
+    baseUrl?: string;
+    apiKey?: string;
+    authHeader?: 'bearer' | 'x-api-key' | 'none';
+    profileId?: string;
+  }) =>
+    apiFetch<ProbeModelsResult>('/api/cli/probe-models', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listCustomClis: () => apiFetch<{ clis: CustomCliDefinition[] }>('/api/cli/custom'),
+  saveCustomCli: (cli: Partial<CustomCliDefinition> & { id: string; name: string; command: string }) =>
+    apiFetch<{ cli: CustomCliDefinition }>('/api/cli/custom', {
+      method: 'POST',
+      body: JSON.stringify(cli),
+    }),
+  deleteCustomCli: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/cli/custom/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  listModelProfiles: () => apiFetch<{ profiles: ModelProfileView[] }>('/api/cli/profiles'),
+  saveModelProfile: (profile: {
+    id?: string;
+    name: string;
+    targetCli: string;
+    provider: string;
+    baseUrl: string;
+    apiKey?: string;
+    model: string;
+    authHeader?: 'bearer' | 'x-api-key' | 'none';
+  }) =>
+    apiFetch<{ profile: ModelProfileView }>('/api/cli/profiles', {
+      method: 'POST',
+      body: JSON.stringify(profile),
+    }),
+  deleteModelProfile: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/cli/profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  applyModelProfile: (id: string) =>
+    apiFetch<{ ok: true; appliedTo: string; model: string }>(
+      `/api/cli/profiles/${encodeURIComponent(id)}/apply`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
   getProjectContext: (workspace: string) =>
     apiFetch<ProjectContextData>(`/api/context?workspace=${encodeURIComponent(workspace)}`),
   saveProjectContext: (workspace: string, content: string) =>

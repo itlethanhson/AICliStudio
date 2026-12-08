@@ -390,8 +390,16 @@ export class PtySessionManager {
     this.adapters.set(adapter.id, adapter);
   }
 
+  unregisterAdapter(cli: CliId): void {
+    this.adapters.delete(cli);
+  }
+
   getAdapter(cli: CliId): PtyCliAdapter | undefined {
     return this.adapters.get(cli);
+  }
+
+  listAdapters(): PtyCliAdapter[] {
+    return Array.from(this.adapters.values());
   }
 
   listSessions(): PtySessionInfo[] {

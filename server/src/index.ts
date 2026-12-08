@@ -8,7 +8,9 @@ import express from 'express';
 import { AgyAdapter } from './adapters/AgyAdapter.js';
 import { ClaudeAdapter } from './adapters/ClaudeAdapter.js';
 import { CodexAdapter } from './adapters/CodexAdapter.js';
+import { CustomCliAdapter } from './adapters/CustomCliAdapter.js';
 import { loadConfig } from './config/config.js';
+import { listCustomClis } from './services/customCliService.js';
 import { createApiRouter } from './http/routes.js';
 import { mountStaticClient } from './http/static.js';
 import { logger } from './logger/logger.js';
@@ -42,6 +44,11 @@ async function startServer(): Promise<void> {
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
+  for (const customDef of listCustomClis()) {
+    if (customDef.enabled) {
+      sessions.registerAdapter(new CustomCliAdapter(customDef, config));
+    }
+  }
   const telegramBridge = new TelegramBridgeService(sessions, undefined, guard);
 
   const app = express();

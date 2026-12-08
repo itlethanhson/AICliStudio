@@ -1,4 +1,8 @@
-export type CliId = 'codex' | 'claude' | 'agy';
+export type BuiltinCliId = 'codex' | 'claude' | 'agy';
+
+export const BUILTIN_CLIS: readonly BuiltinCliId[] = ['codex', 'claude', 'agy'];
+
+export type CliId = string;
 
 export type PermissionMode = 'default' | 'full-access';
 

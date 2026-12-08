@@ -296,50 +296,89 @@ export function parseAgyUsageLines(lines: string[]): AgyQuotaItem[] {
   return quotas;
 }
 
-export async function getAgyAccountStatus(): Promise<AgyAccountStatus> {
-  const exe = resolveAgyEntry();
-  if (!exe) {
-    return { installed: false, loggedIn: false, usageLines: [], quotas: [], error: 'agy.exe not found' };
-  }
-  try {
-    const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 10000, windowsHide: true });
-    const lines = stdout
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const loggedIn = lines.length > 0 && !lines.some((l) => /not logged in|login|authenticate/i.test(l));
-    return { installed: true, loggedIn, usageLines: lines, quotas: parseAgyUsageLines(lines) };
-  } catch (err) {
-    return {
-      installed: true,
-      loggedIn: false,
-      usageLines: [],
-      quotas: [],
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
+const AGY_ACCOUNT_TTL_MS = 60_000;
+const AGY_MODELS_TTL_MS = 5 * 60_000;
+let agyAccountCache: { at: number; value: AgyAccountStatus } | null = null;
+let agyAccountInflight: Promise<AgyAccountStatus> | null = null;
+let agyModelsCache: { at: number; value: AgyModelItem[] } | null = null;
+let agyModelsInflight: Promise<AgyModelItem[]> | null = null;
+
+export function clearAgyCliCaches(): void {
+  agyAccountCache = null;
+  agyModelsCache = null;
 }
 
-export async function listAgyModels(): Promise<AgyModelItem[]> {
-  const exe = resolveAgyEntry();
-  if (!exe) return [];
-  try {
-    const { stdout } = await execFileAsync(exe, ['models'], { timeout: 8000, windowsHide: true });
-    const models: AgyModelItem[] = [];
-    for (const line of stdout.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || /^fetching/i.test(trimmed)) continue;
-      const parts = trimmed.split('\t');
-      if (parts.length >= 2) {
-        models.push({ id: parts[0].trim(), label: parts.slice(1).join(' ').trim() });
-      } else {
-        models.push({ id: trimmed, label: trimmed });
-      }
-    }
-    return models;
-  } catch {
-    return [];
+export async function getAgyAccountStatus(forceRefresh = false): Promise<AgyAccountStatus> {
+  const now = Date.now();
+  if (!forceRefresh && agyAccountCache && now - agyAccountCache.at < AGY_ACCOUNT_TTL_MS) {
+    return agyAccountCache.value;
   }
+  if (agyAccountInflight) return agyAccountInflight;
+
+  agyAccountInflight = (async (): Promise<AgyAccountStatus> => {
+    const exe = resolveAgyEntry();
+    if (!exe) {
+      return { installed: false, loggedIn: false, usageLines: [], quotas: [], error: 'agy.exe not found' };
+    }
+    try {
+      const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 10000, windowsHide: true });
+      const lines = stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const loggedIn = lines.length > 0 && !lines.some((l) => /not logged in|login|authenticate/i.test(l));
+      const res: AgyAccountStatus = { installed: true, loggedIn, usageLines: lines, quotas: parseAgyUsageLines(lines) };
+      agyAccountCache = { at: Date.now(), value: res };
+      return res;
+    } catch (err) {
+      return {
+        installed: true,
+        loggedIn: false,
+        usageLines: [],
+        quotas: [],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      agyAccountInflight = null;
+    }
+  })();
+
+  return agyAccountInflight;
+}
+
+export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[]> {
+  const now = Date.now();
+  if (!forceRefresh && agyModelsCache && now - agyModelsCache.at < AGY_MODELS_TTL_MS) {
+    return agyModelsCache.value;
+  }
+  if (agyModelsInflight) return agyModelsInflight;
+
+  agyModelsInflight = (async (): Promise<AgyModelItem[]> => {
+    const exe = resolveAgyEntry();
+    if (!exe) return [];
+    try {
+      const { stdout } = await execFileAsync(exe, ['models'], { timeout: 8000, windowsHide: true });
+      const models: AgyModelItem[] = [];
+      for (const line of stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || /^fetching/i.test(trimmed)) continue;
+        const parts = trimmed.split('\t');
+        if (parts.length >= 2) {
+          models.push({ id: parts[0].trim(), label: parts.slice(1).join(' ').trim() });
+        } else {
+          models.push({ id: trimmed, label: trimmed });
+        }
+      }
+      agyModelsCache = { at: Date.now(), value: models };
+      return models;
+    } catch {
+      return agyModelsCache?.value ?? [];
+    } finally {
+      agyModelsInflight = null;
+    }
+  })();
+
+  return agyModelsInflight;
 }
 
 function formatBytesShort(bytes: number): string {
@@ -983,7 +1022,117 @@ function runCommandWithClosedStdin(
   });
 }
 
-export async function testCliConnection(cli: CliId, model?: string): Promise<CliTestResult> {
+export interface ProbeModelsResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  endpointUsed?: string;
+  error?: string;
+}
+
+export async function probeModelsEndpoint(options: {
+  baseUrl: string;
+  apiKey?: string;
+  authHeader?: 'bearer' | 'x-api-key' | 'none';
+}): Promise<ProbeModelsResult> {
+  const cleanBase = (options.baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
+    return { ok: false, latencyMs: 0, models: [], error: 'Base URL không hợp lệ (cần http:// hoặc https://)' };
+  }
+
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  const key = options.apiKey?.trim();
+  if (key && options.authHeader !== 'none') {
+    if (options.authHeader === 'x-api-key') {
+      headers['x-api-key'] = key;
+      headers['anthropic-version'] = '2023-06-01';
+    } else {
+      headers['Authorization'] = `Bearer ${key}`;
+    }
+  }
+
+  const candidates = cleanBase.endsWith('/v1')
+    ? [`${cleanBase}/models`]
+    : [`${cleanBase}/models`, `${cleanBase}/v1/models`, `${cleanBase}/api/tags`];
+
+  const t0 = performance.now();
+  let lastError = 'Không thể kết nối tới endpoint';
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      const latencyMs = Math.round(performance.now() - t0);
+      if (!res.ok) {
+        lastError = `HTTP ${res.status} (${url})`;
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, latencyMs, models: [], endpointUsed: url, error: `Xác thực thất bại: ${lastError}` };
+        }
+        continue;
+      }
+      const json = (await res.json()) as {
+        data?: Array<{ id?: string; name?: string }>;
+        models?: Array<{ id?: string; name?: string }>;
+      };
+      const rawList = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
+      const models = Array.from(
+        new Set(rawList.map((m) => (m?.id || m?.name || '').trim()).filter(Boolean))
+      );
+      return { ok: true, latencyMs, models, endpointUsed: url };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return {
+    ok: false,
+    latencyMs: Math.round(performance.now() - t0),
+    models: [],
+    error: redactTranscriptSecrets(lastError).slice(0, 240),
+  };
+}
+
+export async function testCliConnection(
+  cli: CliId,
+  model?: string,
+  options?: {
+    mode?: 'fast' | 'deep';
+    baseUrl?: string;
+    apiKey?: string;
+    authHeader?: 'bearer' | 'x-api-key' | 'none';
+    customCommand?: string;
+    customTestArgs?: string[];
+  }
+): Promise<CliTestResult> {
+  if (options?.mode === 'fast') {
+    const view = getCliSettingsView();
+    const targetUrl =
+      options.baseUrl?.trim() ||
+      (cli === 'claude'
+        ? view.claude.baseUrl || 'https://api.anthropic.com'
+        : cli === 'codex'
+          ? view.codex.providerBaseUrl || 'https://api.openai.com/v1'
+          : '');
+    if (targetUrl) {
+      const probe = await probeModelsEndpoint({
+        baseUrl: targetUrl,
+        apiKey: options.apiKey,
+        authHeader: options.authHeader ?? (cli === 'claude' ? 'x-api-key' : 'bearer'),
+      });
+      return {
+        ok: probe.ok,
+        latencyMs: probe.latencyMs,
+        output: probe.ok
+          ? `Ping OK (${probe.models.length} models): ${probe.models.slice(0, 6).join(', ')}`
+          : undefined,
+        error: probe.error,
+      };
+    }
+  }
+
   const cfg = loadConfig();
   const codexEnvKey = getCliSettingsView().codex.providerEnvKey;
   const extraKeys = ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'];
@@ -1021,13 +1170,18 @@ export async function testCliConnection(cli: CliId, model?: string): Promise<Cli
       cmd = 'powershell.exe';
       args = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...baseArgs];
     }
-  } else {
+  } else if (cli === 'agy') {
     const exe = resolveAgyEntry();
     if (!exe) return { ok: false, latencyMs: 0, error: 'Agy CLI chưa được cài đặt' };
     cmd = exe;
     args = [];
     if (model?.trim()) args.push('--model', model.trim());
     args.push('--print', 'Reply with just OK');
+  } else if (options?.customCommand) {
+    cmd = options.customCommand;
+    args = options.customTestArgs && options.customTestArgs.length > 0 ? options.customTestArgs : ['--version'];
+  } else {
+    return { ok: false, latencyMs: 0, error: `CLI "${cli}" không hỗ trợ test trực tiếp` };
   }
 
   try {

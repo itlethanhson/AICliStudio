@@ -31,7 +31,7 @@ export function FilePickerPopover({
     api
       .listIdeTree(workspacePath, '')
       .then((res) => {
-        setTreeByDir((prev) => ({ ...prev, '': res.entries }));
+        setTreeByDir((prev) => ({ ...prev, '': Array.isArray(res?.entries) ? res.entries : [] }));
       })
       .catch(() => {})
       .finally(() => setLoadingDir(null));
@@ -47,14 +47,20 @@ export function FilePickerPopover({
     setSearching(true);
     const timer = window.setTimeout(() => {
       const req = workspacePath
-        ? api.searchWorkspaceEntries(workspacePath, q, kindFilter).then((r) => r.entries)
+        ? api.searchWorkspaceEntries(workspacePath, q, kindFilter).then((r) => (Array.isArray(r?.entries) ? r.entries : []))
         : api
             .searchSessionFiles(sessionId, q, kindFilter)
-            .then((r) => r.entries ?? r.files.map((p) => ({ path: p, kind: (p.endsWith('/') ? 'dir' : 'file') as 'dir' | 'file' })));
+            .then((r) =>
+              Array.isArray(r?.entries)
+                ? r.entries
+                : Array.isArray(r?.files)
+                  ? r.files.map((p) => ({ path: p, kind: (p.endsWith('/') ? 'dir' : 'file') as 'dir' | 'file' }))
+                  : []
+            );
 
       req
         .then((entries) => {
-          if (!cancelled) setSearchResults(entries);
+          if (!cancelled) setSearchResults(Array.isArray(entries) ? entries : []);
         })
         .catch(() => {
           if (!cancelled) setSearchResults([]);
@@ -77,7 +83,7 @@ export function FilePickerPopover({
       setLoadingDir(relDir);
       try {
         const res = await api.listIdeTree(workspacePath, relDir);
-        setTreeByDir((prev) => ({ ...prev, [relDir]: res.entries }));
+        setTreeByDir((prev) => ({ ...prev, [relDir]: Array.isArray(res?.entries) ? res.entries : [] }));
       } catch {
         // Ignore directory read error
       } finally {
@@ -138,7 +144,7 @@ export function FilePickerPopover({
                 <button
                   type="button"
                   className="btn-icon"
-                  style={{ width: 18, height: 18, flexShrink: 0 }}
+                  style={{ width: 18, height: 18, flexShrink: 0, color: isExpanded ? '#34d399' : undefined }}
                   onClick={() => void toggleExpandDir(node.relativePath)}
                   aria-label={isExpanded ? `Thu gọn ${node.name}` : `Mở rộng ${node.name}`}
                 >

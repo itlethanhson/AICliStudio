@@ -8,16 +8,30 @@ import {
   type ClaudeSettingsView,
   type CliTestResult,
   type CodexSettingsView,
+  type CustomCliDefinition,
+  type ModelProfileView,
 } from '../api';
-import { PlayIcon, RefreshIcon, SettingsIcon, XIcon, ZapIcon } from './Icons';
+import { PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
+
+const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; authHeader: 'bearer' | 'x-api-key' | 'none' }> = [
+  { id: 'openai', label: 'OpenAI Official', baseUrl: 'https://api.openai.com/v1', authHeader: 'bearer' },
+  { id: 'anthropic', label: 'Anthropic Official', baseUrl: 'https://api.anthropic.com', authHeader: 'x-api-key' },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', authHeader: 'bearer' },
+  { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', authHeader: 'bearer' },
+  { id: 'groq', label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', authHeader: 'bearer' },
+  { id: 'ollama', label: 'Ollama Local', baseUrl: 'http://127.0.0.1:11434/v1', authHeader: 'none' },
+  { id: 'lmstudio', label: 'LM Studio Local', baseUrl: 'http://127.0.0.1:1234/v1', authHeader: 'none' },
+  { id: 'custom', label: 'Custom Endpoint', baseUrl: '', authHeader: 'bearer' },
+];
 
 interface CliSettingsModalProps {
-  initialTab?: 'claude' | 'codex' | 'agy';
+  initialTab?: 'claude' | 'codex' | 'agy' | 'custom';
   agyModel: string;
   onAgyModelChange: (modelId: string) => void;
   canLaunchAgy: boolean;
   onLaunchAgyLogin: () => void;
   onConversationsChanged?: () => void;
+  onCliRegistryChanged?: () => void;
   onClose: () => void;
 }
 
@@ -48,9 +62,10 @@ export function CliSettingsModal({
   canLaunchAgy,
   onLaunchAgyLogin,
   onConversationsChanged,
+  onCliRegistryChanged,
   onClose,
 }: CliSettingsModalProps) {
-  const [tab, setTab] = useState<'claude' | 'codex' | 'agy'>(initialTab);
+  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom'>(initialTab);
   const [claude, setClaude] = useState<ClaudeSettingsView | null>(null);
   const [codex, setCodex] = useState<CodexSettingsView | null>(null);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
@@ -75,12 +90,38 @@ export function CliSettingsModal({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<CliTestResult | null>(null);
 
-  const handleTest = async (cli: CliId, model?: string) => {
+  // Custom CLI state
+  const [customClis, setCustomClis] = useState<CustomCliDefinition[]>([]);
+  const [newCliId, setNewCliId] = useState('');
+  const [newCliName, setNewCliName] = useState('');
+  const [newCliCmd, setNewCliCmd] = useState('');
+  const [newCliArgs, setNewCliArgs] = useState('');
+  const [newCliModelFlag, setNewCliModelFlag] = useState('--model');
+  const [newCliDefaultModel, setNewCliDefaultModel] = useState('');
+  const [newCliEnvText, setNewCliEnvText] = useState('');
+
+  // Model & Provider Profiles state
+  const [profiles, setProfiles] = useState<ModelProfileView[]>([]);
+  const [profName, setProfName] = useState('');
+  const [profTargetCli, setProfTargetCli] = useState('codex');
+  const [profProvider, setProfProvider] = useState('openrouter');
+  const [profBaseUrl, setProfBaseUrl] = useState('https://openrouter.ai/api/v1');
+  const [profApiKey, setProfApiKey] = useState('');
+  const [profAuthHeader, setProfAuthHeader] = useState<'bearer' | 'x-api-key' | 'none'>('bearer');
+  const [profModel, setProfModel] = useState('');
+  const [probedModels, setProbedModels] = useState<string[]>([]);
+  const [probing, setProbing] = useState(false);
+
+  const handleTest = async (cli: CliId, model?: string, mode: 'fast' | 'deep' = 'deep') => {
     setTesting(true);
     setTestResult(null);
     setErr(null);
     try {
-      const res = await api.testCliConnection(cli, model);
+      const res = await api.testCliConnection(cli, model, {
+        mode,
+        baseUrl: cli === 'claude' ? cBaseUrl : cli === 'codex' ? xBaseUrl : undefined,
+        apiKey: cli === 'claude' ? (cAuthToken || cApiKey || undefined) : undefined,
+      });
       setTestResult(res);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -89,34 +130,39 @@ export function CliSettingsModal({
     }
   };
 
-  const loadAll = async () => {
+  const loadAll = () => {
     setErr(null);
-    try {
-      const [settingsRes, agyRes, modelsRes, convsRes] = await Promise.all([
-        api.getCliSettings(),
-        api.getAgyAccount(),
-        api.listAgyModels().catch(() => ({ models: [] })),
-        api.listAgyConversations().catch(() => ({ conversations: [] })),
-      ]);
-      setClaude(settingsRes.claude);
-      setCBaseUrl(settingsRes.claude.baseUrl);
-      setCModel(settingsRes.claude.model);
+    // Fast local configs load immediately (< 5ms) without blocking UI
+    api
+      .getCliSettings()
+      .then((settingsRes) => {
+        setClaude(settingsRes.claude);
+        setCBaseUrl(settingsRes.claude.baseUrl);
+        setCModel(settingsRes.claude.model);
+        setCodex(settingsRes.codex);
+        setXModel(settingsRes.codex.model);
+        setXProvider(settingsRes.codex.modelProvider);
+        setXBaseUrl(settingsRes.codex.providerBaseUrl);
+        setXEnvPass(settingsRes.codex.envPassthrough.join(', '));
+      })
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
 
-      setCodex(settingsRes.codex);
-      setXModel(settingsRes.codex.model);
-      setXProvider(settingsRes.codex.modelProvider);
-      setXBaseUrl(settingsRes.codex.providerBaseUrl);
-      setXEnvPass(settingsRes.codex.envPassthrough.join(', '));
+    api.listCustomClis().then((r) => setCustomClis(Array.isArray(r?.clis) ? r.clis : [])).catch(() => {});
+    api.listModelProfiles().then((r) => setProfiles(Array.isArray(r?.profiles) ? r.profiles : [])).catch(() => {});
 
-      setAgyAccount(agyRes);
-      setAgyModels(modelsRes.models);
-      setAgyConvs(convsRes.conversations);
-      if (!exportConvId && convsRes.conversations[0]) {
-        setExportConvId(convsRes.conversations[0].id);
-      }
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    }
+    // Slower / cached external calls load independently in background
+    api.getAgyAccount().then((acc) => { if (acc && typeof acc.loggedIn === 'boolean') setAgyAccount(acc); }).catch(() => {});
+    api.listAgyModels().then((r) => setAgyModels(Array.isArray(r?.models) ? r.models : [])).catch(() => {});
+    api
+      .listAgyConversations()
+      .then((r) => {
+        const list = Array.isArray(r?.conversations) ? r.conversations : [];
+        setAgyConvs(list);
+        if (!exportConvId && list[0]) {
+          setExportConvId(list[0].id);
+        }
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -169,40 +215,43 @@ export function CliSettingsModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Cấu hình API & Tài khoản CLI">
-      <div className="modal-card" style={{ maxWidth: 640 }}>
+      <div className="modal-card" style={{ maxWidth: 680, maxHeight: '90vh', overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <h3 className="modal-title">
             <SettingsIcon size={16} />
-            Setting API & Tài khoản CLI
+            Setting API &amp; Tài khoản CLI
           </h3>
           <button className="btn btn-icon-mini" onClick={onClose} aria-label="Đóng">
             <XIcon size={13} />
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button className={`btn btn-icon-mini ${tab === 'claude' ? 'btn-primary' : ''}`} onClick={() => { setTab('claude'); setTestResult(null); }}>
+        <div className="git-mgr-tabs">
+          <button className={`git-mgr-tab ${tab === 'claude' ? 'active' : ''}`} onClick={() => { setTab('claude'); setTestResult(null); }}>
             Claude CLI
           </button>
-          <button className={`btn btn-icon-mini ${tab === 'codex' ? 'btn-primary' : ''}`} onClick={() => { setTab('codex'); setTestResult(null); }}>
+          <button className={`git-mgr-tab ${tab === 'codex' ? 'active' : ''}`} onClick={() => { setTab('codex'); setTestResult(null); }}>
             Codex CLI
           </button>
-          <button className={`btn btn-icon-mini ${tab === 'agy' ? 'btn-primary' : ''}`} onClick={() => { setTab('agy'); setTestResult(null); }}>
+          <button className={`git-mgr-tab ${tab === 'agy' ? 'active' : ''}`} onClick={() => { setTab('agy'); setTestResult(null); }}>
             Agy (Google Account)
+          </button>
+          <button className={`git-mgr-tab ${tab === 'custom' ? 'active' : ''}`} onClick={() => { setTab('custom'); setTestResult(null); }}>
+            + Custom CLI &amp; Models
           </button>
         </div>
 
         {err && <div style={{ fontSize: 12, color: '#fca5a5' }}>Lỗi: {err}</div>}
-        {msg && <div style={{ fontSize: 12, color: '#34a87c' }}>{msg}</div>}
+        {msg && <div style={{ fontSize: 12, color: '#34d399' }}>{msg}</div>}
         {testResult && (
           <div
             className="summary-cell"
             style={{
               borderColor: testResult.ok ? 'rgba(16, 185, 129, 0.35)' : 'rgba(239, 68, 68, 0.35)',
-              background: testResult.ok ? 'rgba(6, 78, 59, 0.25)' : 'var(--danger-soft)',
+              background: testResult.ok ? 'rgba(16, 185, 129, 0.1)' : 'var(--danger-soft)',
             }}
           >
-            <span style={{ fontSize: 12, fontWeight: 600, color: testResult.ok ? '#34a87c' : '#fca5a5' }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: testResult.ok ? '#34d399' : '#fca5a5' }}>
               {testResult.ok
                 ? `Kết nối thành công (${testResult.latencyMs} ms)`
                 : `Kết nối thất bại (${testResult.latencyMs} ms)`}
@@ -249,7 +298,11 @@ export function CliSettingsModal({
               <input className="input" value={cModel} onChange={(e) => setCModel(e.target.value)} placeholder="sonnet" />
             </label>
             <div className="modal-actions">
-              <button className="btn" disabled={testing} onClick={() => handleTest('claude', cModel)}>
+              <button className="btn" disabled={testing} onClick={() => handleTest('claude', cModel, 'fast')}>
+                <ZapIcon size={12} />
+                <span>Ping nhanh</span>
+              </button>
+              <button className="btn" disabled={testing} onClick={() => handleTest('claude', cModel, 'deep')}>
                 <ZapIcon size={12} />
                 <span>{testing ? 'Đang test...' : 'Test kết nối'}</span>
               </button>
@@ -283,7 +336,11 @@ export function CliSettingsModal({
               <input className="input" value={xEnvPass} onChange={(e) => setXEnvPass(e.target.value)} placeholder="OPENAI_API_KEY, CODEX_HOME" />
             </label>
             <div className="modal-actions">
-              <button className="btn" disabled={testing} onClick={() => handleTest('codex', xModel)}>
+              <button className="btn" disabled={testing} onClick={() => handleTest('codex', xModel, 'fast')}>
+                <ZapIcon size={12} />
+                <span>Ping nhanh</span>
+              </button>
+              <button className="btn" disabled={testing} onClick={() => handleTest('codex', xModel, 'deep')}>
                 <ZapIcon size={12} />
                 <span>{testing ? 'Đang test...' : 'Test kết nối'}</span>
               </button>
@@ -303,7 +360,7 @@ export function CliSettingsModal({
               <button
                 className="btn btn-icon-mini"
                 onClick={async () => {
-                  const [acc, mods] = await Promise.all([api.getAgyAccount(), api.listAgyModels()]);
+                  const [acc, mods] = await Promise.all([api.getAgyAccount(true), api.listAgyModels(true)]);
                   setAgyAccount(acc);
                   setAgyModels(mods.models);
                 }}
@@ -336,7 +393,7 @@ export function CliSettingsModal({
             {agyAccount?.quotas && agyAccount.quotas.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {agyAccount.quotas.map((q, idx) => {
-                  const barColor = q.remainingPct > 40 ? '#1f8a65' : q.remainingPct > 15 ? '#b4690e' : '#c53030';
+                  const barColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#f59e0b' : '#ef4444';
                   return (
                     <div key={idx} className="quota-card">
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
@@ -508,6 +565,373 @@ export function CliSettingsModal({
                 <PlayIcon size={12} />
                 <span>Mở Agy để Login Google</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'custom' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="git-mgr-box" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>Provider &amp; Model Profiles (Kết nối mọi Model)</span>
+                <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Ping /models &lt; 300ms · 0 token</span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <select
+                  className="input"
+                  style={{ height: 32, fontSize: 12, fontFamily: 'inherit' }}
+                  value={profProvider}
+                  onChange={(e) => {
+                    const p = PROVIDER_PRESETS.find((x) => x.id === e.target.value);
+                    setProfProvider(e.target.value);
+                    if (p) {
+                      if (p.baseUrl) setProfBaseUrl(p.baseUrl);
+                      setProfAuthHeader(p.authHeader);
+                    }
+                  }}
+                >
+                  {PROVIDER_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Preset: {p.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  className="input"
+                  style={{ height: 32, fontSize: 12, fontFamily: 'inherit' }}
+                  value={profTargetCli}
+                  onChange={(e) => setProfTargetCli(e.target.value)}
+                >
+                  <option value="codex">Áp dụng cho: Codex CLI</option>
+                  <option value="claude">Áp dụng cho: Claude CLI</option>
+                  {customClis.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Áp dụng cho: {c.name} ({c.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={profName}
+                  onChange={(e) => setProfName(e.target.value)}
+                  placeholder="Tên profile (vd: OpenRouter DeepSeek)"
+                />
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={profBaseUrl}
+                  onChange={(e) => setProfBaseUrl(e.target.value)}
+                  placeholder="Base URL (vd: https://openrouter.ai/api/v1)"
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px auto', gap: 8 }}>
+                <input
+                  type="password"
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={profApiKey}
+                  onChange={(e) => setProfApiKey(e.target.value)}
+                  placeholder="API Key (để trống nếu dùng Ollama local)"
+                />
+                <select
+                  className="input"
+                  style={{ height: 32, fontSize: 12, fontFamily: 'inherit' }}
+                  value={profAuthHeader}
+                  onChange={(e) => setProfAuthHeader(e.target.value as 'bearer' | 'x-api-key' | 'none')}
+                >
+                  <option value="bearer">Bearer</option>
+                  <option value="x-api-key">x-api-key</option>
+                  <option value="none">No Auth</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ height: 32 }}
+                  disabled={probing || !profBaseUrl.trim()}
+                  onClick={async () => {
+                    setProbing(true);
+                    setErr(null);
+                    setTestResult(null);
+                    try {
+                      const res = await api.probeModelsEndpoint({
+                        baseUrl: profBaseUrl,
+                        apiKey: profApiKey || undefined,
+                        authHeader: profAuthHeader,
+                      });
+                      setTestResult({
+                        ok: res.ok,
+                        latencyMs: res.latencyMs,
+                        output: res.ok
+                          ? `Tìm thấy ${res.models.length} model từ ${res.endpointUsed}`
+                          : undefined,
+                        error: res.error,
+                      });
+                      if (res?.ok && Array.isArray(res.models) && res.models.length > 0) {
+                        setProbedModels(res.models);
+                        if (!profModel) setProfModel(res.models[0]);
+                      }
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setProbing(false);
+                    }
+                  }}
+                >
+                  <ZapIcon size={12} />
+                  <span>{probing ? 'Đang ping...' : 'Ping & Tải Models'}</span>
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                {probedModels.length > 0 && (
+                  <select
+                    className="input"
+                    style={{ height: 32, fontSize: 12, flex: 1 }}
+                    value={profModel}
+                    onChange={(e) => setProfModel(e.target.value)}
+                  >
+                    <option value="">-- Chọn model đã tải ({probedModels.length}) --</option>
+                    {probedModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12, flex: 1 }}
+                  value={profModel}
+                  onChange={(e) => setProfModel(e.target.value)}
+                  placeholder="Model ID bất kỳ (vd: deepseek-chat, qwen2.5-coder)"
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 32 }}
+                  disabled={!profName.trim() || !profBaseUrl.trim()}
+                  onClick={async () => {
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      const res = await api.saveModelProfile({
+                        name: profName,
+                        targetCli: profTargetCli,
+                        provider: profProvider,
+                        baseUrl: profBaseUrl,
+                        apiKey: profApiKey || undefined,
+                        model: profModel,
+                        authHeader: profAuthHeader,
+                      });
+                      setProfiles((prev) => [...prev.filter((x) => x.id !== res.profile.id), res.profile]);
+                      setProfName('');
+                      setProfApiKey('');
+                      setMsg(`Đã lưu profile "${res.profile.name}".`);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                >
+                  Lưu Profile
+                </button>
+              </div>
+
+              {profiles.length > 0 && (
+                <div className="dir-list" style={{ maxHeight: 120 }}>
+                  {profiles.map((p) => (
+                    <div key={p.id} className="dir-item" style={{ justifyContent: 'space-between', cursor: 'default', gap: 8 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600 }}>
+                          {p.name} <span className="badge muted" style={{ fontSize: 10 }}>{p.targetCli}</span>
+                        </div>
+                        <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.model || '(chưa đặt model)'} · {p.baseUrl}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini btn-primary"
+                          onClick={async () => {
+                            try {
+                              const applied = await api.applyModelProfile(p.id);
+                              setMsg(`Đã áp dụng "${p.name}" cho ${applied.appliedTo}.`);
+                              onCliRegistryChanged?.();
+                            } catch (e) {
+                              setErr(e instanceof Error ? e.message : String(e));
+                            }
+                          }}
+                        >
+                          Áp dụng
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          style={{ color: '#fca5a5' }}
+                          onClick={async () => {
+                            await api.deleteModelProfile(p.id);
+                            setProfiles((prev) => prev.filter((x) => x.id !== p.id));
+                          }}
+                          aria-label={`Xóa profile ${p.name}`}
+                        >
+                          <TrashIcon size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="git-mgr-box" style={{ gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>Thêm Custom CLI mới (Hiển thị trên Topbar)</span>
+              <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr 1fr', gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliId}
+                  onChange={(e) => setNewCliId(e.target.value)}
+                  placeholder="Mã (vd: gemini)"
+                />
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliName}
+                  onChange={(e) => setNewCliName(e.target.value)}
+                  placeholder="Tên (vd: Gemini CLI)"
+                />
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliCmd}
+                  onChange={(e) => setNewCliCmd(e.target.value)}
+                  placeholder="Lệnh / Path .exe (vd: gemini)"
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px 1fr', gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliArgs}
+                  onChange={(e) => setNewCliArgs(e.target.value)}
+                  placeholder="Args mặc định (cách nhau dấu phẩy)"
+                />
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliModelFlag}
+                  onChange={(e) => setNewCliModelFlag(e.target.value)}
+                  placeholder="--model"
+                />
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12 }}
+                  value={newCliDefaultModel}
+                  onChange={(e) => setNewCliDefaultModel(e.target.value)}
+                  placeholder="Model mặc định (tùy chọn)"
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ height: 32, fontSize: 12, flex: 1 }}
+                  value={newCliEnvText}
+                  onChange={(e) => setNewCliEnvText(e.target.value)}
+                  placeholder="Env tùy chỉnh (vd: GEMINI_API_KEY=..., OLLAMA_HOST=...)"
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 32 }}
+                  disabled={!newCliId.trim() || !newCliName.trim() || !newCliCmd.trim()}
+                  onClick={async () => {
+                    setErr(null);
+                    setMsg(null);
+                    const envVars: Record<string, string> = {};
+                    for (const pair of newCliEnvText.split(',')) {
+                      const idx = pair.indexOf('=');
+                      if (idx > 0) {
+                        envVars[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+                      }
+                    }
+                    try {
+                      const res = await api.saveCustomCli({
+                        id: newCliId,
+                        name: newCliName,
+                        command: newCliCmd,
+                        args: newCliArgs.split(',').map((s) => s.trim()).filter(Boolean),
+                        modelFlag: newCliModelFlag,
+                        defaultModel: newCliDefaultModel,
+                        envVars,
+                        enabled: true,
+                      });
+                      setCustomClis((prev) => [...prev.filter((x) => x.id !== res.cli.id), res.cli]);
+                      setNewCliId('');
+                      setNewCliName('');
+                      setNewCliCmd('');
+                      setNewCliArgs('');
+                      setNewCliDefaultModel('');
+                      setNewCliEnvText('');
+                      setMsg(`Đã thêm CLI "${res.cli.name}" — chọn trực tiếp trên Topbar.`);
+                      onCliRegistryChanged?.();
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                >
+                  + Thêm CLI
+                </button>
+              </div>
+
+              {customClis.length > 0 && (
+                <div className="dir-list" style={{ maxHeight: 120 }}>
+                  {customClis.map((c) => (
+                    <div key={c.id} className="dir-item" style={{ justifyContent: 'space-between', cursor: 'default', gap: 8 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600 }}>
+                          {c.name} <span className="badge ok" style={{ fontSize: 10 }}>{c.id}</span>
+                        </div>
+                        <div style={{ fontSize: 11, fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {c.command} {c.args.join(' ')}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          disabled={testing}
+                          onClick={() => void handleTest(c.id, c.defaultModel)}
+                        >
+                          <ZapIcon size={11} />
+                          <span>Test</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          style={{ color: '#fca5a5' }}
+                          onClick={async () => {
+                            await api.deleteCustomCli(c.id);
+                            setCustomClis((prev) => prev.filter((x) => x.id !== c.id));
+                            onCliRegistryChanged?.();
+                          }}
+                          aria-label={`Xóa CLI ${c.name}`}
+                        >
+                          <TrashIcon size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="modal-actions">
+              <button className="btn" onClick={onClose}>Đóng</button>
             </div>
           </div>
         )}

@@ -69,7 +69,7 @@ function loadIdeSide(): 'left' | 'right' {
   }
 }
 
-const CLI_LABELS: Record<CliId, string> = {
+const CLI_LABELS: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude',
   agy: 'Agy',
@@ -212,7 +212,7 @@ export function App() {
   const [serverStopped, setServerStopped] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [showCliSettings, setShowCliSettings] = useState(false);
-  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy'>('claude');
+  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom'>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const [showGitManager, setShowGitManager] = useState(false);
@@ -419,11 +419,16 @@ export function App() {
 
   const activeCliInfo = cliStatus?.[selectedCli] ?? null;
 
-  const cliOptions: PillOption<CliId>[] = (['codex', 'claude', 'agy'] as CliId[]).map((id) => {
+  const getCliLabel = (id: CliId) => CLI_LABELS[id] || cliStatus?.[id]?.name || id;
+  const registeredCliIds: CliId[] = cliStatus
+    ? Array.from(new Set(['codex', 'claude', 'agy', ...Object.keys(cliStatus)]))
+    : ['codex', 'claude', 'agy'];
+
+  const cliOptions: PillOption<CliId>[] = registeredCliIds.map((id) => {
     const st = cliStatus?.[id];
     return {
       value: id,
-      label: CLI_LABELS[id],
+      label: getCliLabel(id),
       description: st ? (st.available ? st.version || 'Sẵn sàng' : `Chưa cài đặt (${st.error ?? 'Missing'})`) : 'Đang kiểm tra...',
     };
   });
@@ -759,7 +764,7 @@ export function App() {
   }, [refreshAgyConversations]);
 
   const isSessionActiveForPalette = Boolean(session && sessionState !== 'exited');
-  const cliDisplayNameForPalette = CLI_LABELS[selectedCli];
+  const cliDisplayNameForPalette = getCliLabel(selectedCli);
   const currentWorkspaceName = useMemo(
     () => workspacePath.split(/[\\/]/).filter(Boolean).pop() || '',
     [workspacePath]
@@ -912,7 +917,11 @@ export function App() {
         keywords: 'settings api key model agy claude codex',
         icon: <SettingsIcon size={13} />,
         run: () => {
-          setCliSettingsTab(selectedCli);
+          setCliSettingsTab(
+            selectedCli === 'claude' || selectedCli === 'codex' || selectedCli === 'agy'
+              ? selectedCli
+              : 'custom'
+          );
           setShowCliSettings(true);
         },
       },
@@ -975,7 +984,7 @@ export function App() {
   }
 
   const isSessionActive = Boolean(session && sessionState !== 'exited');
-  const cliDisplayName = CLI_LABELS[selectedCli];
+  const cliDisplayName = getCliLabel(selectedCli);
 
   return (
     <div className="app-shell">
@@ -1262,11 +1271,11 @@ export function App() {
                   }
                   setActiveTabId(tab.id);
                 }}
-                title={`${CLI_LABELS[tab.cli]} · ${tab.workspacePath || 'Chưa chọn Workspace'}`}
+                title={`${getCliLabel(tab.cli)} · ${tab.workspacePath || 'Chưa chọn Workspace'}`}
               >
                 <span className={`status-dot ${dotClass}`} />
                 <span className="tabbar-item-title">
-                  {CLI_LABELS[tab.cli]} · {wsLabel}
+                  {getCliLabel(tab.cli)} · {wsLabel}
                 </span>
                 {isSplit && <span className="tabbar-split-badge">Split</span>}
                 <button
@@ -1340,7 +1349,7 @@ export function App() {
               const isPrimary = tab.id === activeTab.id;
               const isSecondary = splitTabId === tab.id && splitTabId !== activeTab.id;
               const isVisible = isPrimary || isSecondary;
-              const tabCliName = CLI_LABELS[tab.cli];
+              const tabCliName = getCliLabel(tab.cli);
               const tabCliInfo = cliStatus?.[tab.cli] ?? null;
               const tabActive = Boolean(tab.session && tab.sessionState !== 'exited');
 
@@ -1749,6 +1758,9 @@ export function App() {
           canLaunchAgy={Boolean(workspacePath && !isSessionActive && cliStatus?.agy?.available)}
           onConversationsChanged={() => {
             refreshAgyConversations();
+          }}
+          onCliRegistryChanged={() => {
+            api.getCliStatus(true).then(setCliStatus).catch(() => {});
           }}
           onLaunchAgyLogin={async () => {
             setSelectedCli('agy');

@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-08 13:15 (via `/save-agent`)
+> **Last updated:** 2026-12-08 16:56 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -21,11 +21,13 @@
   - `monaco-editor` 0.58 dùng `exports` map: import worker bằng `monaco-editor/editor/editor.worker.js?worker` (không dùng `esm/vs/...`).
   - `testCliConnection` phải đóng stdin (`stdio: ['ignore', 'pipe', 'pipe']`) để `codex exec` không treo 25s.
   - `agy conversations list` mặc định giới hạn 20 và sort theo size; cần truyền `--limit 0 --sort age`.
-- **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Warn `#f59e0b`, 100% inline SVG, `outline: none` trên input/textarea/select, dark scrollbars). Tất cả `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` màu xanh lá đậm (`#047857` checked / `#059669` border / tick `#ffffff`); mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`). Giữ `TerminalView` mounted trong DOM (dùng CSS `flex-direction: row-reverse` khi đổi vị trí Trái/Phải) để không ngắt WS. Mọi thay đổi cần chạy `npm run build` và `npm test`.
+- **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Warn `#f59e0b`, Danger `#ef4444`, 100% inline SVG, `outline: none` trên input/textarea/select, dark scrollbars). Tất cả `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` màu xanh lá đậm (`#047857` checked / `#059669` border / tick `#ffffff`); mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`); tab bar dùng `.git-mgr-tabs` + `.git-mgr-tab` (`.active` `#34d399`); nút icon dùng `.btn-icon`. Giữ `TerminalView` mounted trong DOM (dùng CSS `flex-direction: row-reverse` khi đổi vị trí Trái/Phải) để không ngắt WS. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram Bridge/`@File` Upgrades (`npm run build` PASS, `npm test` **20/20 test files / 61/61 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram/`@File`/Custom CLI/TUI Upgrades (`npm run build` PASS, `npm test` **21/21 test files / 63/63 tests PASS**).
 - **Recently completed:**
+  - **TUI Copy/Paste & Selection-to-Composer (`TerminalView.tsx`, `SmartPromptComposer.tsx`, `index.css`):** Hỗ trợ `Ctrl+C` (copy khi bôi đen, gửi `\x03` khi không bôi đen), `Ctrl+V` (dán qua `term.paste`), thanh pill nổi `.terminal-selection-bar` (`Đưa xuống ô chat (Alt+Q)`, `Copy`, `X`), `Shift+Alt+Click` lấy trọn dòng logic wrap và đẩy xuống đúng tab qua `aicli:insert-to-composer`.
+  - **Custom CLI, Model Profiles & Performance (`customCliService.ts`, `CustomCliAdapter.ts`, `modelProfileService.ts`, `cliSettingsService.ts`, `CliSettingsModal.tsx`, `main.tsx`):** Server TTL cache (`listAgyModels` 5m, `getAgyAccountStatus` 60s, `/cli/status` 30s), Progressive UI, `POST /api/cli/probe-models` + `Ping nhanh`, `CliId = string` hỗ trợ tạo bất kỳ Custom CLI & Model Profile (OpenAI/Anthropic/OpenRouter/DeepSeek/Groq/Ollama/LM Studio/Custom), JSON 404 `/api/*` + `Array.isArray` guards + `AppErrorBoundary`, CSS `.git-mgr-tabs`/`.git-mgr-tab`/`.btn-icon` chuẩn `UI_DESIGN_SYSTEM.md`, kèm `customCliAndProfiles.test.ts`.
   - **`@File & Thư mục` (`fileSearchService.ts`, `FilePickerPopover.tsx`, `SmartPromptComposer.tsx`, `routes.ts`):** Đổi sang lập chỉ mục BFS (tối đa `20.000` mục, cache 3s) trả về cả `dir` (`/` cuối) & `file` bao gồm `.agents/`, `.github/`, `.vscode/`; thêm `GET /api/ide/search`; inline `@` highlight từ khóa & `Tab` drill-down vào `@thư_mục/`; nút `@File` mở Popover duyệt cây thư mục đầy đủ, lọc `Tất cả/File/Thư mục` và chọn nhiều mục bằng checkbox `#047857`, kèm `fileSearchService.test.ts`.
   - **Codex Scrollback & Agy Fix (`CodexAdapter.ts`, `cliSettingsService.ts`, `config.ts`, `index.css`):** Thêm `--no-alt-screen` cho Codex CLI + `overflow-y: auto !important` cho `.xterm .xterm-viewport` để cuộn phiên chat dài; sửa thứ tự `--model <id> --print` khi test Agy CLI; nâng sàn `maxConcurrentWs >= 8` sửa lỗi tab 3 bị `detached`.
   - **Telegram Menu 2 hàng & Lệnh tắt (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `routes.ts`, `kehoach/kehoach_menu_tele.md`):** Bàn phím nhanh 2 hàng, `≡ Menu` (`/tabs`, `/tail`, `/git`, `/shortcuts`, `/undo`, `/menu`, `/hide`, `/help`), `editMessageText` tại chỗ, gộp thông minh `Đồng ý`/`Từ chối`, `Ctrl+C`, `Git` 0-token (`execGitCommandInWorkspace`), mở/tắt tab từ xa, giao diện Web 2 Tab chuẩn `UI_DESIGN_SYSTEM.md` (0 emoji, 100% Inline SVG) + `POST /api/telegram/sync-menu`.
@@ -35,14 +37,15 @@
   - **Checkpoint Timeline (`/timeline`):** `shadowGitService.ts` (`listCheckpointTimeline`, `getCheckpointCommitDiff`, `restoreCheckpointByHash` dùng `git read-tree --reset -u` + `git clean -fd`), API routes & `CheckpointTimelineModal.tsx`.
   - **Composer, Git Shell, Slash Macros & Side Inspector (`SmartPromptComposer.tsx`, `gitExecService.ts`, `snippetService.ts`, `index.css`):** Tab **Lệnh Git** 2 quy trình + **Chạy Shell** trực tiếp (0 token AI; `stderr` thành công hiển thị khung xanh lá `.git-side-panel-ok`, dòng chứa `warning:` tô vàng `.git-warn-text` `#fbbf24`), panel kết quả Git tùy chỉnh chiều rộng, lệnh 0-token `/checkpoint [nhãn]` & `/git`, macro chất lượng/tối ưu token (`/caveman`, `/handoff`, `/recap`, `/verify`, `/debug`, `/audit`, `/simplify`) và lệnh gốc theo từng CLI (`/approvals`, `/fork`, `/mcp`, `/context`, `/permissions`, `/resume`, `/teamwork`, `/browser`, `/plugin`).
   - **Vietnamese Input & Context Modal (`ptyInputWriter.ts`, `TerminalView.tsx`, `SharedContextModal.tsx`, `MarkdownPreview.tsx`, `App.tsx`):** `StringDecoder('utf8')` + `Backspace + Unicode` pacing cho `claude`; `Enter` gửi (`Alt+I`/`Ctrl+.` nhảy vào Composer); Đổi nóng CLI/Model; `Ctrl+Shift+G` Git Diff, `Alt+1..9` chuyển Tab; 3 chế độ **Xem trước · Sửa · Chia đôi** + đồng bộ 2 chiều theo dòng.
-- **Key files:** `server/src/index.ts`, `server/src/services/{telegramBridgeService,fileSearchService,gitManagerService,cliSettingsService,shadowGitService}.ts`, `client/src/components/{FilePickerPopover,TelegramBridgeModal,GitManagerModal,SmartPromptComposer}.tsx`, `client/src/App.tsx`.
+- **Key files:** `server/src/index.ts`, `server/src/services/{customCliService,modelProfileService,telegramBridgeService,fileSearchService,gitManagerService,cliSettingsService,shadowGitService}.ts`, `client/src/components/{CliSettingsModal,FilePickerPopover,TelegramBridgeModal,GitManagerModal,SmartPromptComposer}.tsx`, `client/src/App.tsx`, `client/src/main.tsx`.
 
 ## 4. Next Steps (Backlog trong `PLAN.md` Mục 11.2)
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp toàn bộ backend routes mới (`/api/ide/search`, `/api/telegram/*`, `--no-alt-screen` Codex, `maxConcurrentWs = 8`, Agy CLI Test).
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp toàn bộ backend routes mới (`/api/cli/custom`, `/api/cli/profiles`, `/api/cli/probe-models`, `/api/ide/search`, `/api/telegram/*`, `--no-alt-screen` Codex, `maxConcurrentWs = 8`).
 - [ ] Commit & push các thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
+- [ ] Triển khai `kehoach/kehoach_google_quota.md` (Quản lý Usage & Bộ đếm ngược thời gian hồi Quota cho Tab Agy).
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)
 - `.brain/brain.json`, `.brain/session.json`, `.brain/handover.md`
-- `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`
+- `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex,kehoach_google_quota,kehoach_cli_custom_perf}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`
 <!-- save-agent:end -->
