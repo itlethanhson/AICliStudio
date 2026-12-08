@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ProcessRegistry } from '../../server/src/pty/processRegistry.js';
 import { PtySessionManager } from '../../server/src/pty/PtySessionManager.js';
 import {
+  DEFAULT_TELEGRAM_SHORTCUTS,
   TelegramBridgeService,
   detectPermissionPrompt,
   detectPromptKind,
   formatTuiResponseChunk,
   maskBotToken,
+  sanitizeShortcuts,
   stripAnsiForTelegram,
 } from '../../server/src/services/telegramBridgeService.js';
 
@@ -66,10 +68,30 @@ describe('telegramBridgeService', () => {
       expect(saved.notifyOnComplete).toBe(false);
 
       // Updating chatId without botToken preserves the existing token
-      const updated = bridge.updateConfig({ chatId: '111222333' });
+      const updated = bridge.updateConfig({
+        chatId: '111222333',
+        autoReplyOnIdle: false,
+        showReplyKeyboard: false,
+        shortcuts: [
+          { id: 's1', label: 'Build Check', kind: 'prompt', command: 'npm run build', enabled: true },
+          { id: 's2', label: 'Git Status', kind: 'git', command: 'git status -s', enabled: true },
+        ],
+      });
       expect(updated.botTokenConfigured).toBe(true);
       expect(updated.botTokenMasked).toBe('123456..._XYZ');
       expect(updated.chatId).toBe('111222333');
+      expect(updated.autoReplyOnIdle).toBe(false);
+      expect(updated.showReplyKeyboard).toBe(false);
+      expect(updated.shortcuts).toHaveLength(2);
+      expect(updated.shortcuts[1].kind).toBe('git');
+
+      // Sanitize shortcuts enforces <=12 char id and valid callback_data <= 64 bytes
+      const sanitized = sanitizeShortcuts([
+        { id: 'very_long_shortcut_id_12345', label: 'Test', kind: 'git', command: 'git status', enabled: true },
+      ]);
+      expect(sanitized[0].id.length).toBeLessThanOrEqual(12);
+      expect(Buffer.byteLength(`sc:${sanitized[0].id}`, 'utf8')).toBeLessThanOrEqual(64);
+      expect(DEFAULT_TELEGRAM_SHORTCUTS.length).toBeGreaterThan(0);
     } finally {
       bridge.dispose();
     }

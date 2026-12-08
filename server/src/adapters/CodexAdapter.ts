@@ -76,7 +76,7 @@ export class CodexAdapter implements PtyCliAdapter {
       throw new Error('Codex CLI is not installed');
     }
 
-    const cliArgs: string[] = [];
+    const cliArgs: string[] = ['--no-alt-screen'];
     if (options.model) {
       cliArgs.push('--model', options.model);
     }

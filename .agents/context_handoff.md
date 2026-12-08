@@ -1,6 +1,6 @@
 # Context Handoff — AICliStudio
 
-> **Cập nhật:** 2026-12-07 16:43 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **19/19 test files (60/60 tests)**.
+> **Cập nhật:** 2026-12-08 10:31 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **19/19 test files (60/60 tests)**.
 
 ## 1. Mục tiêu phiên vừa thực hiện
 1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
@@ -13,9 +13,13 @@
 3. **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`):**
    - 3 tab: **Tài khoản & Remote** (`user.name`/`user.email` Global & Local, `origin` URL + `ls-remote`, `git init` + `.gitignore` mẫu Node/PHP/Python), **Nhánh** (tạo/chuyển/merge/push/xóa), **Dự án Git** (`recentWorkspaces` status, Clone từ URL, gợi ý `gh repo list --limit 100`, tạo Repo mới trên GitHub với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`, xóa Repo trên GitHub `POST /api/git/github-delete`, tìm nhanh Repository dạng Autocomplete highlight `<mark className="repo-match-highlight">` + điều hướng `↑`/`↓`/`Enter`/`Esc`, hộp **Hướng dẫn & Phân quyền** kèm nút Copy lệnh `gh auth refresh`).
    - Nâng timeout `tests/unit/gitManagerService.test.ts` lên `15_000ms` để ổn định trên Windows.
-4. **Telegram Bridge Toggle — Remote Mode (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `docs/TELEGRAM_BRIDGE_GUIDE.md`):**
-   - Nút bật/tắt nhanh **`Telegram: ON / OFF`** + nút cài đặt ngay trên **Status Bar**, modal `.modal-card` cấu hình Bot Token (`@BotFather`) & Chat ID (`@userinfobot`) lưu riêng tại `~/.aiclistudio/telegram.json` (luôn che token khi trả về UI).
-   - Hook `PtySessionManager.onSessionData` / `onSessionExit`: tự phân biệt prompt `(y/n)` và menu chọn số (`❯ 1. Yes` / `2. No`) qua `detectPromptKind()` để gửi nút Inline tương ứng (`y`/`n` hoặc `1`/`2`), hỗ trợ `/status` (nút **🎯 Chọn** tab & **📺 Tail**), `/use <mã_phiên>`, `/tail` (20–40 dòng cuối TUI), `/send <lệnh>`, `/menu` (`setMyCommands` cho nút `≡ Menu` + `ReplyKeyboardMarkup` cố định), `/help`, chat trực tiếp không cần `/send` vào tab đang chọn, và tự động lọc ANSI/spinner (`formatTuiResponseChunk`) trả kết quả AI về Telegram sau 3.5 giây idle, kèm unit test `tests/unit/telegramBridgeService.test.ts`.
+4. **Telegram Bridge — Menu 2 hàng, Lệnh tắt & Chat 2 chiều (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `routes.ts`, `kehoach/kehoach_menu_tele.md`):**
+   - Nút `Telegram: ON / OFF` + cài đặt trên Status Bar, modal `.modal-card` 2 Tab (**Kết nối & Thông báo** / **Menu & Lệnh tắt**) đúng chuẩn `UI_DESIGN_SYSTEM.md` (0 emoji, 100% Inline SVG, checkbox `#047857`), nút **Đồng bộ Menu lên Bot** (`POST /api/telegram/sync-menu`).
+   - Trên Telegram: bàn phím nhanh 2 hàng (`Tabs`, `Log (/tail)`, `Git Status`, `Đồng ý`, `Từ chối`, `Lệnh tắt`), `≡ Menu` (`/tabs`, `/tail`, `/git`, `/shortcuts`, `/undo`, `/menu`, `/hide`, `/help`), cập nhật tại chỗ bằng `editMessageText`, gộp thông minh `Đồng ý`/`Từ chối`, `Ctrl+C` (`\x03`), `Git` 0-token (`execGitCommandInWorkspace`), `/undo` 2 bước (`undoCheckpoint`), mở/tắt tab từ xa, chat trực tiếp + tự trả phản hồi AI sau 3.5s idle (`formatTuiResponseChunk`), mọi `callback_data <= 64 bytes`.
+5. **Khắc phục kết nối Agy CLI, tab 3 `detached` & thanh cuộn Codex (`CodexAdapter.ts`, `cliSettingsService.ts`, `config.ts`, `index.css`, `kehoach/kehoach_scroll_codex.md`):**
+   - Đổi thứ tự `--model <id>` lên trước `--print "Reply with just OK"` khi test Agy CLI (`agy.exe` không bị nuốt `--model` làm prompt); nâng timeout `agy usage` lên `10s`.
+   - Ép sàn `maxConcurrentWs >= 8` trong `loadConfig()` và cập nhật `~/.aiclistudio/config.json` để mở đủ 4 tab CLI song song không bị `detached`.
+   - Thêm cờ `--no-alt-screen` trong `CodexAdapter.ts` và đặt `overflow-y: auto !important` + thumb `#4b5563` cho `.xterm .xterm-viewport` để khôi phục thanh cuộn cho phiên Codex dài.
 5. **Chuẩn hóa UI Design System (`UI_DESIGN_SYSTEM.md`, `client/src/index.css`):**
    - Toàn bộ `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` với viền `#059669`, nền khi chọn xanh lá đậm `#047857` (hover `#065f46`), dấu tick trắng `#ffffff` (dùng biến `--accent: #10b981`, không dùng `--accent-emerald`).
    - Chuẩn hóa mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`).
@@ -26,10 +30,10 @@
    - Thêm nút **Chọn phiên `0.0 KB`** trong tab **Lịch sử Phiên**; tạo file quy tắc chung `.agents/rules.md`.
 
 ## 2. Các file đã tạo / chỉnh sửa trong phiên
-- **Server:** `server/src/index.ts`, `server/src/pty/ptyInputWriter.ts` (mới), `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter}.ts`, `server/src/services/{cliSettingsService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
+- **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter}.ts`, `server/src/services/{cliSettingsService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
 - **Client:** `client/src/components/{GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
-- **Tests & Docs:** `tests/unit/{ptyInputWriter,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
+- **Tests & Docs:** `tests/unit/{ptyInputWriter,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
 
 ## 3. Việc cần làm tiếp theo (Next Steps)
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp bản build mới nhất (`/telegram/*` với `/tail`, `/help`, menu số `1`/`2` và `/git/github-delete`).
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp đồng bộ bản build mới nhất (Menu Telegram 2 hàng + `--no-alt-screen` Codex + `maxConcurrentWs = 8` + Agy CLI Test).
 - [ ] Commit & push toàn bộ thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).

@@ -302,7 +302,7 @@ export async function getAgyAccountStatus(): Promise<AgyAccountStatus> {
     return { installed: false, loggedIn: false, usageLines: [], quotas: [], error: 'agy.exe not found' };
   }
   try {
-    const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 6000, windowsHide: true });
+    const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 10000, windowsHide: true });
     const lines = stdout
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -1025,9 +1025,9 @@ export async function testCliConnection(cli: CliId, model?: string): Promise<Cli
     const exe = resolveAgyEntry();
     if (!exe) return { ok: false, latencyMs: 0, error: 'Agy CLI chưa được cài đặt' };
     cmd = exe;
-    args = ['--print'];
+    args = [];
     if (model?.trim()) args.push('--model', model.trim());
-    args.push('Reply with just OK');
+    args.push('--print', 'Reply with just OK');
   }
 
   try {

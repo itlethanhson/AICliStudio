@@ -73,6 +73,7 @@ export function loadConfig(): AppConfig {
       recentWorkspaces: Array.isArray(raw.recentWorkspaces) ? raw.recentWorkspaces : [],
       allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots : [],
       envPassthrough: Array.isArray(raw.envPassthrough) ? raw.envPassthrough : DEFAULT_CONFIG.envPassthrough,
+      maxConcurrentWs: Math.max(8, Number(raw.maxConcurrentWs) || DEFAULT_CONFIG.maxConcurrentWs),
     };
   } catch {
     return { ...DEFAULT_CONFIG };

@@ -627,6 +627,9 @@ export const api = {
     chatId?: string;
     notifyOnPermission?: boolean;
     notifyOnComplete?: boolean;
+    autoReplyOnIdle?: boolean;
+    showReplyKeyboard?: boolean;
+    shortcuts?: TelegramShortcutItem[];
   }) =>
     apiFetch<TelegramBridgeStatus>('/api/telegram/config', {
       method: 'PUT',
@@ -642,12 +645,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  syncTelegramMenu: () =>
+    apiFetch<{ ok: boolean; botUsername: string | null }>('/api/telegram/sync-menu', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   shutdownServer: () =>
     apiFetch<{ ok: boolean }>('/api/shutdown', {
       method: 'POST',
       body: JSON.stringify({}),
     }),
 };
+
+export interface TelegramShortcutItem {
+  id: string;
+  label: string;
+  kind: 'git' | 'prompt';
+  command: string;
+  enabled: boolean;
+}
 
 export interface TelegramBridgeStatus {
   enabled: boolean;
@@ -657,6 +673,9 @@ export interface TelegramBridgeStatus {
   chatId: string;
   notifyOnPermission: boolean;
   notifyOnComplete: boolean;
+  autoReplyOnIdle: boolean;
+  showReplyKeyboard: boolean;
+  shortcuts: TelegramShortcutItem[];
   botUsername: string | null;
   lastError: string | null;
 }

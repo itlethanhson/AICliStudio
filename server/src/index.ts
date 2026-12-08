@@ -42,7 +42,7 @@ async function startServer(): Promise<void> {
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
-  const telegramBridge = new TelegramBridgeService(sessions);
+  const telegramBridge = new TelegramBridgeService(sessions, undefined, guard);
 
   const app = express();
   const server = http.createServer(app);

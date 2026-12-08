@@ -69,7 +69,7 @@ import {
   undoCheckpoint,
 } from '../services/shadowGitService.js';
 import { getSharedContext, saveAndSyncRules, saveHandoffFile } from '../services/sharedContextService.js';
-import type { TelegramBridgeService } from '../services/telegramBridgeService.js';
+import type { TelegramBridgeService, TelegramShortcutItem } from '../services/telegramBridgeService.js';
 import {
   addCustomSlashCommand,
   addCustomSnippet,
@@ -1103,6 +1103,9 @@ export function createApiRouter(deps: {
       chatId?: string;
       notifyOnPermission?: boolean;
       notifyOnComplete?: boolean;
+      autoReplyOnIdle?: boolean;
+      showReplyKeyboard?: boolean;
+      shortcuts?: TelegramShortcutItem[];
     };
     try {
       res.json(deps.telegramBridge.updateConfig(body));
@@ -1135,6 +1138,18 @@ export function createApiRouter(deps: {
     }
     try {
       res.json(await deps.telegramBridge.testConnection());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/telegram/sync-menu', async (_req, res) => {
+    if (!deps.telegramBridge) {
+      res.status(503).json({ error: 'TELEGRAM_BRIDGE_UNAVAILABLE' });
+      return;
+    }
+    try {
+      res.json(await deps.telegramBridge.syncMenu());
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

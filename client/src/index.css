@@ -674,8 +674,19 @@ input[type="color"]::-moz-color-swatch {
 }
 
 .xterm .xterm-viewport {
+  overflow-y: auto !important;
   overscroll-behavior: contain;
   will-change: scroll-position;
+  scrollbar-width: thin;
+  scrollbar-color: #4b5563 transparent;
+}
+
+.xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background: #4b5563;
+}
+
+.xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: #6b7280;
 }
 
 .terminal-inner {
