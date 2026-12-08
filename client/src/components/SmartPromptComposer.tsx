@@ -1117,7 +1117,11 @@ export function SmartPromptComposer({
               <div className="git-side-panel-cmd">$ {gitShellResult.cmd}</div>
               <div className="git-side-panel-body">
                 {gitShellResult.stdout && <pre className="git-side-panel-pre">{gitShellResult.stdout}</pre>}
-                {gitShellResult.stderr && <pre className="git-side-panel-err">{gitShellResult.stderr}</pre>}
+                {gitShellResult.stderr && (
+                  <pre className={gitShellResult.ok ? 'git-side-panel-ok' : 'git-side-panel-err'}>
+                    {gitShellResult.stderr}
+                  </pre>
+                )}
                 {!gitShellResult.stdout && !gitShellResult.stderr && (
                   <div style={{ fontSize: 12, color: 'var(--text-dim)', fontStyle: 'italic' }}>
                     (Lệnh đã chạy xong, không có output)

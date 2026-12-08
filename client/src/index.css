@@ -1705,6 +1705,20 @@ input[type="color"]::-moz-color-swatch {
   color: var(--text-main);
 }
 
+.git-side-panel-ok {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #34d399;
+}
+
 .git-side-panel-err {
   margin: 0;
   padding: 8px 10px;
