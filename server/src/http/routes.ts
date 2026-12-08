@@ -25,7 +25,7 @@ import {
   exportPinnedConversationsBatch,
   importConversationBundle,
 } from '../services/conversationPortabilityService.js';
-import { searchWorkspaceFiles } from '../services/fileSearchService.js';
+import { searchWorkspaceEntries } from '../services/fileSearchService.js';
 import { execGitCommandInWorkspace } from '../services/gitExecService.js';
 import {
   cloneGitRepo,
@@ -416,8 +416,12 @@ export function createApiRouter(deps: {
       return;
     }
     const q = typeof req.query.q === 'string' ? req.query.q : '';
-    const files = searchWorkspaceFiles(session.workspaceRoot, q, 25);
-    res.json({ files });
+    const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'all';
+    const kind = rawKind === 'file' || rawKind === 'dir' ? rawKind : 'all';
+    const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 80;
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 80;
+    const entries = searchWorkspaceEntries(session.workspaceRoot, q, { limit, kind });
+    res.json({ files: entries.map((e) => e.path), entries });
   });
 
   router.post('/sessions/:id/attachments', (req, res) => {
@@ -789,6 +793,26 @@ export function createApiRouter(deps: {
     } catch (err) {
       res.status(403).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  router.get('/ide/search', (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'all';
+    const kind = rawKind === 'file' || rawKind === 'dir' ? rawKind : 'all';
+    const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 80;
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 80;
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    const check = deps.guard.validateWorkspaceRoot(workspace);
+    if (!check.ok) {
+      res.status(403).json({ error: check.reason });
+      return;
+    }
+    const entries = searchWorkspaceEntries(check.realPath, q, { limit, kind });
+    res.json({ entries });
   });
 
   router.get('/ide/file', (req, res) => {

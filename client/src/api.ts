@@ -342,8 +342,10 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     }),
-  searchSessionFiles: (sessionId: string, q: string) =>
-    apiFetch<{ files: string[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(q)}`),
+  searchSessionFiles: (sessionId: string, q: string, kind: 'all' | 'file' | 'dir' = 'all') =>
+    apiFetch<{ files: string[]; entries?: WorkspaceSearchEntry[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/files?q=${encodeURIComponent(q)}&kind=${kind}`
+    ),
   uploadAttachment: (sessionId: string, mimeType: string, base64Data: string) =>
     apiFetch<SavedAttachment>(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, {
       method: 'POST',
@@ -497,6 +499,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ workspace, path: filePath, content }),
     }),
+  searchWorkspaceEntries: (workspace: string, q: string, kind: 'all' | 'file' | 'dir' = 'all') =>
+    apiFetch<{ entries: WorkspaceSearchEntry[] }>(
+      `/api/ide/search?workspace=${encodeURIComponent(workspace)}&q=${encodeURIComponent(q)}&kind=${kind}`
+    ),
   getGitChanges: (workspace: string) =>
     apiFetch<{ isGitRepo: boolean; files: GitChangedFile[] }>(
       `/api/ide/git/changes?workspace=${encodeURIComponent(workspace)}`
@@ -663,6 +669,11 @@ export interface TelegramShortcutItem {
   kind: 'git' | 'prompt';
   command: string;
   enabled: boolean;
+}
+
+export interface WorkspaceSearchEntry {
+  path: string;
+  kind: 'file' | 'dir';
 }
 
 export interface TelegramBridgeStatus {

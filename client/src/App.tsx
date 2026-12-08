@@ -1397,6 +1397,7 @@ export function App() {
                       )}
                       <SmartPromptComposer
                         sessionId={tab.session.sessionId}
+                        workspacePath={tab.session.workspaceRoot}
                         cli={tab.session.cli}
                         disabled={!tabActive}
                         checkpointRefreshKey={checkpointRefreshKey}

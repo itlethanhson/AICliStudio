@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CliId } from '@aiclistudio/shared';
-import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet } from '../api';
-import { FileTextIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
+import { FilePickerPopover } from './FilePickerPopover';
+import { FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -11,6 +12,7 @@ interface AttachedImage {
 
 interface SmartPromptComposerProps {
   sessionId: string;
+  workspacePath?: string;
   cli: CliId;
   disabled?: boolean;
   checkpointRefreshKey?: number;
@@ -113,11 +115,53 @@ function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: string[
   });
 }
 
+const UNIVERSAL_QUALITY_SLASH_COMMANDS: { cmd: string; desc: string }[] = [
+  { cmd: '/checkpoint', desc: '[0 token] Chụp nhanh mốc Shadow Git có đặt tên (/checkpoint <nhãn>)' },
+  { cmd: '/git', desc: '[0 token] Mở nhanh cửa sổ Quản lý Git & GitHub' },
+  { cmd: '/caveman', desc: 'Chế độ trả lời siêu cô đọng — giảm ~60–75% output token' },
+  { cmd: '/handoff', desc: 'Đọc AGENTS.md + .agents/context_handoff.md để nối tiếp phiên' },
+  { cmd: '/recap', desc: 'Tóm tắt nhanh git log, git status & tiến độ gần đây' },
+  { cmd: '/verify', desc: 'Bắt buộc chạy thật build + test và dẫn chứng exit code trước khi chốt' },
+  { cmd: '/debug', desc: 'Điều tra nguyên nhân gốc (Root-Cause) từ code/log trước khi sửa' },
+  { cmd: '/audit', desc: 'Rà soát bảo mật & edge-case trên các file vừa thay đổi' },
+  { cmd: '/simplify', desc: 'Tinh gọn code cho sạch & dễ đọc nhưng giữ nguyên 100% hành vi' },
+];
+
+const UNIVERSAL_SLASH_MACROS: Record<string, string> = {
+  '/caveman':
+    'Từ bây giờ hãy trả lời ở chế độ siêu cô đọng (caveman/concise mode): bỏ mọi lời dẫn rườm rà, đi thẳng vào code và kết quả kỹ thuật chính xác để tiết kiệm tối đa token.',
+  '/handoff':
+    'Hãy đọc AGENTS.md và .agents/context_handoff.md ở thư mục dự án để nắm kiến trúc, quy tắc và công việc đang làm dở, sau đó tóm tắt ngắn gọn và sẵn sàng thực hiện bước tiếp theo.',
+  '/recap':
+    'Hãy kiểm tra git log gần đây, git status -s và .agents/context_handoff.md để tóm tắt ngắn gọn những gì dự án vừa hoàn thành và các việc còn lại.',
+  '/verify':
+    'Hãy chạy thật các lệnh build, typecheck/lint và bộ test của dự án để kiểm chứng thay đổi; báo cáo chính xác output và exit code trước khi kết luận hoàn thành.',
+  '/debug':
+    'Hãy điều tra nguyên nhân gốc rễ (Root-Cause) dựa trên mã nguồn và log thực tế trước khi sửa file; nêu rõ nguyên nhân tìm được rồi mới vá lỗi và chạy test xác nhận.',
+  '/audit':
+    'Hãy rà soát bảo mật và edge-case trên các file vừa thay đổi (git status/diff): kiểm tra lộ secret/token, validate input, path traversal, phân quyền API và lỗi tiềm ẩn.',
+  '/simplify':
+    'Hãy tinh gọn và làm sạch phần code vừa viết để dễ đọc, dễ bảo trì hơn nhưng cam kết giữ nguyên 100% hành vi hiện tại, sau đó chạy lại build/test xác nhận.',
+};
+
+function expandUniversalSlashMacro(input: string): string | null {
+  const match = input.match(/^(\/[a-zA-Z0-9_-]+)(?:\s+([\s\S]+))?$/);
+  if (!match) return null;
+  const base = UNIVERSAL_SLASH_MACROS[match[1].toLowerCase()];
+  if (!base) return null;
+  const extra = match[2]?.trim();
+  return extra ? `${base}\n\nYêu cầu cụ thể: ${extra}` : base;
+}
+
 const CLI_SLASH_COMMANDS: Record<CliId, { cmd: string; desc: string }[]> = {
   codex: [
-    { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
-    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    { cmd: '/undo', desc: '[0 token] Hoàn tác code về checkpoint Shadow Git trước đó' },
+    { cmd: '/timeline', desc: '[0 token] Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    ...UNIVERSAL_QUALITY_SLASH_COMMANDS,
     { cmd: '/model', desc: 'Đổi model hoặc reasoning effort' },
+    { cmd: '/approvals', desc: 'Đổi nhanh chế độ duyệt quyền (Read Only / Auto / Full Access)' },
+    { cmd: '/fork', desc: 'Tách nhánh hội thoại hiện tại sang hướng thử nghiệm mới' },
+    { cmd: '/mcp', desc: 'Kiểm tra danh sách MCP servers & tools đang kết nối' },
     { cmd: '/status', desc: 'Xem trạng thái phiên & token' },
     { cmd: '/diff', desc: 'Xem nhanh toàn bộ diff code đã sửa trong phiên' },
     { cmd: '/review', desc: 'Review thay đổi hiện tại trước khi commit' },
@@ -126,9 +170,14 @@ const CLI_SLASH_COMMANDS: Record<CliId, { cmd: string; desc: string }[]> = {
     { cmd: '/init', desc: 'Tạo khung AGENTS.md chuẩn cho dự án mới' },
   ],
   claude: [
-    { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
-    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    { cmd: '/undo', desc: '[0 token] Hoàn tác code về checkpoint Shadow Git trước đó' },
+    { cmd: '/timeline', desc: '[0 token] Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    ...UNIVERSAL_QUALITY_SLASH_COMMANDS,
     { cmd: '/model', desc: 'Chuyển model Claude (Sonnet/Opus)' },
+    { cmd: '/context', desc: 'Xem chi tiết thành phần đang chiếm % context window' },
+    { cmd: '/permissions', desc: 'Xem & cấp quyền chạy tool ngay trong phiên' },
+    { cmd: '/mcp', desc: 'Kiểm tra trạng thái kết nối các MCP server' },
+    { cmd: '/resume', desc: 'Chọn & nối tiếp một phiên Claude trước đó' },
     { cmd: '/review', desc: 'Review code & thay đổi trước khi commit' },
     { cmd: '/compact', desc: 'Tóm tắt ngữ cảnh để tiết kiệm token' },
     { cmd: '/clear', desc: 'Xóa lịch sử hội thoại hiện tại' },
@@ -139,10 +188,14 @@ const CLI_SLASH_COMMANDS: Record<CliId, { cmd: string; desc: string }[]> = {
     { cmd: '/help', desc: 'Danh sách lệnh Claude Code' },
   ],
   agy: [
-    { cmd: '/undo', desc: 'Hoàn tác code về checkpoint Shadow Git trước đó' },
-    { cmd: '/timeline', desc: 'Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    { cmd: '/undo', desc: '[0 token] Hoàn tác code về checkpoint Shadow Git trước đó' },
+    { cmd: '/timeline', desc: '[0 token] Mở Checkpoint Timeline xem lịch sử & diff Shadow Git' },
+    ...UNIVERSAL_QUALITY_SLASH_COMMANDS,
     { cmd: '/plan', desc: 'Lập kế hoạch từng bước trước khi sửa nhiều file' },
     { cmd: '/boost', desc: 'Suy luận sâu & kiểm chứng chặt cho bài toán khó' },
+    { cmd: '/teamwork', desc: 'Phối hợp nhiều subagent làm song song các phần độc lập' },
+    { cmd: '/browser', desc: 'Mở trình duyệt Chrome kiểm thử giao diện trực tiếp' },
+    { cmd: '/plugin', desc: 'Quản lý bật/tắt plugin & MCP' },
     { cmd: '/grill-me', desc: 'Hỏi đáp nhanh để chốt quyết định thiết kế' },
     { cmd: '/goal', desc: 'Chạy mục tiêu dài, tự kiểm tra kỹ tới khi xong' },
     { cmd: '/compact', desc: 'Nén ngữ cảnh hiện tại' },
@@ -154,8 +207,30 @@ const CLI_SLASH_COMMANDS: Record<CliId, { cmd: string; desc: string }[]> = {
   ],
 };
 
+function renderGitOutputLines(text: string) {
+  const lines = text.split('\n');
+  return lines.map((line, idx) => {
+    const suffix = idx < lines.length - 1 ? '\n' : '';
+    if (/\bwarning:/i.test(line)) {
+      return (
+        <span key={idx} className="git-warn-text">
+          {line}
+          {suffix}
+        </span>
+      );
+    }
+    return (
+      <span key={idx}>
+        {line}
+        {suffix}
+      </span>
+    );
+  });
+}
+
 export function SmartPromptComposer({
   sessionId,
+  workspacePath,
   cli,
   disabled,
   checkpointRefreshKey = 0,
@@ -176,6 +251,7 @@ export function SmartPromptComposer({
   const [dropSlashKey, setDropSlashKey] = useState<string | null>(null);
   const [showSnippets, setShowSnippets] = useState(false);
   const [popoverTab, setPopoverTab] = useState<'prompts' | 'git'>('prompts');
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [gitShellCmd, setGitShellCmd] = useState('git status -s');
   const [gitShellRunning, setGitShellRunning] = useState(false);
   const [gitShellResult, setGitShellResult] = useState<{
@@ -260,8 +336,9 @@ export function SmartPromptComposer({
   const [newSlashScope, setNewSlashScope] = useState<'current' | 'all'>('current');
 
   const [fileQuery, setFileQuery] = useState<string | null>(null);
-  const [fileResults, setFileResults] = useState<string[]>([]);
+  const [fileResults, setFileResults] = useState<WorkspaceSearchEntry[]>([]);
   const [fileIndex, setFileIndex] = useState(0);
+  const [showFilePicker, setShowFilePicker] = useState(false);
 
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -327,7 +404,13 @@ export function SmartPromptComposer({
         .searchSessionFiles(sessionId, fileQuery)
         .then((res) => {
           if (!cancelled) {
-            setFileResults(res.files);
+            const entries =
+              res.entries ??
+              res.files.map((p) => ({
+                path: p,
+                kind: (p.endsWith('/') ? 'dir' : 'file') as 'dir' | 'file',
+              }));
+            setFileResults(entries);
             setFileIndex(0);
           }
         })
@@ -396,19 +479,36 @@ export function SmartPromptComposer({
     }, 0);
   };
 
-  const insertFileMention = (relPath: string) => {
+  const insertFileMention = (relPath: string, keepOpenForDir = false) => {
     const el = textareaRef.current;
     const pos = el?.selectionStart ?? text.length;
     const before = text.slice(0, pos);
     const after = text.slice(pos);
-    const replacedBefore = before.replace(/@([^\s@]*)$/, `@${relPath} `);
+    const suffix = keepOpenForDir ? '' : ' ';
+    const replacedBefore = before.replace(/@([^\s@]*)$/, `@${relPath}${suffix}`);
     const next = replacedBefore + after;
     setText(next);
-    setFileQuery(null);
+    if (keepOpenForDir) {
+      setFileQuery(relPath);
+    } else {
+      setFileQuery(null);
+    }
     window.setTimeout(() => {
       el?.focus();
       const nextPos = replacedBefore.length;
       el?.setSelectionRange(nextPos, nextPos);
+    }, 0);
+  };
+
+  const appendMultipleMentions = (paths: string[]) => {
+    if (paths.length === 0) return;
+    const additions = paths.map((p) => `@${p}`).join(' ');
+    const sep = text && !/\s$/.test(text) ? ' ' : '';
+    const next = `${text}${sep}${additions} `;
+    setText(next);
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(next.length, next.length);
     }, 0);
   };
 
@@ -454,17 +554,46 @@ export function SmartPromptComposer({
       return;
     }
 
+    if (trimmed === '/git' && images.length === 0) {
+      setText('');
+      setSlashQuery(null);
+      onOpenGitManager?.();
+      return;
+    }
+
+    if ((trimmed === '/checkpoint' || trimmed.startsWith('/checkpoint ')) && images.length === 0) {
+      const label = trimmed.slice('/checkpoint'.length).trim() || `Manual checkpoint ${new Date().toLocaleTimeString()}`;
+      setText('');
+      setSlashQuery(null);
+      try {
+        const res = await api.createCheckpoint(sessionId, label.slice(0, 80));
+        setCheckpointStatus(res.status);
+        setLocalNotice(
+          res.created
+            ? `Đã lưu mốc Shadow Git (#${res.status.count}): ${label}`
+            : 'Code chưa có thay đổi mới so với mốc gần nhất.'
+        );
+        window.setTimeout(() => setLocalNotice(null), 4000);
+      } catch (err) {
+        onError(`Tạo checkpoint thất bại: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+
+    const expandedMacro = expandUniversalSlashMacro(trimmed);
+    const effectiveText = expandedMacro ?? trimmed;
+
     const parts: string[] = [];
     for (const img of images) {
       parts.push(`@${img.relativePath}`);
     }
-    if (trimmed) {
-      parts.push(trimmed);
+    if (effectiveText) {
+      parts.push(effectiveText);
     }
     if (parts.length === 0) return;
 
     // Pre-turn Shadow Git checkpoint before AI edits code
-    if (!trimmed.startsWith('/')) {
+    if (!effectiveText.startsWith('/')) {
       try {
         const res = await api.createCheckpoint(sessionId, trimmed.slice(0, 60));
         setCheckpointStatus(res.status);
@@ -628,20 +757,51 @@ export function SmartPromptComposer({
       )}
 
       {fileResults.length > 0 && (
-        <div className="composer-autocomplete" role="listbox" aria-label="Gợi ý file trong workspace">
-          {fileResults.map((f, idx) => (
-            <button
-              key={f}
-              type="button"
-              className={`composer-ac-item ${idx === fileIndex ? 'active' : ''}`}
-              onMouseEnter={() => setFileIndex(idx)}
-              onClick={() => insertFileMention(f)}
-            >
-              <FileTextIcon size={12} />
-              <span>@{f}</span>
-            </button>
-          ))}
+        <div className="composer-autocomplete" role="listbox" aria-label="Gợi ý file & thư mục trong workspace">
+          {fileResults.map((item, idx) => {
+            const q = (fileQuery ?? '').trim();
+            const lower = item.path.toLowerCase();
+            const qIdx = q ? lower.indexOf(q.toLowerCase()) : -1;
+            return (
+              <button
+                key={item.path}
+                type="button"
+                className={`composer-ac-item ${idx === fileIndex ? 'active' : ''}`}
+                style={{ justifyContent: 'space-between' }}
+                onMouseEnter={() => setFileIndex(idx)}
+                onClick={() => insertFileMention(item.path, false)}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {item.kind === 'dir' ? <FolderIcon size={12} /> : <FileTextIcon size={12} />}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    @
+                    {qIdx >= 0 ? (
+                      <>
+                        {item.path.slice(0, qIdx)}
+                        <mark className="repo-match-highlight">{item.path.slice(qIdx, qIdx + q.length)}</mark>
+                        {item.path.slice(qIdx + q.length)}
+                      </>
+                    ) : (
+                      item.path
+                    )}
+                  </span>
+                </span>
+                <span style={{ fontSize: 10, color: 'var(--text-dim)', flexShrink: 0 }}>
+                  {item.kind === 'dir' ? 'Thư mục (Tab mở)' : 'File'}
+                </span>
+              </button>
+            );
+          })}
         </div>
+      )}
+
+      {showFilePicker && (
+        <FilePickerPopover
+          sessionId={sessionId}
+          workspacePath={workspacePath}
+          onInsertPaths={appendMultipleMentions}
+          onClose={() => setShowFilePicker(false)}
+        />
       )}
 
       {showSnippets && (
@@ -1116,10 +1276,12 @@ export function SmartPromptComposer({
               </div>
               <div className="git-side-panel-cmd">$ {gitShellResult.cmd}</div>
               <div className="git-side-panel-body">
-                {gitShellResult.stdout && <pre className="git-side-panel-pre">{gitShellResult.stdout}</pre>}
+                {gitShellResult.stdout && (
+                  <pre className="git-side-panel-pre">{renderGitOutputLines(gitShellResult.stdout)}</pre>
+                )}
                 {gitShellResult.stderr && (
                   <pre className={gitShellResult.ok ? 'git-side-panel-ok' : 'git-side-panel-err'}>
-                    {gitShellResult.stderr}
+                    {renderGitOutputLines(gitShellResult.stderr)}
                   </pre>
                 )}
                 {!gitShellResult.stdout && !gitShellResult.stderr && (
@@ -1175,20 +1337,22 @@ export function SmartPromptComposer({
             type="button"
             className="btn btn-icon-mini"
             title="Chọn mẫu lệnh hoặc Slash command"
-            onClick={() => setShowSnippets((v) => !v)}
+            onClick={() => {
+              setShowFilePicker(false);
+              setShowSnippets((v) => !v);
+            }}
           >
             <SparklesIcon size={12} />
             <span>Mẫu</span>
           </button>
           <button
             type="button"
-            className="btn btn-icon-mini"
-            title="Chèn @file từ workspace"
+            className={`btn btn-icon-mini ${showFilePicker ? 'btn-primary' : ''}`}
+            title="Duyệt cây & tìm kiếm File / Thư mục trong dự án"
             onClick={() => {
-              const next = text + (text && !text.endsWith(' ') ? ' @' : '@');
-              setText(next);
-              setFileQuery('');
-              textareaRef.current?.focus();
+              setShowSnippets(false);
+              setFileQuery(null);
+              setShowFilePicker((v) => !v);
             }}
           >
             <FileTextIcon size={12} />
@@ -1238,6 +1402,11 @@ export function SmartPromptComposer({
           >
             <span>Handoff</span>
           </button>
+          {localNotice && (
+            <span className="badge ok" style={{ fontSize: 11 }}>
+              {localNotice}
+            </span>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -1312,9 +1481,20 @@ export function SmartPromptComposer({
                 setFileIndex((prev) => (prev > 0 ? prev - 1 : fileResults.length - 1));
                 return;
               }
-              if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey)) {
+              if (e.key === 'Tab') {
                 e.preventDefault();
-                insertFileMention(fileResults[fileIndex]);
+                const picked = fileResults[fileIndex];
+                if (picked) {
+                  insertFileMention(picked.path, picked.kind === 'dir');
+                }
+                return;
+              }
+              if (e.key === 'Enter' && !e.ctrlKey) {
+                e.preventDefault();
+                const picked = fileResults[fileIndex];
+                if (picked) {
+                  insertFileMention(picked.path, false);
+                }
                 return;
               }
               if (e.key === 'Escape') {
