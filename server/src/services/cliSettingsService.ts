@@ -11,7 +11,7 @@ import { resolveAgyEntry } from '../adapters/AgyAdapter.js';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { resolveCodexEntry } from '../adapters/CodexAdapter.js';
 import { buildWhitelistedPtyEnv } from '../adapters/envBuilder.js';
-import { CONFIG_FILE, loadConfig } from '../config/config.js';
+import { APP_DATA_DIR, CONFIG_FILE, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { redactTranscriptSecrets } from './persistentContextService.js';
@@ -46,18 +46,62 @@ export interface CodexSettingsView {
   envPassthrough: string[];
 }
 
+export type AgyResetState = 'full' | 'countdown' | 'ready' | 'unknown';
+export type AgyAccountState = 'authenticated' | 'logged_out' | 'not_installed' | 'unavailable';
+
 export interface AgyQuotaItem {
+  quotaKey: string;
   label: string;
   remainingPct: number;
   resetAt: string | null;
+  resetState: AgyResetState;
+  deltaPoints: number | null;
 }
 
 export interface AgyAccountStatus {
+  accountState: AgyAccountState;
+  accountEmail?: string | null;
   installed: boolean;
   loggedIn: boolean;
+  checkedAt: string;
+  fromCache: boolean;
+  cooldownRemainingSec: number;
+  useG1Credits: boolean;
   usageLines: string[];
   quotas: AgyQuotaItem[];
   error?: string;
+}
+
+export interface AgyUsageHistoryEntry {
+  ts: string;
+  quotas: Array<{
+    quotaKey: string;
+    label: string;
+    remainingPct: number;
+    resetAt: string | null;
+  }>;
+}
+
+export interface AgyCachedAccountEntry {
+  accountId: string;
+  displayName: string;
+  lastCheckedAt: string;
+  lastLoggedInAt: string;
+  isActive: boolean;
+  quotas: Array<{
+    quotaKey: string;
+    label: string;
+    remainingPct: number;
+    resetAt: string | null;
+    resetState: AgyResetState;
+  }>;
+  fullRecoveryAt: string | null;
+}
+
+export interface AgyAccountsCacheStore {
+  version: 1;
+  activeAccountId: string | null;
+  accounts: AgyCachedAccountEntry[];
 }
 
 export interface AgyModelItem {
@@ -272,23 +316,278 @@ export function saveCodexSettings(patch: {
   return getCliSettingsView().codex;
 }
 
-export function parseAgyUsageLines(lines: string[]): AgyQuotaItem[] {
+export const AGY_USAGE_HISTORY_FILE = path.join(APP_DATA_DIR, 'agy_usage_history.json');
+export const AGY_ACCOUNTS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_accounts_cache.json');
+
+export function detectCurrentAgyAccountIdentity(vscdbPath?: string): { email: string; name?: string } | null {
+  const dbPath =
+    vscdbPath ||
+    path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
+  if (!fs.existsSync(dbPath)) return null;
+  let db: { prepare: (sql: string) => { all: () => unknown[] }; close: () => void } | null = null;
+  try {
+    const sqlite = requireFromHere('node:sqlite') as {
+      DatabaseSync: new (
+        path: string,
+        opts?: { readOnly?: boolean }
+      ) => { prepare: (sql: string) => { all: () => unknown[] }; close: () => void };
+    };
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus' LIMIT 1")
+      .all() as Array<{ value?: unknown }>;
+    const raw = rows[0]?.value;
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const parsed = JSON.parse(raw) as { email?: unknown; name?: unknown };
+    const email = typeof parsed.email === 'string' && parsed.email.includes('@') ? parsed.email.trim() : '';
+    if (!email) return null;
+    const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
+    return { email, name };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
+export function computeFullRecoveryAt(
+  quotas: Array<{ remainingPct: number; resetAt: string | null }>
+): string | null {
+  let maxMs = -1;
+  let maxIso: string | null = null;
+  for (const q of quotas) {
+    if (q.remainingPct >= 100 || !q.resetAt) continue;
+    const ms = Date.parse(q.resetAt);
+    if (!Number.isFinite(ms) || ms <= 86_400_000) continue;
+    if (ms > maxMs) {
+      maxMs = ms;
+      maxIso = new Date(ms).toISOString();
+    }
+  }
+  return maxIso;
+}
+
+export function loadAgyAccountsCache(filePath = AGY_ACCOUNTS_CACHE_FILE): AgyAccountsCacheStore {
+  try {
+    if (!fs.existsSync(filePath)) {
+      return { version: 1, activeAccountId: null, accounts: [] };
+    }
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<AgyAccountsCacheStore>;
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.accounts)) {
+      throw new Error('INVALID_ACCOUNTS_CACHE_SCHEMA');
+    }
+    return {
+      version: 1,
+      activeAccountId: typeof raw.activeAccountId === 'string' ? raw.activeAccountId : null,
+      accounts: raw.accounts,
+    };
+  } catch {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.renameSync(filePath, `${filePath}.corrupt.${Date.now()}`);
+      }
+    } catch {
+      // Ignore rename failure
+    }
+    return { version: 1, activeAccountId: null, accounts: [] };
+  }
+}
+
+export function upsertAgyAccountCache(params: {
+  displayName?: string;
+  quotas: AgyQuotaItem[];
+  checkedAt?: string;
+  setActive?: boolean;
+  filePath?: string;
+}): AgyAccountsCacheStore {
+  const filePath = params.filePath || AGY_ACCOUNTS_CACHE_FILE;
+  const store = loadAgyAccountsCache(filePath);
+  const nowIso = params.checkedAt || new Date().toISOString();
+  const cleanName = params.displayName?.trim();
+  const targetId = cleanName
+    ? cleanName.toLowerCase()
+    : store.activeAccountId || 'default';
+  const displayName =
+    cleanName ||
+    store.accounts.find((a) => a.accountId === targetId)?.displayName ||
+    (targetId === 'default' ? 'Tài khoản mặc định' : targetId);
+  const setActive = params.setActive !== false;
+
+  const compactQuotas = params.quotas.map((q) => ({
+    quotaKey: q.quotaKey,
+    label: q.label,
+    remainingPct: q.remainingPct,
+    resetAt: q.resetAt,
+    resetState: q.resetState,
+  }));
+  const fullRecoveryAt = computeFullRecoveryAt(compactQuotas);
+
+  const nextAccounts = store.accounts.map((acc) =>
+    setActive ? { ...acc, isActive: false } : { ...acc }
+  );
+  const idx = nextAccounts.findIndex((a) => a.accountId === targetId);
+  const updatedEntry: AgyCachedAccountEntry = {
+    accountId: targetId,
+    displayName,
+    lastCheckedAt: nowIso,
+    lastLoggedInAt: nowIso,
+    isActive: setActive,
+    quotas: compactQuotas,
+    fullRecoveryAt,
+  };
+  if (idx >= 0) {
+    nextAccounts[idx] = updatedEntry;
+  } else {
+    nextAccounts.unshift(updatedEntry);
+  }
+  const trimmed = nextAccounts.slice(0, 20);
+  const nextStore: AgyAccountsCacheStore = {
+    version: 1,
+    activeAccountId: setActive ? targetId : store.activeAccountId,
+    accounts: trimmed,
+  };
+  atomicWriteJsonFile(filePath, nextStore);
+  return nextStore;
+}
+
+export function markAgyAccountsLoggedOut(filePath = AGY_ACCOUNTS_CACHE_FILE): void {
+  if (!fs.existsSync(filePath)) return;
+  const store = loadAgyAccountsCache(filePath);
+  const nextStore: AgyAccountsCacheStore = {
+    version: 1,
+    activeAccountId: store.activeAccountId,
+    accounts: store.accounts.map((a) => ({ ...a, isActive: false })),
+  };
+  atomicWriteJsonFile(filePath, nextStore);
+}
+
+export function selectAgyCachedAccount(
+  displayName: string,
+  filePath = AGY_ACCOUNTS_CACHE_FILE,
+  activeQuotas?: AgyQuotaItem[],
+  checkedAt?: string
+): AgyAccountsCacheStore {
+  const clean = displayName.trim();
+  if (!clean) {
+    throw new Error('Tên/Email tài khoản không được để trống.');
+  }
+  const targetId = clean.toLowerCase();
+  const store = loadAgyAccountsCache(filePath);
+  const nowIso = checkedAt || new Date().toISOString();
+  const existing = store.accounts.find((a) => a.accountId === targetId);
+  const quotasToUse: AgyCachedAccountEntry['quotas'] =
+    activeQuotas && activeQuotas.length > 0
+      ? activeQuotas.map((q) => ({
+          quotaKey: q.quotaKey,
+          label: q.label,
+          remainingPct: q.remainingPct,
+          resetAt: q.resetAt,
+          resetState: q.resetState,
+        }))
+      : existing?.quotas ?? [];
+  const nextAccounts = store.accounts.map((a) => ({ ...a, isActive: a.accountId === targetId }));
+  const entry: AgyCachedAccountEntry = {
+    accountId: targetId,
+    displayName: clean,
+    lastCheckedAt: activeQuotas && activeQuotas.length > 0 ? nowIso : existing?.lastCheckedAt || nowIso,
+    lastLoggedInAt: nowIso,
+    isActive: true,
+    quotas: quotasToUse,
+    fullRecoveryAt: computeFullRecoveryAt(quotasToUse),
+  };
+  const idx = nextAccounts.findIndex((a) => a.accountId === targetId);
+  if (idx >= 0) {
+    nextAccounts[idx] = entry;
+  } else {
+    nextAccounts.unshift(entry);
+  }
+  const nextStore: AgyAccountsCacheStore = {
+    version: 1,
+    activeAccountId: targetId,
+    accounts: nextAccounts.slice(0, 20),
+  };
+  atomicWriteJsonFile(filePath, nextStore);
+  return nextStore;
+}
+
+export function deleteAgyCachedAccount(
+  accountId: string,
+  filePath = AGY_ACCOUNTS_CACHE_FILE
+): AgyAccountsCacheStore {
+  const norm = accountId.trim().toLowerCase();
+  const store = loadAgyAccountsCache(filePath);
+  const nextAccounts = store.accounts.filter((a) => a.accountId !== norm);
+  const nextActive =
+    store.activeAccountId === norm ? nextAccounts[0]?.accountId ?? null : store.activeAccountId;
+  const nextStore: AgyAccountsCacheStore = {
+    version: 1,
+    activeAccountId: nextActive,
+    accounts: nextAccounts,
+  };
+  atomicWriteJsonFile(filePath, nextStore);
+  return nextStore;
+}
+
+function atomicWriteJsonFile(filePath: string, payload: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function normalizeQuotaKey(label: string): string {
+  const lower = label.toLowerCase();
+  if (lower.includes('gemini') && lower.includes('weekly')) return 'gemini_weekly';
+  if (lower.includes('gemini') && (lower.includes('five') || lower.includes('5'))) return 'gemini_5h';
+  if ((lower.includes('claude') || lower.includes('gpt')) && lower.includes('weekly')) return 'claude_gpt_weekly';
+  if ((lower.includes('claude') || lower.includes('gpt')) && (lower.includes('five') || lower.includes('5'))) {
+    return 'claude_gpt_5h';
+  }
+  return lower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'unknown_quota';
+}
+
+export function classifyResetState(remainingPct: number, resetAt: string | null, nowMs = Date.now()): AgyResetState {
+  if (remainingPct >= 100 || resetAt === '1970-01-01T00:00:00Z') return 'full';
+  if (!resetAt) return 'unknown';
+  const parsed = Date.parse(resetAt);
+  if (Number.isNaN(parsed)) return 'unknown';
+  if (parsed <= 0) return 'full';
+  return parsed > nowMs ? 'countdown' : 'ready';
+}
+
+export function parseAgyUsageLines(lines: string[], nowMs = Date.now()): AgyQuotaItem[] {
   const quotas: AgyQuotaItem[] = [];
   for (const line of lines) {
     const m = line.match(/^(.+?)\t(\d+)%\s*(?:\t(\S+))?$/);
     if (m) {
+      const label = m[1].replace(/\t+/g, ' · ').trim();
+      const remainingPct = Math.min(100, Math.max(0, Number.parseInt(m[2], 10)));
+      const resetAt = m[3] || null;
       quotas.push({
-        label: m[1].replace(/\t+/g, ' · ').trim(),
-        remainingPct: Math.min(100, Math.max(0, Number.parseInt(m[2], 10))),
-        resetAt: m[3] || null,
+        quotaKey: normalizeQuotaKey(label),
+        label,
+        remainingPct,
+        resetAt,
+        resetState: classifyResetState(remainingPct, resetAt, nowMs),
+        deltaPoints: null,
       });
     } else {
       const pctMatch = line.match(/^(.*?)\s+(\d+)%\s*(\S*)$/);
       if (pctMatch) {
+        const label = pctMatch[1].trim();
+        const remainingPct = Math.min(100, Math.max(0, Number.parseInt(pctMatch[2], 10)));
+        const resetAt = pctMatch[3] || null;
         quotas.push({
-          label: pctMatch[1].trim(),
-          remainingPct: Math.min(100, Math.max(0, Number.parseInt(pctMatch[2], 10))),
-          resetAt: pctMatch[3] || null,
+          quotaKey: normalizeQuotaKey(label),
+          label,
+          remainingPct,
+          resetAt,
+          resetState: classifyResetState(remainingPct, resetAt, nowMs),
+          deltaPoints: null,
         });
       }
     }
@@ -296,47 +595,256 @@ export function parseAgyUsageLines(lines: string[]): AgyQuotaItem[] {
   return quotas;
 }
 
+export function loadAgyUsageHistory(filePath = AGY_USAGE_HISTORY_FILE): {
+  version: 1;
+  entries: AgyUsageHistoryEntry[];
+} {
+  try {
+    if (!fs.existsSync(filePath)) return { version: 1, entries: [] };
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
+      version?: number;
+      entries?: AgyUsageHistoryEntry[];
+    };
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.entries)) {
+      throw new Error('INVALID_USAGE_HISTORY_SCHEMA');
+    }
+    return { version: 1, entries: raw.entries.slice(-50) };
+  } catch {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.renameSync(filePath, `${filePath}.corrupt.${Date.now()}`);
+      }
+    } catch {
+      // Ignore rename failure
+    }
+    return { version: 1, entries: [] };
+  }
+}
+
+export function appendAgyUsageHistory(
+  quotas: AgyQuotaItem[],
+  filePath = AGY_USAGE_HISTORY_FILE,
+  nowIso = new Date().toISOString()
+): AgyUsageHistoryEntry[] {
+  if (quotas.length === 0) return loadAgyUsageHistory(filePath).entries;
+  const store = loadAgyUsageHistory(filePath);
+  const latest = store.entries[store.entries.length - 1];
+  const changed =
+    !latest ||
+    quotas.some((q) => {
+      const prev = latest.quotas.find((p) => p.quotaKey === q.quotaKey);
+      return !prev || prev.remainingPct !== q.remainingPct;
+    });
+
+  if (!changed) return store.entries;
+
+  const entry: AgyUsageHistoryEntry = {
+    ts: nowIso,
+    quotas: quotas.map((q) => ({
+      quotaKey: q.quotaKey,
+      label: q.label,
+      remainingPct: q.remainingPct,
+      resetAt: q.resetAt,
+    })),
+  };
+  const nextEntries = [...store.entries, entry].slice(-50);
+  atomicWriteJsonFile(filePath, { version: 1, entries: nextEntries });
+  return nextEntries;
+}
+
+export function clearAgyUsageHistory(filePath = AGY_USAGE_HISTORY_FILE): void {
+  atomicWriteJsonFile(filePath, { version: 1, entries: [] });
+}
+
+export function attachDeltaPoints(quotas: AgyQuotaItem[], entries: AgyUsageHistoryEntry[]): AgyQuotaItem[] {
+  if (entries.length < 2) return quotas;
+  const previous = entries[entries.length - 2];
+  return quotas.map((q) => {
+    const prev = previous.quotas.find((p) => p.quotaKey === q.quotaKey);
+    return {
+      ...q,
+      deltaPoints: prev ? q.remainingPct - prev.remainingPct : null,
+    };
+  });
+}
+
+function getAgyCliSettingsPath(): string {
+  return path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+}
+
+export function getAgyCreditsSetting(settingsPath = getAgyCliSettingsPath()): boolean {
+  try {
+    if (!fs.existsSync(settingsPath)) return false;
+    const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { useG1Credits?: boolean };
+    return Boolean(raw.useG1Credits);
+  } catch {
+    return false;
+  }
+}
+
+export function saveAgyCreditsSetting(useG1Credits: boolean, settingsPath = getAgyCliSettingsPath()): boolean {
+  let obj: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    obj = {};
+  }
+  obj.useG1Credits = Boolean(useG1Credits);
+  atomicWriteJsonFile(settingsPath, obj);
+  return Boolean(obj.useG1Credits);
+}
+
 const AGY_ACCOUNT_TTL_MS = 60_000;
+const AGY_MANUAL_COOLDOWN_MS = 15_000;
 const AGY_MODELS_TTL_MS = 5 * 60_000;
+const AGY_CONVS_TTL_MS = 60_000;
 let agyAccountCache: { at: number; value: AgyAccountStatus } | null = null;
 let agyAccountInflight: Promise<AgyAccountStatus> | null = null;
 let agyModelsCache: { at: number; value: AgyModelItem[] } | null = null;
 let agyModelsInflight: Promise<AgyModelItem[]> | null = null;
+let agyConvsCliCache: { at: number; lines: string[] } | null = null;
+let agyConvsCliInflight: Promise<string[]> | null = null;
 
 export function clearAgyCliCaches(): void {
   agyAccountCache = null;
   agyModelsCache = null;
+  agyConvsCliCache = null;
 }
 
-export async function getAgyAccountStatus(forceRefresh = false): Promise<AgyAccountStatus> {
-  const now = Date.now();
-  if (!forceRefresh && agyAccountCache && now - agyAccountCache.at < AGY_ACCOUNT_TTL_MS) {
-    return agyAccountCache.value;
+export async function getAgyAccountStatus(
+  forceRefresh = false,
+  options?: {
+    runner?: () => Promise<string>;
+    nowMs?: number;
+    historyPath?: string;
+    creditsSettingsPath?: string;
+    accountsCachePath?: string;
+    vscdbPath?: string;
   }
+): Promise<AgyAccountStatus> {
+  const now = options?.nowMs ?? Date.now();
+  const useG1Credits = getAgyCreditsSetting(options?.creditsSettingsPath);
+
+  if (agyAccountCache) {
+    const elapsed = now - agyAccountCache.at;
+    const cooldownRemainingSec = Math.max(0, Math.ceil((AGY_MANUAL_COOLDOWN_MS - elapsed) / 1000));
+    if (!forceRefresh && elapsed < AGY_ACCOUNT_TTL_MS) {
+      return {
+        ...agyAccountCache.value,
+        fromCache: true,
+        cooldownRemainingSec,
+        useG1Credits,
+      };
+    }
+    if (forceRefresh && elapsed < AGY_MANUAL_COOLDOWN_MS) {
+      return {
+        ...agyAccountCache.value,
+        fromCache: true,
+        cooldownRemainingSec,
+        useG1Credits,
+      };
+    }
+  }
+
   if (agyAccountInflight) return agyAccountInflight;
 
   agyAccountInflight = (async (): Promise<AgyAccountStatus> => {
-    const exe = resolveAgyEntry();
+    const exe = options?.runner ? 'agy' : resolveAgyEntry();
+    const checkedAt = new Date(now).toISOString();
     if (!exe) {
-      return { installed: false, loggedIn: false, usageLines: [], quotas: [], error: 'agy.exe not found' };
+      return {
+        accountState: 'not_installed',
+        installed: false,
+        loggedIn: false,
+        checkedAt,
+        fromCache: false,
+        cooldownRemainingSec: 0,
+        useG1Credits,
+        usageLines: [],
+        quotas: [],
+        error: 'agy.exe not found',
+      };
     }
     try {
-      const { stdout } = await execFileAsync(exe, ['usage'], { timeout: 10000, windowsHide: true });
+      const stdout = options?.runner
+        ? await options.runner()
+        : (await execFileAsync(exe, ['usage'], { timeout: 10_000, windowsHide: true })).stdout;
       const lines = stdout
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
-      const loggedIn = lines.length > 0 && !lines.some((l) => /not logged in|login|authenticate/i.test(l));
-      const res: AgyAccountStatus = { installed: true, loggedIn, usageLines: lines, quotas: parseAgyUsageLines(lines) };
-      agyAccountCache = { at: Date.now(), value: res };
+      const isLoggedOut =
+        lines.length > 0 && lines.some((l) => /not logged in|please log in|authenticate/i.test(l));
+      if (isLoggedOut) {
+        markAgyAccountsLoggedOut(options?.accountsCachePath);
+        return {
+          accountState: 'logged_out',
+          installed: true,
+          loggedIn: false,
+          checkedAt,
+          fromCache: false,
+          cooldownRemainingSec: 0,
+          useG1Credits,
+          usageLines: lines,
+          quotas: [],
+        };
+      }
+      const parsedQuotas = parseAgyUsageLines(lines, now);
+      if (parsedQuotas.length === 0) {
+        return {
+          accountState: 'unavailable',
+          installed: true,
+          loggedIn: false,
+          checkedAt,
+          fromCache: false,
+          cooldownRemainingSec: 0,
+          useG1Credits,
+          usageLines: lines,
+          quotas: [],
+          error: 'Không đọc được dữ liệu quota từ agy usage (malformed output).',
+        };
+      }
+      const entries = appendAgyUsageHistory(parsedQuotas, options?.historyPath, checkedAt);
+      const quotasWithDelta = attachDeltaPoints(parsedQuotas, entries);
+      const identity = detectCurrentAgyAccountIdentity(options?.vscdbPath);
+      upsertAgyAccountCache({
+        displayName: identity?.email,
+        quotas: quotasWithDelta,
+        checkedAt,
+        filePath: options?.accountsCachePath,
+      });
+      const res: AgyAccountStatus = {
+        accountState: 'authenticated',
+        accountEmail: identity?.email ?? null,
+        installed: true,
+        loggedIn: true,
+        checkedAt,
+        fromCache: false,
+        cooldownRemainingSec: 15,
+        useG1Credits,
+        usageLines: lines,
+        quotas: quotasWithDelta,
+      };
+      agyAccountCache = { at: now, value: res };
       return res;
     } catch (err) {
+      const rawErr = err instanceof Error ? err.message : String(err);
       return {
+        accountState: 'unavailable',
         installed: true,
         loggedIn: false,
+        checkedAt,
+        fromCache: false,
+        cooldownRemainingSec: 0,
+        useG1Credits,
         usageLines: [],
         quotas: [],
-        error: err instanceof Error ? err.message : String(err),
+        error: redactTranscriptSecrets(rawErr).slice(0, 300),
       };
     } finally {
       agyAccountInflight = null;
@@ -667,12 +1175,28 @@ export async function listAgyConversations(
 
   if (exe) {
     try {
-      const { stdout } = await execFileAsync(
-        exe,
-        ['conversations', 'list', '--limit', '0', '--sort', 'age'],
-        { timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
-      );
-      for (const line of stdout.split(/\r?\n/)) {
+      let stdoutLines: string[];
+      if (agyConvsCliCache && Date.now() - agyConvsCliCache.at < AGY_CONVS_TTL_MS) {
+        stdoutLines = agyConvsCliCache.lines;
+      } else {
+        if (!agyConvsCliInflight) {
+          agyConvsCliInflight = execFileAsync(
+            exe,
+            ['conversations', 'list', '--limit', '0', '--sort', 'age'],
+            { timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+          )
+            .then(({ stdout }) => {
+              const lines = stdout.split(/\r?\n/);
+              agyConvsCliCache = { at: Date.now(), lines };
+              return lines;
+            })
+            .finally(() => {
+              agyConvsCliInflight = null;
+            });
+        }
+        stdoutLines = await agyConvsCliInflight;
+      }
+      for (const line of stdoutLines) {
         const m = line.match(/^([0-9a-f-]{36})\s+(\S+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.*)$/i);
         if (m) {
           const idLower = m[1].toLowerCase();
@@ -1155,7 +1679,7 @@ export async function testCliConnection(
       args = baseArgs;
     } else {
       cmd = 'powershell.exe';
-      args = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...baseArgs];
+      args = ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...baseArgs];
     }
   } else if (cli === 'codex') {
     const resolved = resolveCodexEntry();
@@ -1168,7 +1692,7 @@ export async function testCliConnection(
       args = [resolved.targetPath, ...baseArgs];
     } else {
       cmd = 'powershell.exe';
-      args = ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...baseArgs];
+      args = ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, ...baseArgs];
     }
   } else if (cli === 'agy') {
     const exe = resolveAgyEntry();

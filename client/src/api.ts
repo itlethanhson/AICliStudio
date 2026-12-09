@@ -256,18 +256,62 @@ export interface CodexSettingsView {
   envPassthrough: string[];
 }
 
+export type AgyResetState = 'full' | 'countdown' | 'ready' | 'unknown';
+export type AgyAccountState = 'authenticated' | 'logged_out' | 'not_installed' | 'unavailable';
+
 export interface AgyQuotaItem {
+  quotaKey: string;
   label: string;
   remainingPct: number;
   resetAt: string | null;
+  resetState: AgyResetState;
+  deltaPoints: number | null;
 }
 
 export interface AgyAccountStatus {
+  accountState: AgyAccountState;
+  accountEmail?: string | null;
   installed: boolean;
   loggedIn: boolean;
+  checkedAt: string;
+  fromCache: boolean;
+  cooldownRemainingSec: number;
+  useG1Credits: boolean;
   usageLines: string[];
   quotas: AgyQuotaItem[];
   error?: string;
+}
+
+export interface AgyUsageHistoryEntry {
+  ts: string;
+  quotas: Array<{
+    quotaKey: string;
+    label: string;
+    remainingPct: number;
+    resetAt: string | null;
+  }>;
+}
+
+export interface AgyCachedAccountEntry {
+  accountId: string;
+  displayName: string;
+  lastCheckedAt: string;
+  lastLoggedInAt: string;
+  isActive: boolean;
+  quotas: Array<{
+    quotaKey: string;
+    label: string;
+    remainingPct: number;
+    resetAt: string | null;
+    resetState: AgyResetState;
+  }>;
+  fullRecoveryAt: string | null;
+}
+
+export interface AgyAccountsCacheStore {
+  version: number;
+  activeAccountId: string | null;
+  accounts: AgyCachedAccountEntry[];
 }
 
 export interface AgyModelItem {
@@ -459,6 +503,26 @@ export const api = {
     }),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
+  getAgyUsageHistory: () =>
+    apiFetch<{ version: number; entries: AgyUsageHistoryEntry[] }>('/api/cli/agy/usage-history'),
+  clearAgyUsageHistory: () =>
+    apiFetch<{ ok: boolean }>('/api/cli/agy/usage-history', { method: 'DELETE' }),
+  saveAgyCreditsSetting: (useG1Credits: boolean) =>
+    apiFetch<{ ok: boolean; useG1Credits: boolean }>('/api/cli/agy/settings/credits', {
+      method: 'POST',
+      body: JSON.stringify({ useG1Credits }),
+    }),
+  getAgyAccountsCache: () =>
+    apiFetch<AgyAccountsCacheStore>('/api/cli/agy/accounts-cache'),
+  selectAgyCachedAccount: (displayName: string) =>
+    apiFetch<AgyAccountsCacheStore>('/api/cli/agy/accounts-cache/select', {
+      method: 'POST',
+      body: JSON.stringify({ displayName }),
+    }),
+  deleteAgyCachedAccount: (accountId: string) =>
+    apiFetch<AgyAccountsCacheStore>(`/api/cli/agy/accounts-cache/${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+    }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {

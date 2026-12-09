@@ -12,14 +12,20 @@ import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { saveImageAttachment } from '../services/attachmentService.js';
 import {
   AgyHandoffError,
+  clearAgyUsageHistory,
+  deleteAgyCachedAccount,
   exportAgyConversationToHandoff,
   getAgyAccountStatus,
   getCliSettingsView,
   listAgyConversations,
   listAgyModels,
+  loadAgyAccountsCache,
+  loadAgyUsageHistory,
   probeModelsEndpoint,
+  saveAgyCreditsSetting,
   saveClaudeSettings,
   saveCodexSettings,
+  selectAgyCachedAccount,
   testCliConnection,
 } from '../services/cliSettingsService.js';
 import {
@@ -215,6 +221,47 @@ export function createApiRouter(deps: {
   router.get('/cli/agy/account', async (req, res) => {
     const force = req.query.refresh === '1' || req.query.refresh === 'true';
     res.json(await getAgyAccountStatus(force));
+  });
+
+  router.get('/cli/agy/usage-history', (_req, res) => {
+    res.json(loadAgyUsageHistory());
+  });
+
+  router.delete('/cli/agy/usage-history', (_req, res) => {
+    clearAgyUsageHistory();
+    res.json({ ok: true });
+  });
+
+  router.post('/cli/agy/settings/credits', (req, res) => {
+    const useG1Credits = req.body?.useG1Credits;
+    if (typeof useG1Credits !== 'boolean') {
+      return res.status(400).json({ error: 'useG1Credits must be a boolean' });
+    }
+    const saved = saveAgyCreditsSetting(useG1Credits);
+    res.json({ ok: true, useG1Credits: saved });
+  });
+
+  router.get('/cli/agy/accounts-cache', (_req, res) => {
+    res.json(loadAgyAccountsCache());
+  });
+
+  router.post('/cli/agy/accounts-cache/select', async (req, res) => {
+    const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+    if (!displayName) {
+      return res.status(400).json({ error: 'displayName is required' });
+    }
+    const status = await getAgyAccountStatus(false).catch(() => null);
+    const activeQuotas = status?.accountState === 'authenticated' ? status.quotas : undefined;
+    const store = selectAgyCachedAccount(displayName, undefined, activeQuotas, status?.checkedAt);
+    res.json(store);
+  });
+
+  router.delete('/cli/agy/accounts-cache/:accountId', (req, res) => {
+    const accountId = typeof req.params.accountId === 'string' ? decodeURIComponent(req.params.accountId) : '';
+    if (!accountId.trim()) {
+      return res.status(400).json({ error: 'accountId is required' });
+    }
+    res.json(deleteAgyCachedAccount(accountId));
   });
 
   router.get('/cli/agy/models', async (req, res) => {

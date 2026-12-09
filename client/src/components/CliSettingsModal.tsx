@@ -3,8 +3,11 @@ import type { CliId } from '@aiclistudio/shared';
 import {
   api,
   type AgyAccountStatus,
+  type AgyAccountsCacheStore,
   type AgyConversationItem,
   type AgyModelItem,
+  type AgyResetState,
+  type AgyUsageHistoryEntry,
   type ClaudeSettingsView,
   type CliTestResult,
   type CodexSettingsView,
@@ -35,24 +38,30 @@ interface CliSettingsModalProps {
   onClose: () => void;
 }
 
-export function formatResetTime(iso: string | null): string {
-  if (!iso) return 'Không rõ';
+export function formatResetTime(
+  iso: string | null,
+  resetState?: AgyResetState,
+  nowMs: number = Date.now()
+): string {
+  if (resetState === 'full') return 'Đầy 100% · Chưa bắt đầu chu kỳ';
+  if (resetState === 'ready') return 'Đã tới giờ hồi · Bấm Làm mới';
+  if (resetState === 'unknown' || !iso) return 'Không rõ';
   const target = Date.parse(iso);
-  if (Number.isNaN(target)) return iso;
-  const diffMs = target - Date.now();
+  if (Number.isNaN(target)) return 'Không rõ';
+  const diffMs = target - nowMs;
   const localStr = new Date(target).toLocaleString('vi-VN', {
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
   });
-  if (diffMs <= 0) return `${localStr} (sắp reset)`;
+  if (diffMs <= 0) return 'Đã tới giờ hồi · Bấm Làm mới';
   const totalMins = Math.floor(diffMs / 60_000);
   const days = Math.floor(totalMins / (60 * 24));
   const hours = Math.floor((totalMins % (60 * 24)) / 60);
   const mins = totalMins % 60;
-  const countdown = days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${mins}p` : `${mins}p`;
-  return `${localStr} (còn ${countdown})`;
+  const countdown = days > 0 ? `${days}n ${hours}g` : hours > 0 ? `${hours}g ${mins}p` : `${mins}p`;
+  return `Hồi sau: ${countdown} (${localStr})`;
 }
 
 export function CliSettingsModal({
@@ -69,8 +78,17 @@ export function CliSettingsModal({
   const [claude, setClaude] = useState<ClaudeSettingsView | null>(null);
   const [codex, setCodex] = useState<CodexSettingsView | null>(null);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
+  const [agyAccountsCache, setAgyAccountsCache] = useState<AgyAccountsCacheStore | null>(null);
+  const [accountLabelInput, setAccountLabelInput] = useState('');
+  const [accountBusy, setAccountBusy] = useState(false);
   const [agyModels, setAgyModels] = useState<AgyModelItem[]>([]);
   const [agyConvs, setAgyConvs] = useState<AgyConversationItem[]>([]);
+  const [agyHistory, setAgyHistory] = useState<AgyUsageHistoryEntry[]>([]);
+  const [showAgyHistory, setShowAgyHistory] = useState(false);
+  const [agyRefreshing, setAgyRefreshing] = useState(false);
+  const [creditsSaving, setCreditsSaving] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const agyLoadedRef = useRef(false);
   const [exportConvId, setExportConvId] = useState('');
   const [portBusy, setPortBusy] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,9 +167,16 @@ export function CliSettingsModal({
 
     api.listCustomClis().then((r) => setCustomClis(Array.isArray(r?.clis) ? r.clis : [])).catch(() => {});
     api.listModelProfiles().then((r) => setProfiles(Array.isArray(r?.profiles) ? r.profiles : [])).catch(() => {});
+  };
 
-    // Slower / cached external calls load independently in background
-    api.getAgyAccount().then((acc) => { if (acc && typeof acc.loggedIn === 'boolean') setAgyAccount(acc); }).catch(() => {});
+  useEffect(() => {
+    if (tab !== 'agy' || agyLoadedRef.current) return;
+    agyLoadedRef.current = true;
+    api.getAgyAccount().then((acc) => {
+      if (acc && typeof acc.loggedIn === 'boolean') setAgyAccount(acc);
+      api.getAgyAccountsCache().then((store) => { if (store && Array.isArray(store.accounts)) setAgyAccountsCache(store); }).catch(() => {});
+    }).catch(() => {});
+    api.getAgyUsageHistory().then((r) => setAgyHistory(Array.isArray(r?.entries) ? r.entries : [])).catch(() => {});
     api.listAgyModels().then((r) => setAgyModels(Array.isArray(r?.models) ? r.models : [])).catch(() => {});
     api
       .listAgyConversations()
@@ -163,7 +188,7 @@ export function CliSettingsModal({
         }
       })
       .catch(() => {});
-  };
+  }, [tab]);
 
   useEffect(() => {
     loadAll();
@@ -173,6 +198,26 @@ export function CliSettingsModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  useEffect(() => {
+    if (tab !== 'agy') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [tab]);
+
+  useEffect(() => {
+    const cd = agyAccount?.cooldownRemainingSec ?? 0;
+    if (cd <= 0) return;
+    const id = window.setInterval(() => {
+      setAgyAccount((prev) =>
+        prev && prev.cooldownRemainingSec > 0
+          ? { ...prev, cooldownRemainingSec: Math.max(0, prev.cooldownRemainingSec - 1) }
+          : prev
+      );
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [agyAccount?.cooldownRemainingSec]);
 
   const handleSaveClaude = async () => {
     setErr(null);
@@ -350,25 +395,73 @@ export function CliSettingsModal({
           </div>
         )}
 
-        {tab === 'agy' && (
+        {tab === 'agy' && (() => {
+          const accState = agyAccount?.accountState ?? (agyAccount?.loggedIn ? 'authenticated' : 'logged_out');
+          const badgeLabel =
+            accState === 'authenticated'
+              ? agyAccount?.accountEmail
+                ? `Google Account: ${agyAccount.accountEmail}`
+                : 'Google Account: Đã đăng nhập'
+              : accState === 'unavailable'
+                ? 'Không thể kiểm tra Agy CLI'
+                : accState === 'not_installed'
+                  ? 'Chưa cài đặt Agy CLI'
+                  : 'Chưa đăng nhập hoặc hết phiên';
+          const cooldownSec = agyAccount?.cooldownRemainingSec ?? 0;
+          const isClaudeGptModel = /claude|gpt|sonnet|opus|haiku/i.test(agyModel || '');
+          const isGeminiModel = /gemini/i.test(agyModel || '');
+          const lowSelectedQuotas = (agyAccount?.quotas ?? []).filter((q) => {
+            if (q.remainingPct > 15) return false;
+            if (isClaudeGptModel) return q.quotaKey.startsWith('claude_gpt');
+            if (isGeminiModel) return q.quotaKey.startsWith('gemini');
+            return true;
+          });
+          return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span className={`badge ${agyAccount?.loggedIn ? 'ok' : 'warn'}`}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span className={`badge ${accState === 'authenticated' ? 'ok' : 'warn'}`}>
                 <span className="status-dot" />
-                {agyAccount?.loggedIn ? 'Google Account: Đã đăng nhập' : 'Chưa đăng nhập hoặc hết phiên'}
+                {badgeLabel}
               </span>
               <button
+                type="button"
                 className="btn btn-icon-mini"
+                disabled={agyRefreshing || cooldownSec > 0}
+                title={cooldownSec > 0 ? `Vui lòng chờ ${cooldownSec}s trước khi làm mới lại` : 'Làm mới dữ liệu quota từ agy usage'}
                 onClick={async () => {
-                  const [acc, mods] = await Promise.all([api.getAgyAccount(true), api.listAgyModels(true)]);
-                  setAgyAccount(acc);
-                  setAgyModels(mods.models);
+                  setAgyRefreshing(true);
+                  setErr(null);
+                  try {
+                    const [acc, mods, hist, accCache] = await Promise.all([
+                      api.getAgyAccount(true),
+                      api.listAgyModels(true),
+                      api.getAgyUsageHistory().catch(() => ({ version: 1, entries: [] })),
+                      api.getAgyAccountsCache().catch(() => null),
+                    ]);
+                    setAgyAccount(acc);
+                    setAgyModels(mods.models);
+                    setAgyHistory(Array.isArray(hist.entries) ? hist.entries : []);
+                    if (accCache && Array.isArray(accCache.accounts)) setAgyAccountsCache(accCache);
+                    setNowMs(Date.now());
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setAgyRefreshing(false);
+                  }
                 }}
               >
                 <RefreshIcon size={12} />
-                <span>Làm mới (`agy usage`)</span>
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {agyRefreshing ? 'Đang làm mới...' : cooldownSec > 0 ? `Làm mới (${cooldownSec}s)` : 'Làm mới (agy usage)'}
+                </span>
               </button>
             </div>
+
+            {accState === 'unavailable' && agyAccount?.error && (
+              <div style={{ fontSize: 11.5, color: '#f59e0b', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 6, padding: '6px 10px' }}>
+                {agyAccount.error}
+              </div>
+            )}
 
             <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ color: 'var(--text-muted)' }}>Model Agy mặc định (`agy models`)</span>
@@ -390,27 +483,254 @@ export function CliSettingsModal({
               </select>
             </label>
 
+            {lowSelectedQuotas.length > 0 && (
+              <div style={{ fontSize: 12, color: '#ef4444', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: 6, padding: '7px 10px', lineHeight: 1.45 }}>
+                Nhóm quota cho model đang chọn còn rất thấp ({lowSelectedQuotas.map((q) => `${q.label}: ${q.remainingPct}%`).join(', ')}). Hãy chuyển sang nhóm model khác hoặc bật G1 Credits.
+              </div>
+            )}
+
             {agyAccount?.quotas && agyAccount.quotas.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {agyAccount.quotas.map((q, idx) => {
                   const barColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#f59e0b' : '#ef4444';
+                  const delta = q.deltaPoints;
                   return (
-                    <div key={idx} className="quota-card">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                    <div key={q.quotaKey || idx} className="quota-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, gap: 8 }}>
                         <span style={{ fontWeight: 600 }}>{q.label}</span>
-                        <span style={{ fontFamily: 'var(--font-mono)', color: barColor }}>{q.remainingPct}% còn lại</span>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: barColor, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          {typeof delta === 'number' && delta !== 0 && (
+                            <span style={{ fontSize: 11, color: delta > 0 ? '#10b981' : '#f59e0b' }}>
+                              ({delta > 0 ? `+${delta}` : delta}%)
+                            </span>
+                          )}
+                          <span>{q.remainingPct}% còn lại</span>
+                        </span>
                       </div>
                       <div className="quota-track">
                         <div className="quota-fill" style={{ width: `${q.remainingPct}%`, background: barColor }} />
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        Reset: {formatResetTime(q.resetAt)}
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatResetTime(q.resetAt, q.resetState, nowMs)}
                       </div>
                     </div>
                   );
                 })}
               </div>
             )}
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: creditsSaving ? 'wait' : 'pointer', padding: '4px 0' }}>
+              <input
+                type="checkbox"
+                style={{ accentColor: '#047857', width: 15, height: 15, cursor: 'pointer' }}
+                checked={Boolean(agyAccount?.useG1Credits)}
+                disabled={creditsSaving}
+                onChange={async (e) => {
+                  const nextVal = e.target.checked;
+                  setCreditsSaving(true);
+                  setErr(null);
+                  try {
+                    const res = await api.saveAgyCreditsSetting(nextVal);
+                    setAgyAccount((prev) => (prev ? { ...prev, useG1Credits: res.useG1Credits } : prev));
+                    setMsg(`Đã ${res.useG1Credits ? 'bật' : 'tắt'} Google One AI Credits (useG1Credits).`);
+                  } catch (err2) {
+                    setErr(err2 instanceof Error ? err2.message : String(err2));
+                  } finally {
+                    setCreditsSaving(false);
+                  }
+                }}
+              />
+              <span>Sử dụng Google One AI Credits khi hết quota (<code>/credits</code>)</span>
+            </label>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  style={{ height: 28, fontSize: 11.5 }}
+                  onClick={() => setShowAgyHistory((v) => !v)}
+                >
+                  <span>{showAgyHistory ? 'Ẩn' : 'Xem'} lịch sử sử dụng gần đây ({agyHistory.length})</span>
+                </button>
+                {agyHistory.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    style={{ height: 28, fontSize: 11.5 }}
+                    onClick={async () => {
+                      await api.clearAgyUsageHistory().catch(() => {});
+                      setAgyHistory([]);
+                      setMsg('Đã xoá lịch sử sử dụng Agy.');
+                    }}
+                  >
+                    <TrashIcon size={12} />
+                    <span>Xoá lịch sử</span>
+                  </button>
+                )}
+              </div>
+              {showAgyHistory && (
+                <div style={{ maxHeight: 150, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontVariantNumeric: 'tabular-nums', color: 'var(--text-muted)' }}>
+                  {agyHistory.length === 0 ? (
+                    <span>Chưa có bản ghi nào.</span>
+                  ) : (
+                    agyHistory
+                      .slice(-10)
+                      .reverse()
+                      .map((entry, idx) => (
+                        <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 6px', borderRadius: 4, background: 'var(--bg-elevated)' }}>
+                          <span style={{ whiteSpace: 'nowrap' }}>
+                            {new Date(entry.ts).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          <span style={{ textAlign: 'right', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {entry.quotas.map((q) => `${q.label.includes('Weekly') ? 'W' : '5h'}:${q.remainingPct}%`).join(' · ')}
+                          </span>
+                        </div>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  Tài khoản Google đã đăng nhập (Cache theo dõi hồi 100%)
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                  1 thời điểm login 1 tài khoản
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 32, minWidth: 0 }}
+                  placeholder="Gắn email/tên tài khoản đang dùng (vd: dev@gmail.com)"
+                  value={accountLabelInput}
+                  onChange={(e) => setAccountLabelInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ height: 32, whiteSpace: 'nowrap' }}
+                  disabled={accountBusy || !accountLabelInput.trim()}
+                  onClick={async () => {
+                    const name = accountLabelInput.trim();
+                    if (!name) return;
+                    setAccountBusy(true);
+                    setErr(null);
+                    try {
+                      const updated = await api.selectAgyCachedAccount(name);
+                      setAgyAccountsCache(updated);
+                      setAccountLabelInput('');
+                      setMsg(`Đã lưu & gắn tài khoản "${name}" vào cache.`);
+                    } catch (e2) {
+                      setErr(e2 instanceof Error ? e2.message : String(e2));
+                    } finally {
+                      setAccountBusy(false);
+                    }
+                  }}
+                >
+                  Lưu / Cập nhật cache
+                </button>
+              </div>
+
+              {agyAccountsCache && agyAccountsCache.accounts.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' }}>
+                  {agyAccountsCache.accounts.map((accItem) => {
+                    const recMs = accItem.fullRecoveryAt ? Date.parse(accItem.fullRecoveryAt) : NaN;
+                    const recReady = !accItem.fullRecoveryAt || (Number.isFinite(recMs) && recMs <= nowMs);
+                    const recText = !accItem.fullRecoveryAt
+                      ? 'Đầy 100%'
+                      : recReady
+                        ? 'Đã hồi 100% (dự kiến)'
+                        : formatResetTime(accItem.fullRecoveryAt, 'countdown', nowMs).replace('Hồi sau:', 'Hồi 100% sau:');
+                    return (
+                      <div
+                        key={accItem.accountId}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                          padding: '7px 10px',
+                          borderRadius: 6,
+                          background: 'var(--bg-elevated)',
+                          border: accItem.isActive ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {accItem.displayName}
+                            </span>
+                            <span className={`badge ${accItem.isActive ? 'ok' : ''}`} style={{ fontSize: 10.5, padding: '1px 6px' }}>
+                              {accItem.isActive ? 'Đang dùng' : 'Đã lưu'}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            {!accItem.isActive && (
+                              <button
+                                type="button"
+                                className="btn btn-icon-mini"
+                                style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                                disabled={accountBusy}
+                                title="Gắn tài khoản đang login hiện tại vào mục cache này để cập nhật quota"
+                                onClick={async () => {
+                                  setAccountBusy(true);
+                                  try {
+                                    const updated = await api.selectAgyCachedAccount(accItem.displayName);
+                                    setAgyAccountsCache(updated);
+                                    setMsg(`Đã chuyển tài khoản đang theo dõi sang "${accItem.displayName}".`);
+                                  } finally {
+                                    setAccountBusy(false);
+                                  }
+                                }}
+                              >
+                                Gắn đang dùng
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-icon-mini"
+                              style={{ height: 24, width: 24, padding: 0 }}
+                              disabled={accountBusy}
+                              title="Xoá tài khoản này khỏi cache"
+                              onClick={async () => {
+                                setAccountBusy(true);
+                                try {
+                                  const updated = await api.deleteAgyCachedAccount(accItem.accountId);
+                                  setAgyAccountsCache(updated);
+                                } finally {
+                                  setAccountBusy(false);
+                                }
+                              }}
+                            >
+                              <TrashIcon size={11} />
+                            </button>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
+                          <span style={{ color: recReady ? '#10b981' : '#f59e0b', fontWeight: 500 }}>
+                            {recText}
+                          </span>
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            {accItem.quotas.length > 0
+                              ? accItem.quotas.map((q) => `${q.quotaKey.startsWith('gemini') ? 'G' : 'C'}-${q.quotaKey.endsWith('weekly') ? 'W' : '5h'}: ${q.remainingPct}%`).join(' · ')
+                              : 'Chưa có dữ liệu quota'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
               <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -429,7 +749,7 @@ export function CliSettingsModal({
                     agyConvs.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.pinned ? '★ ' : ''}
-                        {c.title || c.id.slice(0, 8)}
+                        [Agy] {c.title || c.id.slice(0, 8)}
                         {c.workspace ? ` (${c.workspace})` : ''}
                       </option>
                     ))
@@ -567,7 +887,8 @@ export function CliSettingsModal({
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {tab === 'custom' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

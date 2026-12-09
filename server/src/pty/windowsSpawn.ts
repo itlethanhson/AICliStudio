@@ -17,7 +17,7 @@ export function getWindowsProcessStartTime(pid: number): string | null {
   try {
     const out = execFileSync(
       'powershell.exe',
-      ['-NoLogo', '-NoProfile', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToString('o')`],
+      ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToString('o')`],
       { encoding: 'utf8', timeout: 3000, windowsHide: true }
     ).trim();
     return out || null;

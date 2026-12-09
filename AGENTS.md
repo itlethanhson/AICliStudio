@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-08 16:56 (via `/save-agent`)
+> **Last updated:** 2026-12-09 10:13 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -17,6 +17,7 @@
 - **Vietnamese IME / Claude CLI Gotcha:** Gõ Telex/VNI (Unikey/EVKey) trực tiếp vào `.xterm-helper-textarea` của `xterm.js` trên Windows ConPTY dễ gây nhân đôi/mất dấu ở Claude CLI (`claude.exe`); dùng `SmartPromptComposer` (`Alt+I` hoặc `Ctrl+.` nhảy nhanh vào, `Enter` gửi, `Shift+Enter` xuống dòng). Server dùng `ptyInputWriter.ts` (`StringDecoder('utf8')` + tách nhịp `15ms` `Backspace + Unicode` cho `claude`) và `env.LANG` + `env.LC_ALL = 'en_US.UTF-8'`.
 - **Antigravity DB Safety:** Tuyệt đối không sửa, xóa hoặc ghi đè `~/.gemini/antigravity/conversation_summaries.db`. Pinned state đọc từ `agyhub_summaries_proto.pb` (`f2 -> f17 -> f25 == 1`). SQLite `last_modified_time` lưu UTC (`+00:00`), cần quy đổi sang giờ local `YYYY-MM-DD HH:mm` để sort khớp CLI.
 - **Node/Vite/CLI Gotchas:**
+  - **Windows No-CMD Flash (Bắt buộc):** Mọi lệnh chạy ngầm (`execFile`, `execFileSync`, `spawn`, `spawnSync`) trên Windows **bắt buộc** truyền `windowsHide: true`; **tuyệt đối không** dùng `exec()` hay `shell: true`; khi gọi ngầm `powershell.exe` (ngoài PTY) **bắt buộc** kèm `['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', ...]`; mở URL trình duyệt dùng `rundll32.exe` + `windowsHide: true` (không dùng `cmd /c start`).
   - Load `node:sqlite` qua `createRequire(import.meta.url)('node:sqlite')` để tương thích cả Node 24 lẫn Vitest/Vite.
   - `monaco-editor` 0.58 dùng `exports` map: import worker bằng `monaco-editor/editor/editor.worker.js?worker` (không dùng `esm/vs/...`).
   - `testCliConnection` phải đóng stdin (`stdio: ['ignore', 'pipe', 'pipe']`) để `codex exec` không treo 25s.
@@ -24,8 +25,9 @@
 - **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Warn `#f59e0b`, Danger `#ef4444`, 100% inline SVG, `outline: none` trên input/textarea/select, dark scrollbars). Tất cả `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` màu xanh lá đậm (`#047857` checked / `#059669` border / tick `#ffffff`); mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`); tab bar dùng `.git-mgr-tabs` + `.git-mgr-tab` (`.active` `#34d399`); nút icon dùng `.btn-icon`. Giữ `TerminalView` mounted trong DOM (dùng CSS `flex-direction: row-reverse` khi đổi vị trí Trái/Phải) để không ngắt WS. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram/`@File`/Custom CLI/TUI Upgrades (`npm run build` PASS, `npm test` **21/21 test files / 63/63 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + UX/Git/Timeline/Handoff/Telegram/`@File`/Custom CLI/TUI/Google Quota & Account Cache (`npm run build` PASS, `npm test` **21/21 test files / 69/69 tests PASS**).
 - **Recently completed:**
+  - **Google Account (Agy), Usage, Full-Recovery Cache & Telegram `/quota` (`cliSettingsService.ts`, `routes.ts`, `telegramBridgeService.ts`, `CliSettingsModal.tsx`, `App.tsx`, `api.ts`):** Hoàn thành `kehoach/kehoach_google_quota.md` (TTL 60s, Hard Cooldown 15s, In-flight Lock, `resetState`, `deltaPoints`, `useG1Credits` `/credits`, `~/.aiclistudio/agy_usage_history.json`); tự động đọc email đang login từ `state.vscdb` (`antigravityAuthStatus`, chỉ lấy `email`/`name`) để tự lưu/upsert cache tài khoản `~/.aiclistudio/agy_accounts_cache.json` kèm đếm ngược `fullRecoveryAt` hồi 100%; Status Bar đáy TUI chỉ hiển thị 2 hạn mức Google Gemini; ô chọn Chat gắn `[Agy]` ở đầu; lazy-load tab Agy + cache `listAgyConversations` 60s + `-WindowStyle Hidden` cho `powershell.exe` tránh nháy CMD; lệnh `/quota` Telegram trả về kèm email.
   - **TUI Copy/Paste & Selection-to-Composer (`TerminalView.tsx`, `SmartPromptComposer.tsx`, `index.css`):** Hỗ trợ `Ctrl+C` (copy khi bôi đen, gửi `\x03` khi không bôi đen), `Ctrl+V` (dán qua `term.paste`), thanh pill nổi `.terminal-selection-bar` (`Đưa xuống ô chat (Alt+Q)`, `Copy`, `X`), `Shift+Alt+Click` lấy trọn dòng logic wrap và đẩy xuống đúng tab qua `aicli:insert-to-composer`.
   - **Custom CLI, Model Profiles & Performance (`customCliService.ts`, `CustomCliAdapter.ts`, `modelProfileService.ts`, `cliSettingsService.ts`, `CliSettingsModal.tsx`, `main.tsx`):** Server TTL cache (`listAgyModels` 5m, `getAgyAccountStatus` 60s, `/cli/status` 30s), Progressive UI, `POST /api/cli/probe-models` + `Ping nhanh`, `CliId = string` hỗ trợ tạo bất kỳ Custom CLI & Model Profile (OpenAI/Anthropic/OpenRouter/DeepSeek/Groq/Ollama/LM Studio/Custom), JSON 404 `/api/*` + `Array.isArray` guards + `AppErrorBoundary`, CSS `.git-mgr-tabs`/`.git-mgr-tab`/`.btn-icon` chuẩn `UI_DESIGN_SYSTEM.md`, kèm `customCliAndProfiles.test.ts`.
   - **`@File & Thư mục` (`fileSearchService.ts`, `FilePickerPopover.tsx`, `SmartPromptComposer.tsx`, `routes.ts`):** Đổi sang lập chỉ mục BFS (tối đa `20.000` mục, cache 3s) trả về cả `dir` (`/` cuối) & `file` bao gồm `.agents/`, `.github/`, `.vscode/`; thêm `GET /api/ide/search`; inline `@` highlight từ khóa & `Tab` drill-down vào `@thư_mục/`; nút `@File` mở Popover duyệt cây thư mục đầy đủ, lọc `Tất cả/File/Thư mục` và chọn nhiều mục bằng checkbox `#047857`, kèm `fileSearchService.test.ts`.
@@ -40,9 +42,8 @@
 - **Key files:** `server/src/index.ts`, `server/src/services/{customCliService,modelProfileService,telegramBridgeService,fileSearchService,gitManagerService,cliSettingsService,shadowGitService}.ts`, `client/src/components/{CliSettingsModal,FilePickerPopover,TelegramBridgeModal,GitManagerModal,SmartPromptComposer}.tsx`, `client/src/App.tsx`, `client/src/main.tsx`.
 
 ## 4. Next Steps (Backlog trong `PLAN.md` Mục 11.2)
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp toàn bộ backend routes mới (`/api/cli/custom`, `/api/cli/profiles`, `/api/cli/probe-models`, `/api/ide/search`, `/api/telegram/*`, `--no-alt-screen` Codex, `maxConcurrentWs = 8`).
+- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp toàn bộ backend routes mới & bản build mới nhất.
 - [ ] Commit & push các thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
-- [ ] Triển khai `kehoach/kehoach_google_quota.md` (Quản lý Usage & Bộ đếm ngược thời gian hồi Quota cho Tab Agy).
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)

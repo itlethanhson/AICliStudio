@@ -1163,47 +1163,158 @@ input[type="color"]::-moz-color-swatch {
 /* Smart Prompt Composer */
 .composer-dock {
   position: relative;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  padding: 8px 10px;
+  background: transparent;
+  border: none;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.composer-row {
+.composer-shell {
+  position: relative;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  padding: 10px 14px 8px;
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.composer-actions-left {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
+.composer-shell:focus-within {
+  border-color: rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.18);
 }
 
 .composer-textarea {
-  flex: 1;
-  min-height: 36px;
-  max-height: 120px;
+  width: 100%;
+  min-height: 64px;
+  max-height: 320px;
   resize: vertical;
-  padding: 7px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-canvas);
+  padding: 2px 2px 4px;
+  border-radius: 0;
+  border: none;
+  background: transparent;
   color: var(--text-main);
   font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.4;
+  font-size: 13.5px;
+  line-height: 1.5;
 }
 
 .composer-textarea:focus {
   outline: none;
-  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.composer-toolbar-left,
+.composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.composer-plus-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.composer-plus-btn:hover,
+.composer-plus-btn.active {
+  background: var(--bg-hover);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--accent);
+}
+
+.composer-tools-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  min-width: 215px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  z-index: 45;
+}
+
+.composer-tools-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.composer-tools-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.composer-tools-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.composer-tools-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-send-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: 1px solid #10b981;
+  background: #047857;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease;
+}
+
+.composer-send-circle:hover:not(:disabled) {
+  background: #059669;
+}
+
+.composer-send-circle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .context-editor-wrap {

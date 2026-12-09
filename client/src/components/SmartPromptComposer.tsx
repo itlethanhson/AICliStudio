@@ -250,6 +250,40 @@ export function SmartPromptComposer({
   const [dragSlashKey, setDragSlashKey] = useState<string | null>(null);
   const [dropSlashKey, setDropSlashKey] = useState<string | null>(null);
   const [showSnippets, setShowSnippets] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [heightPreset, setHeightPreset] = useState<'compact' | 'medium' | 'tall'>(() => {
+    try {
+      const saved = localStorage.getItem('aicli_composer_height');
+      if (saved === 'compact' || saved === 'medium' || saved === 'tall') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'compact';
+  });
+  const heightPx = heightPreset === 'tall' ? 184 : heightPreset === 'medium' ? 112 : 64;
+  const cycleHeightPreset = () => {
+    const next: 'compact' | 'medium' | 'tall' =
+      heightPreset === 'compact' ? 'medium' : heightPreset === 'medium' ? 'tall' : 'compact';
+    setHeightPreset(next);
+    try {
+      localStorage.setItem('aicli_composer_height', next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!showToolsMenu) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setShowToolsMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [showToolsMenu]);
+
   const [popoverTab, setPopoverTab] = useState<'prompts' | 'git'>('prompts');
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [gitShellCmd, setGitShellCmd] = useState('git status -s');
@@ -1360,99 +1394,12 @@ export function SmartPromptComposer({
         </div>
       )}
 
-      <div className="composer-row">
-        <div className="composer-actions-left">
-          <button
-            type="button"
-            className="btn btn-icon-mini"
-            title="Chọn mẫu lệnh hoặc Slash command"
-            onClick={() => {
-              setShowFilePicker(false);
-              setShowSnippets((v) => !v);
-            }}
-          >
-            <SparklesIcon size={12} />
-            <span>Mẫu</span>
-          </button>
-          <button
-            type="button"
-            className={`btn btn-icon-mini ${showFilePicker ? 'btn-primary' : ''}`}
-            title="Duyệt cây & tìm kiếm File / Thư mục trong dự án"
-            onClick={() => {
-              setShowSnippets(false);
-              setFileQuery(null);
-              setShowFilePicker((v) => !v);
-            }}
-          >
-            <FileTextIcon size={12} />
-            <span>@File</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-icon-mini"
-            title="Đính kèm ảnh (hoặc Ctrl+V / kéo thả ảnh)"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <ImageIcon size={12} />
-            <span>{uploading ? '...' : 'Ảnh'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-icon-mini"
-            title="Hoàn tác mã nguồn về Shadow Git checkpoint trước đó (/undo)"
-            disabled={disabled}
-            onClick={async () => {
-              const latest = await api.getCheckpoints(sessionId).catch(() => checkpointStatus);
-              setCheckpointStatus(latest);
-              onRequestUndo(latest);
-            }}
-          >
-            <UndoIcon size={12} />
-            <span>Hoàn tác{checkpointStatus && checkpointStatus.count > 0 ? ` (${checkpointStatus.count})` : ''}</span>
-          </button>
-          {onOpenTimeline && (
-            <button
-              type="button"
-              className="btn btn-icon-mini"
-              title="Mở Checkpoint Timeline (/timeline) xem diff & khôi phục theo mốc"
-              disabled={disabled}
-              onClick={onOpenTimeline}
-            >
-              <span>Timeline</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-icon-mini"
-            title="Đồng bộ Rules (.agents/rules.md) & Bàn giao ngữ cảnh (Handoff)"
-            disabled={disabled}
-            onClick={onOpenSharedContext}
-          >
-            <span>Handoff</span>
-          </button>
-          {localNotice && (
-            <span className="badge ok" style={{ fontSize: 11 }}>
-              {localNotice}
-            </span>
-          )}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleImageFile(file);
-              e.target.value = '';
-            }}
-          />
-        </div>
-
+      <div className="composer-shell">
         <textarea
           ref={textareaRef}
           className="composer-textarea"
-          rows={2}
+          style={{ minHeight: `${heightPx}px` }}
+          rows={heightPreset === 'tall' ? 7 : heightPreset === 'medium' ? 4 : 2}
           disabled={disabled}
           value={text}
           placeholder="Nhập prompt (Enter gửi · Shift+Enter xuống dòng · Alt+I / Ctrl+. nhảy vào ô này)..."
@@ -1538,17 +1485,172 @@ export function SmartPromptComposer({
           }}
         />
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ height: 34, padding: '0 14px', flexShrink: 0 }}
-          disabled={disabled || (!text.trim() && images.length === 0)}
-          onClick={handleSend}
-          title="Gửi vào terminal (Enter hoặc Ctrl+Enter)"
-        >
-          <SendIcon size={13} />
-          <span>Gửi</span>
-        </button>
+        <div className="composer-toolbar">
+          <div className="composer-toolbar-left" ref={toolsMenuRef}>
+            <button
+              type="button"
+              className={`composer-plus-btn ${showToolsMenu ? 'active' : ''}`}
+              title="Thêm công cụ (@File, Chọn ảnh, Hoàn tác, Timeline, Handoff)"
+              onClick={() => {
+                setShowSnippets(false);
+                setShowToolsMenu((v) => !v);
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 5v14" />
+                <path d="M5 12h14" />
+              </svg>
+            </button>
+
+            {showToolsMenu && (
+              <div className="composer-tools-menu">
+                <button
+                  type="button"
+                  className="composer-tools-item"
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    setShowSnippets(false);
+                    setFileQuery(null);
+                    setShowFilePicker((v) => !v);
+                  }}
+                >
+                  <span className="composer-tools-item-left">
+                    <FileTextIcon size={13} />
+                    <span>@File &amp; Thư mục</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="composer-tools-item"
+                  disabled={uploading}
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  <span className="composer-tools-item-left">
+                    <ImageIcon size={13} />
+                    <span>{uploading ? 'Đang tải ảnh...' : 'Chọn ảnh'}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="composer-tools-item"
+                  disabled={disabled}
+                  onClick={async () => {
+                    setShowToolsMenu(false);
+                    const latest = await api.getCheckpoints(sessionId).catch(() => checkpointStatus);
+                    setCheckpointStatus(latest);
+                    onRequestUndo(latest);
+                  }}
+                >
+                  <span className="composer-tools-item-left">
+                    <UndoIcon size={13} />
+                    <span>Hoàn tác</span>
+                  </span>
+                  {checkpointStatus && checkpointStatus.count > 0 && (
+                    <span className="badge" style={{ fontSize: 10.5, padding: '1px 6px' }}>{checkpointStatus.count}</span>
+                  )}
+                </button>
+                {onOpenTimeline && (
+                  <button
+                    type="button"
+                    className="composer-tools-item"
+                    disabled={disabled}
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      onOpenTimeline();
+                    }}
+                  >
+                    <span className="composer-tools-item-left">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="10" />
+                        <polyline points="12 6 12 12 16 14" />
+                      </svg>
+                      <span>Timeline</span>
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="composer-tools-item"
+                  disabled={disabled}
+                  onClick={() => {
+                    setShowToolsMenu(false);
+                    onOpenSharedContext();
+                  }}
+                >
+                  <span className="composer-tools-item-left">
+                    <FolderIcon size={13} />
+                    <span>Handoff &amp; Rules</span>
+                  </span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              style={{ borderRadius: 9999, height: 30, padding: '0 10px' }}
+              title="Chọn mẫu lệnh hoặc Slash command"
+              onClick={() => {
+                setShowToolsMenu(false);
+                setShowFilePicker(false);
+                setShowSnippets((v) => !v);
+              }}
+            >
+              <SparklesIcon size={12} />
+              <span>Mẫu</span>
+            </button>
+
+            {localNotice && (
+              <span className="badge ok" style={{ fontSize: 11 }}>
+                {localNotice}
+              </span>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleImageFile(file);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          <div className="composer-toolbar-right">
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              style={{ borderRadius: 9999, height: 30, padding: '0 9px', fontSize: 11, color: 'var(--text-muted)' }}
+              title={`Chiều cao ô chat: ${heightPreset === 'compact' ? 'Mặc định (64px)' : heightPreset === 'medium' ? 'Vừa (112px)' : 'Cao (184px)'} — Click để đổi`}
+              onClick={cycleHeightPreset}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m7 15 5 5 5-5" />
+                <path d="m7 9 5-5 5 5" />
+              </svg>
+              <span>{heightPreset === 'compact' ? 'Vừa' : heightPreset === 'medium' ? 'Cao' : 'Rất cao'}</span>
+            </button>
+
+            {(text.trim().length > 0 || images.length > 0) && (
+              <button
+                type="button"
+                className="composer-send-circle"
+                disabled={disabled}
+                onClick={handleSend}
+                title="Gửi vào terminal (Enter hoặc Ctrl+Enter)"
+                aria-label="Gửi tin nhắn"
+              >
+                <SendIcon size={15} />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

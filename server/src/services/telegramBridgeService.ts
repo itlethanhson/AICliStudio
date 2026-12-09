@@ -6,6 +6,7 @@ import { logger } from '../logger/logger.js';
 import type { PtySessionInfo, PtySessionManager } from '../pty/PtySessionManager.js';
 import { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { execGitCommandInWorkspace } from './gitExecService.js';
+import { getAgyAccountStatus } from './cliSettingsService.js';
 import { undoCheckpoint } from './shadowGitService.js';
 
 export const TELEGRAM_CONFIG_FILE = path.join(APP_DATA_DIR, 'telegram.json');
@@ -702,6 +703,7 @@ export class TelegramBridgeService {
           `• <code>/tabs</code> — Xem, chuyển, mở mới hoặc tắt tab CLI\n` +
           `• <code>/tail</code> — Xem 20 dòng cuối TUI (có nút Làm mới)\n` +
           `• <code>/git</code> — Xem nhanh git status/diff/log (0 token AI)\n` +
+          `• <code>/quota</code> — Xem quota Google Agy &amp; thời gian hồi\n` +
           `• <code>/shortcuts</code> — Bảng lệnh tắt dự án & dừng Ctrl+C\n` +
           `• <code>/undo</code> — Hoàn tác 1 bước Shadow Git\n` +
           `• <code>/use &lt;mã&gt;</code> — Ghim tab CLI đích · <code>/hide</code> — Ẩn bàn phím`,
@@ -722,6 +724,11 @@ export class TelegramBridgeService {
 
     if (lower === '/git' || text === '⚡ Git Status') {
       await this.sendGitResult('git status -s');
+      return;
+    }
+
+    if (lower === '/quota') {
+      await this.sendAgyQuotaReport();
       return;
     }
 
@@ -1088,12 +1095,67 @@ export class TelegramBridgeService {
     };
   }
 
+  private async sendAgyQuotaReport(): Promise<void> {
+    const status = await getAgyAccountStatus(false);
+    if (status.accountState === 'not_installed') {
+      await this.sendTelegramMessage('⚠️ <b>Agy CLI</b> chưa được cài đặt trên máy chủ.');
+      return;
+    }
+    if (status.accountState === 'logged_out') {
+      await this.sendTelegramMessage('⚠️ <b>Agy CLI</b> chưa đăng nhập Google. Hãy mở Agy trên desktop để đăng nhập.');
+      return;
+    }
+    if (status.accountState === 'unavailable') {
+      const err = status.error ? `\n<code>${this.escapeHtml(status.error)}</code>` : '';
+      await this.sendTelegramMessage(`⚠️ Không thể đọc quota Agy lúc này.${err}`);
+      return;
+    }
+    if (status.quotas.length === 0) {
+      const accLine = status.accountEmail ? ` (<code>${this.escapeHtml(status.accountEmail)}</code>)` : '';
+      await this.sendTelegramMessage(`ℹ️ Đã đăng nhập Agy${accLine} nhưng chưa có dữ liệu quota.`);
+      return;
+    }
+    const formatReset = (resetAt: string | null, resetState: string): string => {
+      if (resetState === 'full') return 'Đầy 100% · Chưa bắt đầu chu kỳ';
+      if (resetState === 'ready') return 'Đã tới giờ hồi · Bấm Làm mới';
+      if (resetState === 'unknown' || !resetAt) return 'Không rõ';
+      const ms = Date.parse(resetAt) - Date.now();
+      if (!Number.isFinite(ms) || ms <= 0) return 'Đã tới giờ hồi · Bấm Làm mới';
+      const mins = Math.floor(ms / 60000);
+      const days = Math.floor(mins / 1440);
+      const hrs = Math.floor((mins % 1440) / 60);
+      const remMins = mins % 60;
+      const d = new Date(resetAt);
+      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (days > 0) return `Hồi sau: ${days}n ${hrs}g (${hhmm})`;
+      if (hrs > 0) return `Hồi sau: ${hrs}g ${remMins}p (${hhmm})`;
+      return `Hồi sau: ${remMins}p (${hhmm})`;
+    };
+    const lines = status.quotas.map((q) => {
+      const delta = typeof q.deltaPoints === 'number' && q.deltaPoints !== 0
+        ? ` (${q.deltaPoints > 0 ? `+${q.deltaPoints}` : q.deltaPoints}%)`
+        : '';
+      return `• <b>${this.escapeHtml(q.label)}</b>: <code>${q.remainingPct}%</code>${delta} — ${this.escapeHtml(formatReset(q.resetAt, q.resetState))}`;
+    });
+    const cacheNote = status.fromCache ? ' (cache 60s)' : '';
+    const emailLine = status.accountEmail
+      ? `👤 Tài khoản: <code>${this.escapeHtml(status.accountEmail)}</code>\n`
+      : '';
+    await this.sendTelegramMessage(
+      `📊 <b>Google Agy Quota</b>${cacheNote}\n` +
+        emailLine +
+        lines.join('\n') +
+        `\nCredits G1: <code>${status.useG1Credits ? 'Bật' : 'Tắt'}</code>`
+    );
+  }
+
   private async registerBotCommands(): Promise<void> {
     await this.callTelegram('setMyCommands', {
       commands: [
         { command: 'tabs', description: 'Xem, chuyển, mở mới hoặc tắt tab CLI' },
         { command: 'tail', description: 'Xem 20 dòng cuối màn hình TUI' },
         { command: 'git', description: 'Xem nhanh git status/diff/log (0 token)' },
+        { command: 'quota', description: 'Xem quota Google Agy & thời gian hồi' },
         { command: 'shortcuts', description: 'Bảng lệnh tắt dự án & Ctrl+C' },
         { command: 'undo', description: 'Hoàn tác 1 bước qua Shadow Git' },
         { command: 'menu', description: 'Hiện thanh bàn phím nhanh 2 hàng' },

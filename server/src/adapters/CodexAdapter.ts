@@ -45,7 +45,7 @@ export class CodexAdapter implements PtyCliAdapter {
       const args =
         resolved.mode === 'node-js'
           ? [resolved.targetPath, '--version']
-          : ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, '--version'];
+          : ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved.targetPath, '--version'];
 
       const { stdout } = await execFileAsync(cmd, args, { timeout: 5000, windowsHide: true });
       const version = stdout.trim();

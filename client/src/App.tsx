@@ -257,6 +257,7 @@ export function App() {
   const [agyModel, setAgyModel] = useState<string>(() => localStorage.getItem('aicli_agy_model') || '');
   const [agyModels, setAgyModels] = useState<AgyModelItem[]>([]);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
+  const lastAgyRefreshRef = useRef<number>(0);
   const [agyConversations, setAgyConversations] = useState<AgyConversationItem[]>([]);
   const [filterConvByWorkspace, setFilterConvByWorkspace] = useState(true);
   const [cliModels, setCliModels] = useState<{ codex: string; claude: string }>({ codex: '', claude: '' });
@@ -414,7 +415,17 @@ export function App() {
 
   useEffect(() => {
     if (!tokenReady || selectedCli !== 'agy' || !cliStatus?.agy?.available) return;
-    api.getAgyAccount().then(setAgyAccount).catch(() => {});
+    const now = Date.now();
+    if (sessionState === 'exited' && now - lastAgyRefreshRef.current < 120_000) {
+      return;
+    }
+    api
+      .getAgyAccount(false)
+      .then((acc) => {
+        lastAgyRefreshRef.current = Date.now();
+        setAgyAccount(acc);
+      })
+      .catch(() => {});
   }, [tokenReady, selectedCli, cliStatus?.agy?.available, session?.sessionId, sessionState]);
 
   const activeCliInfo = cliStatus?.[selectedCli] ?? null;
@@ -1089,7 +1100,7 @@ export function App() {
                     { value: '', label: 'Phiên mới' },
                     ...visibleAgyConversations.map((c) => ({
                       value: c.id,
-                      label: c.title || c.id.slice(0, 8),
+                      label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
                       group: c.pinned ? 'Pinned Conversations' : 'Conversations',
                       description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
                     })),
@@ -1124,7 +1135,7 @@ export function App() {
                 { value: '', label: 'Phiên mới' },
                 ...visibleAgyConversations.map((c) => ({
                   value: c.id,
-                  label: c.title || c.id.slice(0, 8),
+                  label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
                   group: c.pinned ? 'Pinned Conversations' : 'Conversations',
                   description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
                 })),
@@ -1563,22 +1574,40 @@ export function App() {
                 ? cliModels.claude || 'Mặc định'
                 : cliModels.codex || 'Mặc định'}
           </span>
-          {selectedCli === 'agy' && agyAccount?.quotas && agyAccount.quotas.length > 0 && (
-            <button
-              type="button"
-              className="statusbar-pill"
-              style={{ cursor: 'pointer' }}
-              title="Xem chi tiết hạn mức & thời gian reset Agy"
-              onClick={() => {
-                setCliSettingsTab('agy');
-                setShowCliSettings(true);
-              }}
-            >
-              {agyAccount.quotas
-                .map((q) => `${q.label.includes('Weekly') ? 'Tuần' : q.label.includes('Five Hour') ? '5h' : q.label}: ${q.remainingPct}%`)
-                .join(' · ')}
-            </button>
-          )}
+          {selectedCli === 'agy' && agyAccount?.quotas && agyAccount.quotas.length > 0 && (() => {
+            const googleQuotas = agyAccount.quotas.filter(
+              (q) => q.quotaKey?.startsWith('gemini') || /gemini/i.test(q.label)
+            );
+            if (googleQuotas.length === 0) return null;
+            const minPct = Math.min(...googleQuotas.map((q) => q.remainingPct));
+            const isLow = minPct <= 20;
+            const tooltipLines = googleQuotas.map((q) => {
+              const resetText = q.resetState === 'full'
+                ? 'Đầy 100%'
+                : q.resetState === 'ready'
+                  ? 'Đã tới giờ hồi'
+                  : q.resetAt
+                    ? new Date(q.resetAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
+                    : 'Không rõ';
+              return `${q.label}: ${q.remainingPct}% (${resetText})`;
+            });
+            return (
+              <button
+                type="button"
+                className={`statusbar-pill ${isLow ? 'warn' : ''}`}
+                style={{ cursor: 'pointer', fontVariantNumeric: 'tabular-nums' }}
+                title={`Hạn mức Google Gemini (Agy):\n${tooltipLines.join('\n')}\n(Click để xem đầy đủ & Claude/GPT)`}
+                onClick={() => {
+                  setCliSettingsTab('agy');
+                  setShowCliSettings(true);
+                }}
+              >
+                {googleQuotas
+                  .map((q) => `${q.label.includes('Weekly') ? 'Tuần' : q.label.includes('Five Hour') ? '5h' : q.label}: ${q.remainingPct}%`)
+                  .join(' · ')}
+              </button>
+            );
+          })()}
           <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <button
