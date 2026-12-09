@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -29,6 +29,16 @@ interface TerminalViewProps {
   onExit: (exitCode: number | null) => void;
   onTakenOver: () => void;
   onError: (msg: string) => void;
+}
+
+function buildTerminalTheme(appearance: TerminalAppearance): ITheme {
+  return {
+    background: appearance.background,
+    foreground: appearance.foreground,
+    cursor: appearance.cursor,
+    white: appearance.foreground,
+    brightWhite: appearance.foreground,
+  };
 }
 
 export function TerminalView({
@@ -93,11 +103,7 @@ export function TerminalView({
       cursorStyle: appearance.cursorStyle,
       fontSize: appearance.fontSize,
       fontFamily: appearance.fontFamily,
-      theme: {
-        background: appearance.background,
-        foreground: appearance.foreground,
-        cursor: appearance.cursor,
-      },
+      theme: buildTerminalTheme(appearance),
       scrollback: 20000,
       smoothScrollDuration: 120,
       scrollSensitivity: 1.5,
@@ -471,11 +477,10 @@ export function TerminalView({
     term.options.fontSize = appearance.fontSize;
     term.options.cursorStyle = appearance.cursorStyle;
     term.options.cursorBlink = appearance.cursorBlink;
-    term.options.theme = {
-      background: appearance.background,
-      foreground: appearance.foreground,
-      cursor: appearance.cursor,
-    };
+    term.options.theme = buildTerminalTheme(appearance);
+    if (term.rows > 0) {
+      term.refresh(0, term.rows - 1);
+    }
     if (fitAddon) {
       fitAddon.fit();
       const ws = wsRef.current;
