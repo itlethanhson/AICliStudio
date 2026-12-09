@@ -1,6 +1,6 @@
 # Context Handoff — AICliStudio
 
-> **Cập nhật:** 2026-12-09 10:14 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (69/69 tests)**.
+> **Cập nhật:** 2026-12-09 14:06 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (69/69 tests)**.
 
 ## 1. Mục tiêu phiên vừa thực hiện
 1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
@@ -12,10 +12,17 @@
    - Nâng cấp **`@File & Thư mục` (`fileSearchService.ts`, `FilePickerPopover.tsx`, `routes.ts`)**: lập chỉ mục BFS (tối đa `20.000` mục, cache 3s) trả về cả `dir` & `file` gồm `.agents/`, `.github/`, `.vscode/`; thêm `GET /api/ide/search`; inline `@` highlight & `Tab` drill-down vào `@thư_mục/`; nút `@File` mở Popover duyệt cây thư mục đầy đủ, lọc `Tất cả/File/Thư mục` và chọn nhiều mục bằng checkbox `#047857`, kèm `tests/unit/fileSearchService.test.ts`.
 8. **Quản lý Google Account (Agy), Usage, Cache hồi 100%, Chống nháy CMD & Telegram `/quota` (`cliSettingsService.ts`, `routes.ts`, `telegramBridgeService.ts`, `CliSettingsModal.tsx`, `App.tsx`, `api.ts`):**
    - Hoàn thành `kehoach/kehoach_google_quota.md`: TTL 60s (`refresh=0`), Hard Cooldown 15s (`refresh=1`), In-flight Lock, `quotaKey`, `resetState` (`full`/`countdown`/`ready`/`unknown`), `accountState` (`authenticated`/`logged_out`/`not_installed`/`unavailable`), `deltaPoints`, lịch sử `~/.aiclistudio/agy_usage_history.json` (max 50, atomic write, `.corrupt.<ts>` recovery), checkbox `useG1Credits` (`/credits`) qua `POST /api/cli/agy/settings/credits`.
-   - Tự động đọc email tài khoản Google đang login từ `%APPDATA%\Antigravity\User\globalStorage\state.vscdb` (`antigravityAuthStatus`, chỉ lấy `email`/`name`) để tự lưu & cập nhật đè vào `~/.aiclistudio/agy_accounts_cache.json` (kèm `fullRecoveryAt` đếm ngược thời gian hồi 100% usage cho các tài khoản đã từng đăng nhập; 1 thời điểm chỉ login 1 tài khoản theo quy định Google).
+   - Tự động đọc email xác thực OAuth trực tiếp từ `~/.gemini/antigravity-cli/cli.log` & `log/cli-*.log` (`OAuth: authenticated successfully as <email>`) để tự lưu & cập nhật đè vào `~/.aiclistudio/agy_accounts_cache.json` (kèm `fullRecoveryAt` đếm ngược thời gian hồi 100% usage cho các tài khoản đã từng đăng nhập; 1 thời điểm chỉ login 1 tài khoản theo quy định Google).
    - Status Bar dưới đáy TUI chỉ lọc hiển thị 2 hạn mức Google Gemini (ẩn 2 hạn mức Claude/GPT), cảnh báo màu vàng khi `<= 20%`, tự refresh `>= 120s` sau khi phiên kết thúc; ô chọn **Chat** gắn tiền tố `[Agy]` ở đầu tiêu đề.
    - Chống nháy CMD trên Windows: lazy-load API Agy khi vào đúng tab Agy trong `CliSettingsModal`, cache `listAgyConversations` 60s, thêm `-WindowStyle Hidden` cho mọi lệnh `powershell.exe` chạy ngầm (`windowsSpawn.ts`, `ClaudeAdapter.ts`, `CodexAdapter.ts`, `cliSettingsService.ts`), và ghi quy tắc **Windows No-CMD Flash** vào `AGENTS.md`.
    - Telegram Bot: thêm lệnh `/quota` (dùng chung cache 60s, trả về kèm email `👤 Tài khoản: <email>` và thời gian hồi).
+10. **Nâng cấp ô chat căn giữa `720px` Auto-Wide phong cách `gemini.google` (`SmartPromptComposer.tsx`, `index.css`):**
+    - Mặc định căn giữa `max-width: 720px`, 1 hàng gọn (`~48px`) khi trống/gõ ngắn, tự chuyển sang 2 tầng `auto-grow` bằng CSS Flexbox `order` (giữ nguyên `<textarea>` nên không mất focus) khi xuống dòng/đính kèm ảnh, và tự bung Full Width `100%` khi gõ `>= 4` dòng kèm nút bấm thủ công `⤢`/`⤡`.
+    - Gom `@File & Thư mục`, `Chọn ảnh`, `Hoàn tác`, `Timeline`, `Handoff & Rules` vào popover dấu `+` bên trong ô chat; giữ nút `Mẫu` bên cạnh; nút Gửi tròn xanh (`.composer-send-circle`, nền `#047857`, viền `#10b981`) chỉ hiển thị khi có nội dung.
+11. **Code Drawer `Chỉ Cây`, Sticky Modal Close & Sửa Structured Mode (`CodeWorkspaceDrawer.tsx`, `StructuredLogPanel.tsx`, `TerminalView.tsx`, `structuredLogParser.ts`, `App.tsx`, `index.css`):**
+    - Thêm nút `Ẩn Code` / `Chỉ Cây` trên thanh tiêu đề bảng **Code** cho phép ẩn khung Monaco bên phải (lưu trạng thái & độ rộng `250px` mặc định vào `localStorage`), click file chỉ đánh dấu, click thư mục vẫn duyệt bình thường.
+    - Ghim cố định (`position: sticky`) thanh tiêu đề và nút Đóng (`X`) cho toàn bộ Modal (`.modal-card`) và Drawer (`.floating-drawer-right`).
+    - Sửa lỗi màn hình đen và thẻ co nhỏ trong chế độ **Structured**: thay biến CSS đúng chuẩn (`--text-main`, `--border-strong`, `--border-subtle`), thêm `flex-shrink: 0` cho `.structured-card`, trích xuất ngay 400 dòng buffer sẵn có từ `xterm`, lọc ký tự khung TUI rỗng, tăng cỡ chữ mặc định `14px` kèm nút `A-`/`A+` (`12–20px`) và nút `Copy` trên từng thẻ.
 9. **Tăng tốc Load, Thêm Custom CLI, Model Profiles & Sửa Màn hình đen (`customCliService.ts`, `CustomCliAdapter.ts`, `modelProfileService.ts`, `CliSettingsModal.tsx`, `main.tsx`):**
    - Server TTL Cache + In-Flight Lock (`listAgyModels` 5m, `getAgyAccountStatus` 60s, `/cli/status` 30s) + Progressive Loading UI + `POST /api/cli/probe-models` (`Ping nhanh < 300ms`).
    - Mở rộng `CliId = string` (`BUILTIN_CLIS`), CRUD Custom CLI (`~/.aiclistudio/custom_clis.json`, hot-reload vào `PtySessionManager` & Topbar), và Model/Provider Profiles (`~/.aiclistudio/model_profiles.json`, mask `apiKey`, 8 Preset, Tab `+ Custom CLI & Models`), kèm `tests/unit/customCliAndProfiles.test.ts`.
@@ -46,7 +53,7 @@
 
 ## 2. Các file đã tạo / chỉnh sửa trong phiên
 - **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter,CustomCliAdapter}.ts`, `server/src/services/{cliSettingsService,customCliService,modelProfileService,fileSearchService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
-- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/{App,api}.ts*`, `client/src/index.css`.
+- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,CodeWorkspaceDrawer,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal,StructuredLogPanel}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/utils/structuredLogParser.ts`, `client/src/{App,api}.ts*`, `client/src/index.css`.
 - **Tests & Docs:** `tests/unit/{cliSettings,ptyInputWriter,fileSearchService,customCliAndProfiles,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex,kehoach_google_quota,kehoach_cli_custom_perf}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
 
 ## 3. Việc cần làm tiếp theo (Next Steps)

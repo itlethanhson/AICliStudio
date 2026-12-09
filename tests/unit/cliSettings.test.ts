@@ -1,9 +1,7 @@
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-const requireFromHere = createRequire(import.meta.url);
 import { AgyAdapter } from '../../server/src/adapters/AgyAdapter.js';
 import { buildWhitelistedPtyEnv } from '../../server/src/adapters/envBuilder.js';
 import { DEFAULT_CONFIG } from '../../server/src/config/config.js';
@@ -266,63 +264,69 @@ describe('CliSettingsService & AgyAdapter', () => {
     expect(store.accounts[0].accountId).toBe('dev1@gmail.com');
   });
 
-  it('auto-detects active Google email from state.vscdb and auto-caches without manual input', async () => {
+  it('auto-detects active Google email from antigravity-cli OAuth logs and auto-caches without manual input', async () => {
     clearAgyCliCaches();
-    const vscdbPath = path.join(tmpDir, 'mock_state.vscdb');
+    const cliDirPath = path.join(tmpDir, 'mock_agy_cli');
+    const logDir = path.join(cliDirPath, 'log');
+    fs.mkdirSync(logDir, { recursive: true });
     const cachePath = path.join(tmpDir, 'agy_auto_cache.json');
     const historyPath = path.join(tmpDir, 'agy_auto_hist.json');
     const creditsPath = path.join(tmpDir, 'agy_auto_credits.json');
-    const { DatabaseSync } = requireFromHere('node:sqlite') as {
-      DatabaseSync: new (p: string) => { exec: (sql: string) => void; prepare: (sql: string) => { run: (...args: unknown[]) => void }; close: () => void };
-    };
-    const db = new DatabaseSync(vscdbPath);
-    db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);');
-    db.prepare('INSERT INTO ItemTable (key, value) VALUES (?, ?)').run(
-      'antigravityAuthStatus',
-      JSON.stringify({ email: 'auto1@gmail.com', name: 'Auto One', apiKey: 'secret-never-exposed' })
+
+    const log1 = path.join(logDir, 'cli-20261209_114431.log');
+    fs.writeFileSync(
+      log1,
+      'I1209 11:44:31.000000 1 server_oauth.go:251] applyAuthResult: email=thanhson.nsnqn@gmail.com, authMethod=consumer\n' +
+        'I1209 11:44:31.000000 1 server_oauth.go:258] OAuth: authenticated successfully as thanhson.nsnqn@gmail.com\n',
+      'utf8'
     );
-    db.close();
 
     const status1 = await getAgyAccountStatus(true, {
       nowMs: 10_000_000,
-      vscdbPath,
+      cliDirPath,
       accountsCachePath: cachePath,
       historyPath,
       creditsSettingsPath: creditsPath,
-      runner: async () => 'Gemini Models\tWeekly Limit Remaining\t70%\t2026-12-12T08:00:00Z',
+      runner: async () => 'Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-15T02:59:43Z',
     });
-    expect(status1.accountEmail).toBe('auto1@gmail.com');
+    expect(status1.accountEmail).toBe('thanhson.nsnqn@gmail.com');
     let cache = loadAgyAccountsCache(cachePath);
     expect(cache.accounts).toHaveLength(1);
-    expect(cache.accounts[0].accountId).toBe('auto1@gmail.com');
+    expect(cache.accounts[0].accountId).toBe('thanhson.nsnqn@gmail.com');
     expect(cache.accounts[0].isActive).toBe(true);
-    expect(JSON.stringify(cache)).not.toContain('secret-never-exposed');
 
-    // Switch active account in vscdb to auto2, then back to auto1 -> upserts auto1 without duplicate
-    const db2 = new DatabaseSync(vscdbPath);
-    db2.prepare('UPDATE ItemTable SET value = ? WHERE key = ?').run(
-      JSON.stringify({ email: 'auto2@gmail.com' }),
-      'antigravityAuthStatus'
+    // Switch active account in CLI log to lethanhson.nina@gmail.com
+    const cliRootLog = path.join(cliDirPath, 'cli.log');
+    fs.writeFileSync(
+      cliRootLog,
+      'I1209 11:53:02.455270 1 server_oauth.go:258] OAuth: authenticated successfully as lethanhson.nina@gmail.com\n',
+      'utf8'
     );
-    db2.close();
-    await getAgyAccountStatus(true, {
+    const futureTime = new Date(Date.now() + 5000);
+    fs.utimesSync(cliRootLog, futureTime, futureTime);
+
+    const status2 = await getAgyAccountStatus(true, {
       nowMs: 10_020_000,
-      vscdbPath,
+      cliDirPath,
       accountsCachePath: cachePath,
       historyPath,
       creditsSettingsPath: creditsPath,
-      runner: async () => 'Gemini Models\tWeekly Limit Remaining\t95%\t2026-12-12T08:00:00Z',
+      runner: async () => 'Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-15T14:20:27Z',
     });
+    expect(status2.accountEmail).toBe('lethanhson.nina@gmail.com');
 
-    const db3 = new DatabaseSync(vscdbPath);
-    db3.prepare('UPDATE ItemTable SET value = ? WHERE key = ?').run(
-      JSON.stringify({ email: 'auto1@gmail.com' }),
-      'antigravityAuthStatus'
+    // Switch back to thanhson.nsnqn@gmail.com -> updates existing entry without duplicate
+    fs.writeFileSync(
+      cliRootLog,
+      'I1209 11:59:00.000000 1 server_oauth.go:258] OAuth: authenticated successfully as thanhson.nsnqn@gmail.com\n',
+      'utf8'
     );
-    db3.close();
+    const futureTime2 = new Date(Date.now() + 10000);
+    fs.utimesSync(cliRootLog, futureTime2, futureTime2);
+
     await getAgyAccountStatus(true, {
       nowMs: 10_040_000,
-      vscdbPath,
+      cliDirPath,
       accountsCachePath: cachePath,
       historyPath,
       creditsSettingsPath: creditsPath,
@@ -330,7 +334,7 @@ describe('CliSettingsService & AgyAdapter', () => {
     });
     cache = loadAgyAccountsCache(cachePath);
     expect(cache.accounts).toHaveLength(2);
-    expect(cache.activeAccountId).toBe('auto1@gmail.com');
-    expect(cache.accounts.find((a) => a.accountId === 'auto1@gmail.com')?.fullRecoveryAt).toBeNull();
+    expect(cache.activeAccountId).toBe('thanhson.nsnqn@gmail.com');
+    expect(cache.accounts.find((a) => a.accountId === 'thanhson.nsnqn@gmail.com')?.fullRecoveryAt).toBeNull();
   });
 });

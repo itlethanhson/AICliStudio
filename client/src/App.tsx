@@ -49,7 +49,10 @@ const CodeWorkspaceDrawer = lazy(() => import('./components/CodeWorkspaceDrawer'
 
 const IDE_WIDTH_PCT_KEY = 'aiclistudio:ide-width-pct';
 const IDE_SIDE_KEY = 'aiclistudio:ide-side';
+const IDE_TREE_ONLY_KEY = 'aiclistudio:ide-tree-only';
+const IDE_TREE_ONLY_WIDTH_KEY = 'aiclistudio:ide-tree-only-width';
 const DEFAULT_IDE_WIDTH_PCT = 48;
+const DEFAULT_TREE_ONLY_WIDTH_PX = 250;
 
 function loadIdeWidthPct(): number {
   try {
@@ -67,6 +70,24 @@ function loadIdeSide(): 'left' | 'right' {
   } catch {
     return 'right';
   }
+}
+
+function loadIdeTreeOnly(): boolean {
+  try {
+    return localStorage.getItem(IDE_TREE_ONLY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function loadIdeTreeOnlyWidth(): number {
+  try {
+    const v = Number(localStorage.getItem(IDE_TREE_ONLY_WIDTH_KEY));
+    if (Number.isFinite(v) && v >= 170 && v <= 480) return v;
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_TREE_ONLY_WIDTH_PX;
 }
 
 const CLI_LABELS: Record<string, string> = {
@@ -219,7 +240,25 @@ export function App() {
   const [showCodePane, setShowCodePane] = useState(false);
   const [ideWidthPct, setIdeWidthPct] = useState<number>(loadIdeWidthPct);
   const [ideSide, setIdeSide] = useState<'left' | 'right'>(loadIdeSide);
+  const [ideTreeOnly, setIdeTreeOnly] = useState<boolean>(loadIdeTreeOnly);
+  const [ideTreeOnlyWidthPx, setIdeTreeOnlyWidthPx] = useState<number>(loadIdeTreeOnlyWidth);
   const workspaceSplitRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(IDE_TREE_ONLY_KEY, ideTreeOnly ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [ideTreeOnly]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(IDE_TREE_ONLY_WIDTH_KEY, String(Math.round(ideTreeOnlyWidthPx)));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [ideTreeOnlyWidthPx]);
 
   useEffect(() => {
     try {
@@ -239,6 +278,7 @@ export function App() {
   const structuredIdRef = useRef(1);
   const pendingStructuredRef = useRef<string[]>([]);
   const pendingStructuredByTabRef = useRef<Map<string, string[]>>(new Map());
+  const terminalReadersByTabRef = useRef<Map<string, () => string>>(new Map());
   const structuredFlushTimerRef = useRef<number | null>(null);
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
@@ -704,8 +744,17 @@ export function App() {
   useEffect(() => {
     if (viewMode === 'structured') {
       flushStructuredChunksForTab(activeTab.id);
+      updateTab(activeTab.id, (prev) => {
+        if (prev.structuredCards.length > 0) return prev;
+        const snapshot = terminalReadersByTabRef.current.get(activeTab.id)?.() ?? '';
+        if (!snapshot.trim()) return prev;
+        return {
+          ...prev,
+          structuredCards: appendStructuredChunk([], snapshot, structuredIdRef),
+        };
+      });
     }
-  }, [viewMode, activeTab.id, flushStructuredChunksForTab]);
+  }, [viewMode, activeTab.id, flushStructuredChunksForTab, updateTab]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1392,6 +1441,10 @@ export function App() {
                             if (fn) terminalSendersByTabRef.current.set(tab.id, fn);
                             else terminalSendersByTabRef.current.delete(tab.id);
                           }}
+                          onRegisterBufferReader={(fn) => {
+                            if (fn) terminalReadersByTabRef.current.set(tab.id, fn);
+                            else terminalReadersByTabRef.current.delete(tab.id);
+                          }}
                           onOutputChunk={(chunk) => handleOutputChunkForTab(tab.id, chunk)}
                           onOpenCommandPalette={() => setPaletteOpen(true)}
                           onExit={(code) => {
@@ -1519,26 +1572,41 @@ export function App() {
               <SplitResizer
                 ariaLabel="Kéo để chia lại độ rộng Terminal và Code Explorer"
                 onDrag={(deltaX) => {
+                  const sign = ideSide === 'left' ? 1 : -1;
+                  if (ideTreeOnly) {
+                    setIdeTreeOnlyWidthPx((prev) => Math.max(170, Math.min(480, prev + sign * deltaX)));
+                    return;
+                  }
                   const totalWidth = workspaceSplitRef.current?.clientWidth || window.innerWidth;
                   if (totalWidth <= 0) return;
-                  const sign = ideSide === 'left' ? 1 : -1;
                   const deltaPct = sign * (deltaX / totalWidth) * 100;
                   setIdeWidthPct((prev) => Math.max(22, Math.min(75, prev + deltaPct)));
                 }}
-                onReset={() => setIdeWidthPct(DEFAULT_IDE_WIDTH_PCT)}
+                onReset={() => {
+                  if (ideTreeOnly) {
+                    setIdeTreeOnlyWidthPx(DEFAULT_TREE_ONLY_WIDTH_PX);
+                  } else {
+                    setIdeWidthPct(DEFAULT_IDE_WIDTH_PCT);
+                  }
+                }}
               />
               <Suspense
                 fallback={
-                  <section className="ide-pane" style={{ width: `${ideWidthPct}%` }}>
-                    <div className="empty-state" style={{ fontSize: 12 }}>Đang tải Monaco Editor...</div>
+                  <section
+                    className="ide-pane"
+                    style={ideTreeOnly ? { width: `${ideTreeOnlyWidthPx}px`, flexShrink: 0 } : { width: `${ideWidthPct}%` }}
+                  >
+                    <div className="empty-state" style={{ fontSize: 12 }}>Đang tải Cây thư mục...</div>
                   </section>
                 }
               >
                 <CodeWorkspaceDrawer
                   workspacePath={workspacePath}
-                  style={{ width: `${ideWidthPct}%` }}
+                  style={ideTreeOnly ? { width: `${ideTreeOnlyWidthPx}px`, flexShrink: 0 } : { width: `${ideWidthPct}%` }}
                   ideSide={ideSide}
                   onToggleSide={() => setIdeSide((s) => (s === 'right' ? 'left' : 'right'))}
+                  treeOnly={ideTreeOnly}
+                  onToggleTreeOnly={() => setIdeTreeOnly((v) => !v)}
                   requestedSidebarTab={codeDrawerTabRequest.tab}
                   requestedSidebarTick={codeDrawerTabRequest.tick}
                   onClose={() => setShowCodePane(false)}

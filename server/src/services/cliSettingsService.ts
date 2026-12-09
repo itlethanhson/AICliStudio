@@ -319,39 +319,81 @@ export function saveCodexSettings(patch: {
 export const AGY_USAGE_HISTORY_FILE = path.join(APP_DATA_DIR, 'agy_usage_history.json');
 export const AGY_ACCOUNTS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_accounts_cache.json');
 
-export function detectCurrentAgyAccountIdentity(vscdbPath?: string): { email: string; name?: string } | null {
-  const dbPath =
-    vscdbPath ||
-    path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'User', 'globalStorage', 'state.vscdb');
-  if (!fs.existsSync(dbPath)) return null;
-  let db: { prepare: (sql: string) => { all: () => unknown[] }; close: () => void } | null = null;
+export function detectCurrentAgyAccountIdentity(cliDirPath?: string): { email: string } | null {
+  const baseDir = cliDirPath || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+  if (!fs.existsSync(baseDir)) return null;
+
+  const candidates: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+  const rootLog = path.join(baseDir, 'cli.log');
   try {
-    const sqlite = requireFromHere('node:sqlite') as {
-      DatabaseSync: new (
-        path: string,
-        opts?: { readOnly?: boolean }
-      ) => { prepare: (sql: string) => { all: () => unknown[] }; close: () => void };
-    };
-    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
-      .prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus' LIMIT 1")
-      .all() as Array<{ value?: unknown }>;
-    const raw = rows[0]?.value;
-    if (typeof raw !== 'string' || !raw.trim()) return null;
-    const parsed = JSON.parse(raw) as { email?: unknown; name?: unknown };
-    const email = typeof parsed.email === 'string' && parsed.email.includes('@') ? parsed.email.trim() : '';
-    if (!email) return null;
-    const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : undefined;
-    return { email, name };
+    if (fs.existsSync(rootLog)) {
+      const st = fs.statSync(rootLog);
+      if (st.isFile() && st.size > 0) {
+        candidates.push({ filePath: rootLog, mtimeMs: st.mtimeMs, size: st.size });
+      }
+    }
   } catch {
-    return null;
-  } finally {
+    // Ignore stat errors
+  }
+
+  const logDir = path.join(baseDir, 'log');
+  try {
+    if (fs.existsSync(logDir)) {
+      const entries = fs.readdirSync(logDir);
+      const subLogs: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+      for (const name of entries) {
+        if (!name.startsWith('cli-') || !name.endsWith('.log')) continue;
+        const fp = path.join(logDir, name);
+        try {
+          const st = fs.statSync(fp);
+          if (st.isFile() && st.size > 0) {
+            subLogs.push({ filePath: fp, mtimeMs: st.mtimeMs, size: st.size });
+          }
+        } catch {
+          // Ignore individual file stat errors
+        }
+      }
+      subLogs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      candidates.push(...subLogs.slice(0, 6));
+    }
+  } catch {
+    // Ignore readdir errors
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const oauthRe =
+    /(?:OAuth:\s+authenticated\s+successfully\s+as\s+|applyAuthResult:\s+email=)([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
+
+  for (const cand of candidates) {
     try {
-      db?.close();
+      let text = '';
+      if (cand.size <= 512 * 1024) {
+        text = fs.readFileSync(cand.filePath, 'utf8');
+      } else {
+        const fd = fs.openSync(cand.filePath, 'r');
+        try {
+          const headBuf = Buffer.alloc(64 * 1024);
+          const headBytes = fs.readSync(fd, headBuf, 0, headBuf.length, 0);
+          const tailLen = 192 * 1024;
+          const tailBuf = Buffer.alloc(tailLen);
+          const tailBytes = fs.readSync(fd, tailBuf, 0, tailLen, Math.max(0, cand.size - tailLen));
+          text = headBuf.subarray(0, headBytes).toString('utf8') + '\n' + tailBuf.subarray(0, tailBytes).toString('utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      const lines = text.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const m = oauthRe.exec(lines[i]);
+        if (m && m[1]) {
+          return { email: m[1].trim().toLowerCase() };
+        }
+      }
     } catch {
-      // Ignore close errors
+      // Try next candidate
     }
   }
+  return null;
 }
 
 export function computeFullRecoveryAt(
@@ -426,9 +468,14 @@ export function upsertAgyAccountCache(params: {
   }));
   const fullRecoveryAt = computeFullRecoveryAt(compactQuotas);
 
-  const nextAccounts = store.accounts.map((acc) =>
-    setActive ? { ...acc, isActive: false } : { ...acc }
-  );
+  const nextAccounts = store.accounts
+    .filter((acc) => {
+      if (targetId.includes('@') && (acc.accountId === 'default' || acc.accountId === 'tài khoản mặc định')) {
+        return false;
+      }
+      return true;
+    })
+    .map((acc) => (setActive ? { ...acc, isActive: false } : { ...acc }));
   const idx = nextAccounts.findIndex((a) => a.accountId === targetId);
   const updatedEntry: AgyCachedAccountEntry = {
     accountId: targetId,
@@ -724,7 +771,7 @@ export async function getAgyAccountStatus(
     historyPath?: string;
     creditsSettingsPath?: string;
     accountsCachePath?: string;
-    vscdbPath?: string;
+    cliDirPath?: string;
   }
 ): Promise<AgyAccountStatus> {
   const now = options?.nowMs ?? Date.now();
@@ -781,7 +828,9 @@ export async function getAgyAccountStatus(
       const isLoggedOut =
         lines.length > 0 && lines.some((l) => /not logged in|please log in|authenticate/i.test(l));
       if (isLoggedOut) {
-        markAgyAccountsLoggedOut(options?.accountsCachePath);
+        if (!options?.runner || options?.accountsCachePath) {
+          markAgyAccountsLoggedOut(options?.accountsCachePath);
+        }
         return {
           accountState: 'logged_out',
           installed: true,
@@ -811,13 +860,18 @@ export async function getAgyAccountStatus(
       }
       const entries = appendAgyUsageHistory(parsedQuotas, options?.historyPath, checkedAt);
       const quotasWithDelta = attachDeltaPoints(parsedQuotas, entries);
-      const identity = detectCurrentAgyAccountIdentity(options?.vscdbPath);
-      upsertAgyAccountCache({
-        displayName: identity?.email,
-        quotas: quotasWithDelta,
-        checkedAt,
-        filePath: options?.accountsCachePath,
-      });
+      const identity =
+        !options?.runner || options?.cliDirPath
+          ? detectCurrentAgyAccountIdentity(options?.cliDirPath)
+          : null;
+      if (!options?.runner || options?.accountsCachePath) {
+        upsertAgyAccountCache({
+          displayName: identity?.email,
+          quotas: quotasWithDelta,
+          checkedAt,
+          filePath: options?.accountsCachePath,
+        });
+      }
       const res: AgyAccountStatus = {
         accountState: 'authenticated',
         accountEmail: identity?.email ?? null,

@@ -977,6 +977,18 @@ input[type="color"]::-moz-color-swatch {
   font-weight: 400;
 }
 
+.floating-drawer-right > div:first-child:has(.modal-title) {
+  position: sticky;
+  top: -16px;
+  z-index: 20;
+  background: var(--bg-surface);
+  margin: -16px -16px 0;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-top-left-radius: 10px;
+  border-top-right-radius: 10px;
+}
+
 .modal-card {
   width: 100%;
   max-width: 620px;
@@ -988,6 +1000,18 @@ input[type="color"]::-moz-color-swatch {
   flex-direction: column;
   gap: 14px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.modal-card > div:first-child:has(.modal-title) {
+  position: sticky;
+  top: -20px;
+  z-index: 20;
+  background: var(--bg-surface);
+  margin: -20px -20px 0;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-top-left-radius: 10px;
+  border-top-right-radius: 10px;
 }
 
 .modal-title {
@@ -1163,6 +1187,9 @@ input[type="color"]::-moz-color-swatch {
 /* Smart Prompt Composer */
 .composer-dock {
   position: relative;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
   background: transparent;
   border: none;
   padding: 0;
@@ -1170,58 +1197,114 @@ input[type="color"]::-moz-color-swatch {
   flex-direction: column;
   gap: 6px;
   flex-shrink: 0;
+  transition: max-width 180ms ease;
+}
+
+.composer-dock.is-wide {
+  max-width: 100%;
 }
 
 .composer-shell {
   position: relative;
   background: var(--bg-canvas);
   border: 1px solid var(--border-strong);
-  border-radius: 22px;
-  padding: 10px 14px 8px;
+  border-radius: 24px;
+  padding: 7px 10px;
   display: flex;
-  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  transition: border-color 140ms ease, box-shadow 140ms ease, border-radius 140ms ease, padding 140ms ease;
+}
+
+.composer-shell.is-stacked {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  border-radius: 20px;
+  padding: 10px 14px 8px;
   gap: 6px;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .composer-shell:focus-within {
   border-color: rgba(16, 185, 129, 0.55);
-  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.18);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(16, 185, 129, 0.18);
+}
+
+.composer-left-group,
+.composer-right-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.composer-shell.is-stacked .composer-left-group {
+  order: 2;
+  margin-right: auto;
+}
+
+.composer-shell.is-stacked .composer-right-group {
+  order: 3;
 }
 
 .composer-textarea {
-  width: 100%;
-  min-height: 64px;
-  max-height: 320px;
-  resize: vertical;
-  padding: 2px 2px 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 30px;
+  max-height: 220px;
+  resize: none;
+  padding: 4px 2px;
   border-radius: 0;
   border: none;
   background: transparent;
   color: var(--text-main);
   font-family: var(--font-sans);
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.45;
+  overflow-y: hidden;
+}
+
+.composer-shell.is-stacked .composer-textarea {
+  order: 1;
+  flex: 1 0 100%;
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  padding: 2px 2px 4px;
+  overflow-y: auto;
+}
+
+.composer-dock.is-wide .composer-shell.is-stacked .composer-textarea {
+  min-height: 112px;
+  max-height: 360px;
 }
 
 .composer-textarea:focus {
   outline: none;
 }
 
-.composer-toolbar {
-  display: flex;
+.composer-icon-pill {
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 34px;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.composer-toolbar-left,
-.composer-toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  position: relative;
+.composer-icon-pill:hover,
+.composer-icon-pill.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-subtle);
+  color: var(--accent);
 }
 
 .composer-plus-btn {
@@ -2298,7 +2381,7 @@ body.is-resizing-col .monaco-editor {
   align-items: center;
   gap: 10px;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-elevated);
   color: var(--text-muted);
 }
@@ -2308,7 +2391,7 @@ body.is-resizing-col .monaco-editor {
   background: transparent;
   border: none;
   outline: none;
-  color: var(--text);
+  color: var(--text-main);
   font-size: 13.5px;
   font-family: inherit;
 }
@@ -2349,7 +2432,7 @@ body.is-resizing-col .monaco-editor {
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text);
+  color: var(--text-main);
   text-align: left;
   cursor: pointer;
   font-size: 13px;
@@ -2404,6 +2487,9 @@ body.is-resizing-col .monaco-editor {
   display: flex;
   flex-direction: column;
   background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
 }
 
 .structured-toolbar {
@@ -2412,9 +2498,10 @@ body.is-resizing-col .monaco-editor {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  flex-shrink: 0;
 }
 
 .structured-filters {
@@ -2427,7 +2514,7 @@ body.is-resizing-col .monaco-editor {
 .structured-filter-btn {
   padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   color: var(--text-muted);
   font-size: 11.5px;
@@ -2453,7 +2540,7 @@ body.is-resizing-col .monaco-editor {
   padding: 0 9px;
   height: 28px;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--bg-canvas);
   color: var(--text-muted);
 }
@@ -2462,7 +2549,7 @@ body.is-resizing-col .monaco-editor {
   background: transparent;
   border: none;
   outline: none;
-  color: var(--text);
+  color: var(--text-main);
   font-size: 12px;
   width: 130px;
 }
@@ -2480,10 +2567,10 @@ body.is-resizing-col .monaco-editor {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .structured-empty {
@@ -2493,13 +2580,15 @@ body.is-resizing-col .monaco-editor {
   align-items: center;
   gap: 10px;
   text-align: center;
-  max-width: 380px;
+  max-width: 420px;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 
 .structured-card {
-  border: 1px solid var(--border);
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--bg-surface);
   overflow: hidden;
@@ -2529,10 +2618,10 @@ body.is-resizing-col .monaco-editor {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 11px;
+  padding: 8px 14px;
   background: var(--bg-elevated);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12.5px;
 }
 
 .structured-badge {
@@ -2574,7 +2663,7 @@ body.is-resizing-col .monaco-editor {
 .structured-card-title {
   flex: 1;
   font-weight: 500;
-  color: var(--text);
+  color: var(--text-main);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2588,11 +2677,11 @@ body.is-resizing-col .monaco-editor {
 
 .structured-card-body {
   margin: 0;
-  padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text);
+  padding: 12px 14px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.62;
+  color: #e6edf3;
   white-space: pre-wrap;
   word-break: break-word;
 }

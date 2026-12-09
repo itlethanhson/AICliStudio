@@ -33,6 +33,25 @@ export function StructuredLogPanel({
   const [filter, setFilter] = useState<'all' | StructuredEventKind>('all');
   const [query, setQuery] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('aicli_structured_font_size'));
+      if (Number.isFinite(saved) && saved >= 12 && saved <= 20) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 14;
+  });
+  const updateFontSize = (next: number) => {
+    const clamped = Math.max(12, Math.min(20, next));
+    setFontSize(clamped);
+    try {
+      localStorage.setItem('aicli_structured_font_size', String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const visibleCards = useMemo(() => {
@@ -124,6 +143,31 @@ export function StructuredLogPanel({
               placeholder="Lọc log..."
             />
           </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              style={{ height: 28, padding: '0 7px', fontSize: 11.5 }}
+              disabled={fontSize <= 12}
+              onClick={() => updateFontSize(fontSize - 1)}
+              title="Giảm cỡ chữ thẻ log"
+            >
+              A-
+            </button>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', minWidth: 28, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>
+              {fontSize}px
+            </span>
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              style={{ height: 28, padding: '0 7px', fontSize: 11.5 }}
+              disabled={fontSize >= 20}
+              onClick={() => updateFontSize(fontSize + 1)}
+              title="Tăng cỡ chữ thẻ log"
+            >
+              A+
+            </button>
+          </div>
           <label className="structured-autoscroll">
             <input
               type="checkbox"
@@ -175,8 +219,21 @@ export function StructuredLogPanel({
                 </span>
                 <span className="structured-card-title">{card.title}</span>
                 <span className="structured-card-time">{card.timestamp}</span>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(card.lines.join('\n')).catch(() => {});
+                    setCopiedId(card.id);
+                    window.setTimeout(() => setCopiedId((cur) => (cur === card.id ? null : cur)), 1500);
+                  }}
+                  title="Copy nội dung thẻ này"
+                >
+                  {copiedId === card.id ? 'Đã copy' : 'Copy'}
+                </button>
               </header>
-              <pre className="structured-card-body">{card.lines.join('\n')}</pre>
+              <pre className="structured-card-body" style={{ fontSize: `${fontSize}px` }}>{card.lines.join('\n')}</pre>
             </article>
           ))
         )}

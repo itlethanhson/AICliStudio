@@ -23,6 +23,7 @@ interface TerminalViewProps {
   onStateChange: (state: SessionState) => void;
   onDimensionsChange?: (cols: number, rows: number) => void;
   onRegisterSender?: (sender: ((text: string) => void) | null) => void;
+  onRegisterBufferReader?: (reader: (() => string) | null) => void;
   onOutputChunk?: (text: string) => void;
   onOpenCommandPalette?: () => void;
   onExit: (exitCode: number | null) => void;
@@ -37,6 +38,7 @@ export function TerminalView({
   onStateChange,
   onDimensionsChange,
   onRegisterSender,
+  onRegisterBufferReader,
   onOutputChunk,
   onOpenCommandPalette,
   onExit,
@@ -301,7 +303,20 @@ export function TerminalView({
       }, pasteDelayMs);
     });
 
+    onRegisterBufferReader?.(() => {
+      const buf = term.buffer.active;
+      const total = buf.length;
+      const start = Math.max(0, total - 400);
+      const lines: string[] = [];
+      for (let i = start; i < total; i++) {
+        const lineText = buf.getLine(i)?.translateToString(true) ?? '';
+        if (lineText.trim()) lines.push(lineText);
+      }
+      return lines.join('\n');
+    });
+
     const sendResize = () => {
+      if (container.clientWidth < 20 || container.clientHeight < 20) return;
       fitAddon.fit();
       const dims = fitAddon.proposeDimensions();
       if (dims && dims.cols >= PROTOCOL_LIMITS.COLS_MIN && dims.rows >= PROTOCOL_LIMITS.ROWS_MIN) {
@@ -425,6 +440,7 @@ export function TerminalView({
     return () => {
       disposed = true;
       onRegisterSender?.(null);
+      onRegisterBufferReader?.(null);
       if (resizeTimer) window.clearTimeout(resizeTimer);
       container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });
       resizeObserver.disconnect();

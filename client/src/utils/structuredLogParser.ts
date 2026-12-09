@@ -80,10 +80,14 @@ export function appendStructuredChunk(
   maxCards = 1000
 ): StructuredLogCard[] {
   const clean = stripAnsi(rawChunk);
+  const boxNoiseRe = /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬▀▄█▌▐░▒▓•·]+$/;
   const rawLines = clean
     .split('\n')
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim().length > 0);
+    .map((l) => l.replace(/^[│┃║]\s?/, '').replace(/\s?[│┃║]$/, '').trimEnd())
+    .filter((l) => {
+      const t = l.trim();
+      return t.length > 0 && !boxNoiseRe.test(t);
+    });
 
   if (rawLines.length === 0) return prevCards;
 
@@ -95,7 +99,7 @@ export function appendStructuredChunk(
     const last = cards[cards.length - 1];
 
     // Merge consecutive lines of the same kind (except single-line errors/commands if card is already large)
-    if (last && last.kind === kind && last.lines.length < 14 && kind !== 'command') {
+    if (last && last.kind === kind && last.lines.length < 40 && kind !== 'command') {
       cards[cards.length - 1] = {
         ...last,
         lines: [...last.lines, line],
