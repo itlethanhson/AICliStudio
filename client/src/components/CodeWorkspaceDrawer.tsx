@@ -1,14 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import * as monaco from 'monaco-editor';
-import Editor, { DiffEditor, loader } from '@monaco-editor/react';
-import editorWorker from 'monaco-editor/editor/editor.worker.js?worker';
-import jsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
-import cssWorker from 'monaco-editor/language/css/css.worker.js?worker';
-import htmlWorker from 'monaco-editor/language/html/html.worker.js?worker';
-import tsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker';
+import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api, type GitChangedFile, type WorkspaceTreeEntry } from '../api';
 import { ArrowLeftRightIcon, ChevronRightIcon, FileTextIcon, FolderIcon, RefreshIcon, XIcon } from './Icons';
 import { SplitResizer } from './SplitResizer';
+
+const MonacoCodeEditor = lazy(() => import('./MonacoCodeEditor'));
 
 const SIDEBAR_WIDTH_KEY = 'aiclistudio:ide-sidebar-width';
 const DEFAULT_SIDEBAR_WIDTH = 210;
@@ -22,17 +17,6 @@ function loadSidebarWidth(): number {
   }
   return DEFAULT_SIDEBAR_WIDTH;
 }
-
-(self as unknown as { MonacoEnvironment: unknown }).MonacoEnvironment = {
-  getWorker(_: unknown, label: string) {
-    if (label === 'json') return new jsonWorker();
-    if (label === 'css' || label === 'scss' || label === 'less') return new cssWorker();
-    if (label === 'html' || label === 'handlebars' || label === 'razor') return new htmlWorker();
-    if (label === 'typescript' || label === 'javascript') return new tsWorker();
-    return new editorWorker();
-  },
-};
-loader.config({ monaco });
 
 interface CodeWorkspaceDrawerProps {
   workspacePath: string;
@@ -335,35 +319,16 @@ export default function CodeWorkspaceDrawer({
                 <div className="empty-state" style={{ fontSize: 12 }}>
                   Chọn một file bên trái để xem/sửa code hoặc chọn file ở tab Git Diff để đối chiếu thay đổi.
                 </div>
-              ) : mode === 'edit' ? (
-                <Editor
-                  height="100%"
-                  theme="vs-dark"
-                  language={language}
-                  value={content}
-                  onChange={(v) => setContent(v ?? '')}
-                  options={{
-                    minimap: { enabled: false },
-                    fontSize: 13,
-                    scrollBeyondLastLine: false,
-                    automaticLayout: true,
-                  }}
-                />
               ) : (
-                <DiffEditor
-                  height="100%"
-                  theme="vs-dark"
-                  language={language}
-                  original={diffOriginal}
-                  modified={content}
-                  options={{
-                    readOnly: true,
-                    renderSideBySide: true,
-                    minimap: { enabled: false },
-                    fontSize: 13,
-                    automaticLayout: true,
-                  }}
-                />
+                <Suspense fallback={<div className="empty-state" style={{ fontSize: 12 }}>Đang tải Monaco Editor...</div>}>
+                  <MonacoCodeEditor
+                    mode={mode}
+                    language={language}
+                    content={content}
+                    diffOriginal={diffOriginal}
+                    onChange={(v) => setContent(v)}
+                  />
+                </Suspense>
               )}
             </div>
           </>

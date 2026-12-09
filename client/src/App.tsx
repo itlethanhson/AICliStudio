@@ -25,6 +25,7 @@ import {
   ZapIcon,
 } from './components/Icons';
 import { PillSelect, type PillOption } from './components/PillSelect';
+import { LogsModal } from './components/LogsModal';
 import { SharedContextModal } from './components/SharedContextModal';
 import { SmartPromptComposer } from './components/SmartPromptComposer';
 import { SplitResizer } from './components/SplitResizer';
@@ -287,6 +288,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [telegramStatus, setTelegramStatus] = useState<TelegramBridgeStatus | null>(null);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [showLogsModal, setShowLogsModal] = useState(false);
   const [appearance, setAppearance] = useState<TerminalAppearance>(() => loadTerminalAppearance());
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     () => (localStorage.getItem('aicli_perm_mode') as PermissionMode) || 'default'
@@ -455,17 +457,52 @@ export function App() {
 
   useEffect(() => {
     if (!tokenReady || selectedCli !== 'agy' || !cliStatus?.agy?.available) return;
+    let cancelled = false;
+    let staleFollowupTimer: number | null = null;
     const now = Date.now();
-    if (sessionState === 'exited' && now - lastAgyRefreshRef.current < 120_000) {
-      return;
+    if (!(sessionState === 'exited' && now - lastAgyRefreshRef.current < 120_000)) {
+      api
+        .getAgyAccount(false)
+        .then((acc) => {
+          if (cancelled) return;
+          lastAgyRefreshRef.current = Date.now();
+          setAgyAccount(acc);
+          if (acc.fromCache) {
+            staleFollowupTimer = window.setTimeout(() => {
+              if (cancelled) return;
+              api
+                .getAgyAccount(false)
+                .then((fresh) => {
+                  if (!cancelled) {
+                    lastAgyRefreshRef.current = Date.now();
+                    setAgyAccount(fresh);
+                  }
+                })
+                .catch(() => {});
+            }, 3500);
+          }
+        })
+        .catch(() => {});
     }
-    api
-      .getAgyAccount(false)
-      .then((acc) => {
-        lastAgyRefreshRef.current = Date.now();
-        setAgyAccount(acc);
-      })
-      .catch(() => {});
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      api
+        .getAgyAccount(false)
+        .then((acc) => {
+          if (!cancelled) {
+            lastAgyRefreshRef.current = Date.now();
+            setAgyAccount(acc);
+          }
+        })
+        .catch(() => {});
+    }, 90_000);
+
+    return () => {
+      cancelled = true;
+      if (staleFollowupTimer !== null) window.clearTimeout(staleFollowupTimer);
+      window.clearInterval(pollId);
+    };
   }, [tokenReady, selectedCli, cliStatus?.agy?.available, session?.sessionId, sessionState]);
 
   const activeCliInfo = cliStatus?.[selectedCli] ?? null;
@@ -725,16 +762,19 @@ export function App() {
 
   const handleOutputChunkForTab = useCallback(
     (tabId: string, chunk: string) => {
+      if (tabId !== activeTabIdRef.current || viewModeRef.current !== 'structured') {
+        return;
+      }
       let queue = pendingStructuredByTabRef.current.get(tabId);
       if (!queue) {
         queue = [];
         pendingStructuredByTabRef.current.set(tabId, queue);
       }
       queue.push(chunk);
-      if (queue.length > 2000) {
-        pendingStructuredByTabRef.current.set(tabId, queue.slice(-1200));
+      if (queue.length > 1000) {
+        pendingStructuredByTabRef.current.set(tabId, queue.slice(-600));
       }
-      if (tabId === activeTabIdRef.current && viewModeRef.current === 'structured' && structuredFlushTimerRef.current === null) {
+      if (structuredFlushTimerRef.current === null) {
         structuredFlushTimerRef.current = window.setTimeout(() => flushStructuredChunksForTab(tabId), 180);
       }
     },
@@ -1659,17 +1699,20 @@ export function App() {
                     : 'Không rõ';
               return `${q.label}: ${q.remainingPct}% (${resetText})`;
             });
+            const emailShort = agyAccount.accountEmail ? agyAccount.accountEmail.split('@')[0] : null;
+            const emailLine = agyAccount.accountEmail ? `Tài khoản: ${agyAccount.accountEmail}\n` : '';
             return (
               <button
                 type="button"
                 className={`statusbar-pill ${isLow ? 'warn' : ''}`}
                 style={{ cursor: 'pointer', fontVariantNumeric: 'tabular-nums' }}
-                title={`Hạn mức Google Gemini (Agy):\n${tooltipLines.join('\n')}\n(Click để xem đầy đủ & Claude/GPT)`}
+                title={`${emailLine}Hạn mức Google Gemini (Agy):\n${tooltipLines.join('\n')}\n(Click để xem đầy đủ & Claude/GPT)`}
                 onClick={() => {
                   setCliSettingsTab('agy');
                   setShowCliSettings(true);
                 }}
               >
+                {emailShort ? `${emailShort} · ` : ''}
                 {googleQuotas
                   .map((q) => `${q.label.includes('Weekly') ? 'Tuần' : q.label.includes('Five Hour') ? '5h' : q.label}: ${q.remainingPct}%`)
                   .join(' · ')}
@@ -1677,6 +1720,15 @@ export function App() {
             );
           })()}
           <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
+          <button
+            type="button"
+            className="statusbar-pill"
+            style={{ cursor: 'pointer' }}
+            title="Xem Nhật ký hoạt động & Hiệu năng (server.log)"
+            onClick={() => setShowLogsModal(true)}
+          >
+            Logs
+          </button>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <button
               type="button"
@@ -1853,6 +1905,7 @@ export function App() {
           agyModel={agyModel}
           onAgyModelChange={handleAgyModelChange}
           canLaunchAgy={Boolean(workspacePath && !isSessionActive && cliStatus?.agy?.available)}
+          onAgyAccountUpdated={setAgyAccount}
           onConversationsChanged={() => {
             refreshAgyConversations();
           }}
@@ -1893,6 +1946,8 @@ export function App() {
         commands={paletteCommands}
         onClose={() => setPaletteOpen(false)}
       />
+
+      {showLogsModal && <LogsModal onClose={() => setShowLogsModal(false)} />}
 
       {showTelegramModal && (
         <TelegramBridgeModal

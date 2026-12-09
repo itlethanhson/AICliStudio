@@ -296,7 +296,7 @@ export function TerminalView({
 
     onRegisterSender?.((promptText: string) => {
       term.paste(promptText);
-      const pasteDelayMs = Math.min(400, 40 + Math.ceil(promptText.length / 20));
+      const pasteDelayMs = Math.min(120, 20 + Math.ceil(promptText.length / 80));
       window.setTimeout(() => {
         sendBinaryInput('\r');
         term.focus();

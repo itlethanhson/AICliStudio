@@ -6,6 +6,7 @@ import express, { type Router } from 'express';
 import { BUILTIN_CLIS, isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
+import { logger } from '../logger/logger.js';
 import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
@@ -47,7 +48,7 @@ import {
   importConversationBundle,
 } from '../services/conversationPortabilityService.js';
 import { searchWorkspaceEntries } from '../services/fileSearchService.js';
-import { execGitCommandInWorkspace } from '../services/gitExecService.js';
+import { execGitCommandInWorkspace, execSafeShellInWorkspace } from '../services/gitExecService.js';
 import {
   cloneGitRepo,
   createGitBranch,
@@ -104,7 +105,7 @@ import {
 } from '../services/snippetService.js';
 
 const execFileAsync = promisify(execFile);
-const CLI_STATUS_TTL_MS = 30_000;
+const CLI_STATUS_TTL_MS = 10 * 60_000;
 
 export function createApiRouter(deps: {
   auth: AuthService;
@@ -123,6 +124,27 @@ export function createApiRouter(deps: {
   router.use('/cli/agy/conversations/import', express.json({ limit: '50mb' }));
   router.use(express.json({ limit: '128kb' }));
   router.use(deps.auth.requireHttpAuth);
+  router.use((req, res, next) => {
+    const t0 = Date.now();
+    res.on('finish', () => {
+      if (req.path === '/logs' || req.path.startsWith('/logs/')) return;
+      const ms = Date.now() - t0;
+      if (ms >= 150 || res.statusCode >= 400) {
+        logger.perf(`HTTP ${req.method} ${req.path}`, ms, { status: res.statusCode });
+      }
+    });
+    next();
+  });
+
+  router.get('/logs', (req, res) => {
+    const limit = Number(req.query.limit) || 200;
+    res.json({ entries: logger.readLogs(limit) });
+  });
+
+  router.delete('/logs', (_req, res) => {
+    logger.clearLogs();
+    res.json({ ok: true });
+  });
 
   router.get('/config', (_req, res) => {
     const cfg = loadConfig();
@@ -734,6 +756,25 @@ export function createApiRouter(deps: {
     }
     try {
       const result = await execGitCommandInWorkspace(session.workspaceRoot, deps.guard, command);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/shell/exec', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const { command } = (req.body ?? {}) as { command?: string };
+    if (typeof command !== 'string' || !command.trim()) {
+      res.status(400).json({ error: 'MISSING_SHELL_COMMAND' });
+      return;
+    }
+    try {
+      const result = await execSafeShellInWorkspace(session.workspaceRoot, deps.guard, command);
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });

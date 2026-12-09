@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WorkspaceGuard } from '../../server/src/security/workspaceGuard.js';
-import { execGitCommandInWorkspace, parseGitCommandChain } from '../../server/src/services/gitExecService.js';
+import {
+  execGitCommandInWorkspace,
+  execSafeShellInWorkspace,
+  parseGitCommandChain,
+  parseSafeShellCommandChain,
+} from '../../server/src/services/gitExecService.js';
 
 describe('gitExecService', () => {
   const tempDirs: string[] = [];
@@ -43,5 +48,27 @@ describe('gitExecService', () => {
     const statusRes = await execGitCommandInWorkspace(tmpDir, guard, 'git status -s');
     expect(statusRes.ok).toBe(true);
     expect(statusRes.stdout).toContain('hello.txt');
+  });
+
+  it('validates and executes whitelisted shell commands (node, dir, npm) without unsafe operators', async () => {
+    expect(() => parseSafeShellCommandChain('rm -rf /')).toThrow(/UNSUPPORTED_SHELL_COMMAND/);
+    expect(() => parseSafeShellCommandChain('node -v; calc.exe')).toThrow(/UNSAFE_SHELL_OPERATOR/);
+    expect(parseSafeShellCommandChain('npm test && git status -s')).toEqual([
+      { bin: 'npm', args: ['test'] },
+      { bin: 'git', args: ['status', '-s'] },
+    ]);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-safe-shell-'));
+    tempDirs.push(tmpDir);
+    const guard = new WorkspaceGuard([tmpDir]);
+    fs.writeFileSync(path.join(tmpDir, 'sample.txt'), 'abc', 'utf8');
+
+    const dirRes = await execSafeShellInWorkspace(tmpDir, guard, 'dir');
+    expect(dirRes.ok).toBe(true);
+    expect(dirRes.stdout).toContain('sample.txt');
+
+    const nodeRes = await execSafeShellInWorkspace(tmpDir, guard, 'node -e "console.log(123)"');
+    expect(nodeRes.ok).toBe(true);
+    expect(nodeRes.stdout.trim()).toBe('123');
   });
 });

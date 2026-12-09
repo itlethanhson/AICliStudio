@@ -314,6 +314,16 @@ export interface AgyAccountsCacheStore {
   accounts: AgyCachedAccountEntry[];
 }
 
+export interface SystemLogEntry {
+  ts: string;
+  level: string;
+  message: string;
+  op?: string;
+  durationMs?: number;
+  status?: number;
+  [key: string]: unknown;
+}
+
 export interface AgyModelItem {
   id: string;
   label: string;
@@ -523,6 +533,10 @@ export const api = {
     apiFetch<AgyAccountsCacheStore>(`/api/cli/agy/accounts-cache/${encodeURIComponent(accountId)}`, {
       method: 'DELETE',
     }),
+  getLogs: (limit = 200) =>
+    apiFetch<{ entries: SystemLogEntry[] }>(`/api/logs?limit=${limit}`),
+  clearLogs: () =>
+    apiFetch<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
@@ -708,6 +722,14 @@ export const api = {
   execSessionGit: (sessionId: string, command: string) =>
     apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/git/exec`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ command }),
+      }
+    ),
+  execSessionShell: (sessionId: string, command: string) =>
+    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/shell/exec`,
       {
         method: 'POST',
         body: JSON.stringify({ command }),

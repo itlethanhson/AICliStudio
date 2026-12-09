@@ -33,6 +33,7 @@ interface CliSettingsModalProps {
   onAgyModelChange: (modelId: string) => void;
   canLaunchAgy: boolean;
   onLaunchAgyLogin: () => void;
+  onAgyAccountUpdated?: (acc: AgyAccountStatus) => void;
   onConversationsChanged?: () => void;
   onCliRegistryChanged?: () => void;
   onClose: () => void;
@@ -70,6 +71,7 @@ export function CliSettingsModal({
   onAgyModelChange,
   canLaunchAgy,
   onLaunchAgyLogin,
+  onAgyAccountUpdated,
   onConversationsChanged,
   onCliRegistryChanged,
   onClose,
@@ -173,7 +175,10 @@ export function CliSettingsModal({
     if (tab !== 'agy' || agyLoadedRef.current) return;
     agyLoadedRef.current = true;
     api.getAgyAccount().then((acc) => {
-      if (acc && typeof acc.loggedIn === 'boolean') setAgyAccount(acc);
+      if (acc && typeof acc.loggedIn === 'boolean') {
+        setAgyAccount(acc);
+        onAgyAccountUpdated?.(acc);
+      }
       api.getAgyAccountsCache().then((store) => { if (store && Array.isArray(store.accounts)) setAgyAccountsCache(store); }).catch(() => {});
     }).catch(() => {});
     api.getAgyUsageHistory().then((r) => setAgyHistory(Array.isArray(r?.entries) ? r.entries : [])).catch(() => {});
@@ -439,6 +444,7 @@ export function CliSettingsModal({
                       api.getAgyAccountsCache().catch(() => null),
                     ]);
                     setAgyAccount(acc);
+                    onAgyAccountUpdated?.(acc);
                     setAgyModels(mods.models);
                     setAgyHistory(Array.isArray(hist.entries) ? hist.entries : []);
                     if (accCache && Array.isArray(accCache.accounts)) setAgyAccountsCache(accCache);
@@ -642,7 +648,7 @@ export function CliSettingsModal({
               </div>
 
               {agyAccountsCache && agyAccountsCache.accounts.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 190, overflowY: 'auto' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
                   {agyAccountsCache.accounts.map((accItem) => {
                     const recMs = accItem.fullRecoveryAt ? Date.parse(accItem.fullRecoveryAt) : NaN;
                     const recReady = !accItem.fullRecoveryAt || (Number.isFinite(recMs) && recMs <= nowMs);
@@ -651,14 +657,21 @@ export function CliSettingsModal({
                       : recReady
                         ? 'Đã hồi 100% (dự kiến)'
                         : formatResetTime(accItem.fullRecoveryAt, 'countdown', nowMs).replace('Hồi sau:', 'Hồi 100% sau:');
+                    const shortPoolName = (qKey: string, label: string) => {
+                      if (qKey === 'gemini_weekly') return 'Gemini (Tuần)';
+                      if (qKey === 'gemini_5h') return 'Gemini (5 giờ)';
+                      if (qKey === 'claude_gpt_weekly') return 'Claude/GPT (Tuần)';
+                      if (qKey === 'claude_gpt_5h') return 'Claude/GPT (5 giờ)';
+                      return label;
+                    };
                     return (
                       <div
                         key={accItem.accountId}
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
-                          gap: 4,
-                          padding: '7px 10px',
+                          gap: 6,
+                          padding: '8px 10px',
                           borderRadius: 6,
                           background: 'var(--bg-elevated)',
                           border: accItem.isActive ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid var(--border-subtle)',
@@ -719,12 +732,57 @@ export function CliSettingsModal({
                           <span style={{ color: recReady ? '#10b981' : '#f59e0b', fontWeight: 500 }}>
                             {recText}
                           </span>
-                          <span style={{ color: 'var(--text-muted)' }}>
-                            {accItem.quotas.length > 0
-                              ? accItem.quotas.map((q) => `${q.quotaKey.startsWith('gemini') ? 'G' : 'C'}-${q.quotaKey.endsWith('weekly') ? 'W' : '5h'}: ${q.remainingPct}%`).join(' · ')
-                              : 'Chưa có dữ liệu quota'}
+                          <span style={{ color: 'var(--text-dim)' }}>
+                            Kiểm tra:{' '}
+                            {accItem.lastCheckedAt
+                              ? new Date(accItem.lastCheckedAt).toLocaleString('vi-VN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                })
+                              : '—'}
                           </span>
                         </div>
+                        {accItem.quotas.length > 0 ? (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                            {accItem.quotas.map((q, qIdx) => {
+                              const pctColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#f59e0b' : '#ef4444';
+                              const liveReset =
+                                q.remainingPct >= 100
+                                  ? 'Đầy 100%'
+                                  : formatResetTime(q.resetAt, q.resetState, nowMs);
+                              return (
+                                <div
+                                  key={q.quotaKey || qIdx}
+                                  style={{
+                                    padding: '4px 7px',
+                                    borderRadius: 5,
+                                    background: 'var(--bg-canvas)',
+                                    border: '1px solid var(--border-subtle)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: 2,
+                                    fontSize: 10.8,
+                                    fontVariantNumeric: 'tabular-nums',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                                    <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                                      {shortPoolName(q.quotaKey, q.label)}
+                                    </span>
+                                    <span style={{ color: pctColor, fontWeight: 600 }}>{q.remainingPct}%</span>
+                                  </div>
+                                  <div style={{ color: q.remainingPct < 100 ? '#f59e0b' : 'var(--text-dim)', fontSize: 10.5 }}>
+                                    {liveReset}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Chưa có dữ liệu quota</div>
+                        )}
                       </div>
                     );
                   })}

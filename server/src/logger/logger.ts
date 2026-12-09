@@ -77,6 +77,56 @@ export class Logger {
   security(message: string, meta?: Record<string, unknown>): void {
     this.write('SECURITY', message, meta);
   }
+
+  perf(op: string, durationMs: number, meta?: Record<string, unknown>): void {
+    const rounded = Math.round(durationMs);
+    const level = rounded >= 500 ? 'WARN' : 'INFO';
+    this.write(level, `PERF ${op}`, { op, durationMs: rounded, ...meta });
+  }
+
+  readLogs(limit = 200): Array<{ ts: string; level: string; message: string; [key: string]: unknown }> {
+    const max = Math.max(1, Math.min(1000, limit));
+    const files: string[] = [];
+    const rotated = `${this.logFile}.1`;
+    if (fs.existsSync(rotated)) files.push(rotated);
+    if (fs.existsSync(this.logFile)) files.push(this.logFile);
+    const parsed: Array<{ ts: string; level: string; message: string; [key: string]: unknown }> = [];
+    for (const fp of files) {
+      try {
+        const content = fs.readFileSync(fp, 'utf8');
+        for (const line of content.split(/\r?\n/)) {
+          const t = line.trim();
+          if (!t) continue;
+          try {
+            const obj = JSON.parse(t) as { ts?: string; level?: string; message?: string };
+            if (obj && typeof obj.message === 'string') {
+              parsed.push({
+                ts: obj.ts || '',
+                level: obj.level || 'INFO',
+                message: obj.message,
+                ...obj,
+              });
+            }
+          } catch {
+            // Skip malformed log line
+          }
+        }
+      } catch {
+        // Ignore read failure
+      }
+    }
+    return parsed.slice(-max).reverse();
+  }
+
+  clearLogs(): void {
+    try {
+      if (fs.existsSync(this.logFile)) fs.writeFileSync(this.logFile, '', 'utf8');
+      const rotated = `${this.logFile}.1`;
+      if (fs.existsSync(rotated)) fs.unlinkSync(rotated);
+    } catch {
+      // Ignore clear failure
+    }
+  }
 }
 
 export const logger = new Logger();

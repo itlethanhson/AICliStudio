@@ -654,21 +654,22 @@ export function SmartPromptComposer({
     }
     if (parts.length === 0) return;
 
-    // Pre-turn Shadow Git checkpoint before AI edits code
-    if (!effectiveText.startsWith('/')) {
-      try {
-        const res = await api.createCheckpoint(sessionId, trimmed.slice(0, 60));
-        setCheckpointStatus(res.status);
-      } catch {
-        // Non-fatal: still allow sending prompt
-      }
-    }
-
+    // Send immediately to terminal without blocking on Shadow Git commit
     onSendToTerminal(parts.join(' '));
     setText('');
     setImages([]);
     setFileQuery(null);
     setSlashQuery(null);
+
+    // Pre-turn Shadow Git checkpoint in background (non-blocking)
+    if (!effectiveText.startsWith('/')) {
+      void api
+        .createCheckpoint(sessionId, trimmed.slice(0, 60))
+        .then((res) => setCheckpointStatus(res.status))
+        .catch(() => {
+          // Non-fatal: still allow sending prompt
+        });
+    }
   };
 
   const handleSaveCustomSnippet = async () => {
@@ -726,7 +727,7 @@ export function SmartPromptComposer({
     }
     setGitShellRunning(true);
     try {
-      const res = await api.execSessionGit(sessionId, trimmed);
+      const res = await api.execSessionShell(sessionId, trimmed);
       setGitShellResult({ cmd: trimmed, ...res });
     } catch (err) {
       setGitShellResult({
@@ -888,7 +889,7 @@ export function SmartPromptComposer({
                   setPopoverTab('git');
                 }}
               >
-                Lệnh Git ({GIT_PRESET_COMMANDS.length})
+                Lệnh Shell &amp; Git ({GIT_PRESET_COMMANDS.length})
               </button>
               {onOpenGitManager && (
                 <button
@@ -932,7 +933,7 @@ export function SmartPromptComposer({
                       void runGitShellCommand(gitShellCmd);
                     }
                   }}
-                  placeholder="git status -s (Enter để chạy thẳng Shell, 0 token AI)"
+                  placeholder="git status -s, npm test, php -l, dir (0 token AI)"
                 />
                 <button
                   type="button"
@@ -1479,6 +1480,26 @@ export function SmartPromptComposer({
                   </span>
                 </button>
               )}
+              <button
+                type="button"
+                className="composer-tools-item"
+                disabled={disabled}
+                onClick={() => {
+                  setShowToolsMenu(false);
+                  setShowFilePicker(false);
+                  setPopoverTab('git');
+                  setShowSnippets(true);
+                  window.setTimeout(() => {
+                    gitShellInputRef.current?.focus();
+                    gitShellInputRef.current?.select();
+                  }, 40);
+                }}
+              >
+                <span className="composer-tools-item-left">
+                  <PlayIcon size={13} />
+                  <span>Terminal nhanh (0 token)</span>
+                </span>
+              </button>
               <button
                 type="button"
                 className="composer-tools-item"

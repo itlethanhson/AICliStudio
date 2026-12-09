@@ -41,6 +41,26 @@ export class CodexAdapter implements PtyCliAdapter {
     }
 
     try {
+      if (resolved.mode === 'node-js') {
+        const pkgPath = path.resolve(path.dirname(resolved.targetPath), '..', 'package.json');
+        if (fs.existsSync(pkgPath)) {
+          try {
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+            if (pkg.version) {
+              const version = `codex-cli ${pkg.version}`;
+              const versionWarning = version.includes('0.172.') ? undefined : `Tested with codex-cli 0.172.x, found ${version}`;
+              return {
+                available: true,
+                version,
+                path: resolved.targetPath,
+                versionWarning,
+              };
+            }
+          } catch {
+            // Fallback to CLI invocation below
+          }
+        }
+      }
       const cmd = resolved.mode === 'node-js' ? process.execPath : 'powershell.exe';
       const args =
         resolved.mode === 'node-js'

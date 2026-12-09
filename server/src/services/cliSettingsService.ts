@@ -318,6 +318,7 @@ export function saveCodexSettings(patch: {
 
 export const AGY_USAGE_HISTORY_FILE = path.join(APP_DATA_DIR, 'agy_usage_history.json');
 export const AGY_ACCOUNTS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_accounts_cache.json');
+export const AGY_MODELS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_models_cache.json');
 
 export function detectCurrentAgyAccountIdentity(cliDirPath?: string): { email: string } | null {
   const baseDir = cliDirPath || path.join(os.homedir(), '.gemini', 'antigravity-cli');
@@ -798,6 +799,49 @@ export async function getAgyAccountStatus(
     }
   }
 
+  if (!forceRefresh && !agyAccountCache && !options?.runner && !agyAccountInflight) {
+    const exe = resolveAgyEntry();
+    if (exe) {
+      const store = loadAgyAccountsCache(options?.accountsCachePath);
+      const activeEntry =
+        store.accounts.find((a) => a.isActive) ||
+        (store.activeAccountId ? store.accounts.find((a) => a.accountId === store.activeAccountId) : undefined);
+      const currentIdentity = detectCurrentAgyAccountIdentity(options?.cliDirPath);
+      const emailMatches =
+        !currentIdentity?.email ||
+        activeEntry?.accountId === currentIdentity.email.toLowerCase();
+      if (activeEntry && activeEntry.quotas.length > 0 && emailMatches) {
+        const hist = loadAgyUsageHistory(options?.historyPath).entries;
+        const staleQuotas = attachDeltaPoints(
+          activeEntry.quotas.map((q) => ({
+            quotaKey: q.quotaKey,
+            label: q.label,
+            remainingPct: q.remainingPct,
+            resetAt: q.resetAt,
+            resetState: classifyResetState(q.remainingPct, q.resetAt, now),
+            deltaPoints: null,
+          })),
+          hist
+        );
+        const staleStatus: AgyAccountStatus = {
+          accountState: 'authenticated',
+          accountEmail: activeEntry.accountId.includes('@') ? activeEntry.displayName : null,
+          installed: true,
+          loggedIn: true,
+          checkedAt: activeEntry.lastCheckedAt || new Date(now).toISOString(),
+          fromCache: true,
+          cooldownRemainingSec: 0,
+          useG1Credits,
+          usageLines: [],
+          quotas: staleQuotas,
+        };
+        agyAccountCache = { at: 0, value: staleStatus };
+        void getAgyAccountStatus(true, options).catch(() => {});
+        return staleStatus;
+      }
+    }
+  }
+
   if (agyAccountInflight) return agyAccountInflight;
 
   agyAccountInflight = (async (): Promise<AgyAccountStatus> => {
@@ -818,9 +862,13 @@ export async function getAgyAccountStatus(
       };
     }
     try {
+      const t0 = Date.now();
       const stdout = options?.runner
         ? await options.runner()
         : (await execFileAsync(exe, ['usage'], { timeout: 10_000, windowsHide: true })).stdout;
+      if (!options?.runner) {
+        logger.perf('agy.usage', Date.now() - t0);
+      }
       const lines = stdout
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -913,13 +961,34 @@ export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[
   if (!forceRefresh && agyModelsCache && now - agyModelsCache.at < AGY_MODELS_TTL_MS) {
     return agyModelsCache.value;
   }
+  if (!forceRefresh && !agyModelsCache) {
+    try {
+      if (fs.existsSync(AGY_MODELS_CACHE_FILE)) {
+        const disk = JSON.parse(fs.readFileSync(AGY_MODELS_CACHE_FILE, 'utf8')) as {
+          at?: number;
+          models?: AgyModelItem[];
+        };
+        if (Array.isArray(disk?.models) && disk.models.length > 0) {
+          agyModelsCache = { at: Number(disk.at) || 0, value: disk.models };
+          if (now - agyModelsCache.at >= AGY_MODELS_TTL_MS && !agyModelsInflight) {
+            void listAgyModels(true).catch(() => {});
+          }
+          return disk.models;
+        }
+      }
+    } catch {
+      // Ignore disk cache read errors
+    }
+  }
   if (agyModelsInflight) return agyModelsInflight;
 
   agyModelsInflight = (async (): Promise<AgyModelItem[]> => {
     const exe = resolveAgyEntry();
     if (!exe) return [];
+    const t0 = Date.now();
     try {
       const { stdout } = await execFileAsync(exe, ['models'], { timeout: 8000, windowsHide: true });
+      logger.perf('agy.models', Date.now() - t0);
       const models: AgyModelItem[] = [];
       for (const line of stdout.split(/\r?\n/)) {
         const trimmed = line.trim();
@@ -931,7 +1000,13 @@ export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[
           models.push({ id: trimmed, label: trimmed });
         }
       }
-      agyModelsCache = { at: Date.now(), value: models };
+      const savedAt = Date.now();
+      agyModelsCache = { at: savedAt, value: models };
+      try {
+        atomicWriteJsonFile(AGY_MODELS_CACHE_FILE, { at: savedAt, models });
+      } catch {
+        // Ignore disk cache write errors
+      }
       return models;
     } catch {
       return agyModelsCache?.value ?? [];
