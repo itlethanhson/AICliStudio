@@ -977,12 +977,17 @@ input[type="color"]::-moz-color-swatch {
   font-weight: 400;
 }
 
+.floating-drawer-right:has(> div:first-child .modal-title) {
+  padding-top: 0;
+}
+
 .floating-drawer-right > div:first-child:has(.modal-title) {
   position: sticky;
-  top: -16px;
-  z-index: 20;
+  top: 0;
+  flex-shrink: 0;
+  z-index: 30;
   background: var(--bg-surface);
-  margin: -16px -16px 0;
+  margin: 0 -16px;
   padding: 14px 16px 10px;
   border-bottom: 1px solid var(--border-subtle);
   border-top-left-radius: 10px;
@@ -1002,12 +1007,17 @@ input[type="color"]::-moz-color-swatch {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
 }
 
+.modal-card:has(> div:first-child .modal-title) {
+  padding-top: 0;
+}
+
 .modal-card > div:first-child:has(.modal-title) {
   position: sticky;
-  top: -20px;
-  z-index: 20;
+  top: 0;
+  flex-shrink: 0;
+  z-index: 30;
   background: var(--bg-surface);
-  margin: -20px -20px 0;
+  margin: 0 -20px;
   padding: 16px 20px 12px;
   border-bottom: 1px solid var(--border-subtle);
   border-top-left-radius: 10px;

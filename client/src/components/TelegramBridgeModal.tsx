@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type TelegramBridgeStatus, type TelegramShortcutItem } from '../api';
-import { RefreshIcon, SendIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
+import { DocViewerModal } from './DocViewerModal';
+import { FileTextIcon, RefreshIcon, SendIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
 
 interface TelegramBridgeModalProps {
   initialStatus: TelegramBridgeStatus | null;
@@ -27,6 +28,7 @@ export function TelegramBridgeModal({
   const [newLabel, setNewLabel] = useState('');
   const [newKind, setNewKind] = useState<'prompt' | 'git'>('prompt');
   const [newCmd, setNewCmd] = useState('');
+  const [showDocs, setShowDocs] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -144,9 +146,20 @@ export function TelegramBridgeModal({
               {status?.running ? 'Đang chạy' : 'Đang tắt'}
             </span>
           </h3>
-          <button type="button" className="btn btn-icon-mini" onClick={onClose} aria-label="Đóng">
-            <XIcon size={13} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Đọc hướng dẫn cài đặt Telegram Bot (docs/TELEGRAM_BRIDGE_GUIDE.md)"
+              onClick={() => setShowDocs(true)}
+            >
+              <FileTextIcon size={12} />
+              <span>Hướng dẫn</span>
+            </button>
+            <button type="button" className="btn btn-icon-mini" onClick={onClose} aria-label="Đóng">
+              <XIcon size={13} />
+            </button>
+          </div>
         </div>
 
         <div className="git-mgr-tabs">
@@ -400,6 +413,13 @@ export function TelegramBridgeModal({
           </button>
         </div>
       </div>
+      {showDocs && (
+        <DocViewerModal
+          docName="TELEGRAM_BRIDGE_GUIDE.md"
+          title="Hướng dẫn thiết lập Telegram Bridge"
+          onClose={() => setShowDocs(false)}
+        />
+      )}
     </div>
   );
 }

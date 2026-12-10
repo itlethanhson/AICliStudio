@@ -537,6 +537,8 @@ export const api = {
     apiFetch<{ entries: SystemLogEntry[] }>(`/api/logs?limit=${limit}`),
   clearLogs: () =>
     apiFetch<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+  getDoc: (docName: string) =>
+    apiFetch<{ name: string; content: string }>(`/api/docs/${encodeURIComponent(docName)}`),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {

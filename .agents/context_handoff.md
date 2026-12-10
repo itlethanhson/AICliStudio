@@ -1,6 +1,6 @@
 # Context Handoff — AICliStudio
 
-> **Cập nhật:** 2026-12-09 17:02 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (70/70 tests)**.
+> **Cập nhật:** 2026-12-10 16:28 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (70/70 tests)**.
 
 ## 1. Mục tiêu phiên vừa thực hiện
 1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
@@ -19,6 +19,9 @@
 10. **Nâng cấp ô chat căn giữa `720px` Auto-Wide phong cách `gemini.google` (`SmartPromptComposer.tsx`, `index.css`):**
     - Mặc định căn giữa `max-width: 720px`, 1 hàng gọn (`~48px`) khi trống/gõ ngắn, tự chuyển sang 2 tầng `auto-grow` bằng CSS Flexbox `order` (giữ nguyên `<textarea>` nên không mất focus) khi xuống dòng/đính kèm ảnh, và tự bung Full Width `100%` khi gõ `>= 4` dòng kèm nút bấm thủ công `⤢`/`⤡`.
     - Gom `@File & Thư mục`, `Chọn ảnh`, `Hoàn tác`, `Timeline`, `Handoff & Rules` vào popover dấu `+` bên trong ô chat; giữ nút `Mẫu` bên cạnh; nút Gửi tròn xanh (`.composer-send-circle`, nền `#047857`, viền `#10b981`) chỉ hiển thị khi có nội dung.
+13. **In-Popup Docs Viewer & Fixed Sticky Close Button (`DocViewerModal.tsx`, `GitManagerModal.tsx`, `TelegramBridgeModal.tsx`, `routes.ts`, `api.ts`, `index.css`):**
+    - Thêm `GET /api/docs/:docName` (whitelist `GITHUB_SETUP_GUIDE.md`, `TELEGRAM_BRIDGE_GUIDE.md`) + `DocViewerModal` render Markdown và gắn nút `Hướng dẫn` trực tiếp trên header `GitManagerModal` & `TelegramBridgeModal`.
+    - Sửa sticky modal/drawer header sang `top: 0; flex-shrink: 0;` kèm `:has(> div:first-child .modal-title) { padding-top: 0; }` để nút Đóng (`X`) cố định tuyệt đối ở 1 vị trí khi cuộn dài.
 12. **Terminal nhanh 0-token, Tối ưu Hiệu năng 4 giai đoạn, Fix nháy CMD khi F5 & Logs Viewer (`gitExecService.ts`, `CodexAdapter.ts`, `cliSettingsService.ts`, `logger.ts`, `routes.ts`, `SmartPromptComposer.tsx`, `TerminalView.tsx`, `MonacoCodeEditor.tsx`, `CodeWorkspaceDrawer.tsx`, `LogsModal.tsx`, `App.tsx`):**
     - **Terminal nhanh (0 token):** Bổ sung `parseSafeShellCommandChain()` & `execSafeShellInWorkspace()` (`POST /api/sessions/:id/shell/exec`) hỗ trợ `git`, `npm`, `npx`, `node`, `php`, `composer`, `python`, `pip`, `vitest`, `tsc`, `ls`/`dir` (an toàn không operator nguy hiểm), gắn mục `Terminal nhanh (0 token)` trong menu `+`.
     - **Gửi Prompt tức thì & TUI/Code mượt:** `handleSend()` gửi ngay vào terminal và chạy `createCheckpoint` nền không chặn UI; giảm `pasteDelayMs` xuống `20–120ms`; tách lazy `MonacoCodeEditor.tsx` khỏi `CodeWorkspaceDrawer.tsx` (chỉ tải Monaco 4.7MB khi mở file); chỉ gom buffer `Structured` khi đang ở chế độ `Structured`.
@@ -58,7 +61,7 @@
 
 ## 2. Các file đã tạo / chỉnh sửa trong phiên
 - **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/logger/logger.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter,CustomCliAdapter}.ts`, `server/src/services/{cliSettingsService,customCliService,modelProfileService,fileSearchService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
-- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,CodeWorkspaceDrawer,MonacoCodeEditor,LogsModal,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal,StructuredLogPanel}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/utils/structuredLogParser.ts`, `client/src/{App,api}.ts*`, `client/src/index.css`.
+- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,CodeWorkspaceDrawer,MonacoCodeEditor,LogsModal,DocViewerModal,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal,StructuredLogPanel}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/utils/structuredLogParser.ts`, `client/src/{App,api}.ts*`, `client/src/index.css`.
 - **Tests & Docs:** `tests/unit/{cliSettings,ptyInputWriter,fileSearchService,customCliAndProfiles,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex,kehoach_google_quota,kehoach_cli_custom_perf}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
 
 ## 3. Việc cần làm tiếp theo (Next Steps)

@@ -146,6 +146,30 @@ export function createApiRouter(deps: {
     res.json({ ok: true });
   });
 
+  const ALLOWED_DOCS = new Set(['GITHUB_SETUP_GUIDE.md', 'TELEGRAM_BRIDGE_GUIDE.md']);
+  router.get('/docs/:docName', (req, res) => {
+    const rawName = typeof req.params.docName === 'string' ? path.basename(req.params.docName.trim()) : '';
+    if (!ALLOWED_DOCS.has(rawName)) {
+      res.status(404).json({ error: 'DOC_NOT_FOUND' });
+      return;
+    }
+    const candidates = [
+      path.resolve(process.cwd(), 'docs', rawName),
+      path.resolve(process.cwd(), '..', 'docs', rawName),
+    ];
+    const found = candidates.find((p) => fs.existsSync(p));
+    if (!found) {
+      res.status(404).json({ error: 'DOC_FILE_MISSING' });
+      return;
+    }
+    try {
+      const content = fs.readFileSync(found, 'utf8');
+      res.json({ name: rawName, content });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   router.get('/config', (_req, res) => {
     const cfg = loadConfig();
     res.json({

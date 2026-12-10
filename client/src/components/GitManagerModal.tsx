@@ -6,7 +6,8 @@ import {
   type GitWorkspaceInfo,
   type ManagedGitRepoItem,
 } from '../api';
-import { FolderIcon, RefreshIcon, SearchIcon, TrashIcon, XIcon } from './Icons';
+import { DocViewerModal } from './DocViewerModal';
+import { FileTextIcon, FolderIcon, RefreshIcon, SearchIcon, TrashIcon, XIcon } from './Icons';
 
 function highlightMatch(text: string, query: string): ReactNode {
   const q = query.trim();
@@ -73,6 +74,7 @@ export function GitManagerModal({
   const [confirmDeleteGhRepo, setConfirmDeleteGhRepo] = useState<string | null>(null);
   const [repoQuery, setRepoQuery] = useState('');
   const [activeRepoIdx, setActiveRepoIdx] = useState(0);
+  const [showDocs, setShowDocs] = useState(false);
   const [showGhHelp, setShowGhHelp] = useState(false);
   const repoQueryRef = useRef(repoQuery);
   repoQueryRef.current = repoQuery;
@@ -388,6 +390,15 @@ export function GitManagerModal({
             )}
           </h3>
           <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Đọc hướng dẫn cài đặt & phân quyền GitHub (docs/GITHUB_SETUP_GUIDE.md)"
+              onClick={() => setShowDocs(true)}
+            >
+              <FileTextIcon size={12} />
+              <span>Hướng dẫn</span>
+            </button>
             <button type="button" className="btn btn-icon-mini" disabled={busy} onClick={() => void loadAll()}>
               <RefreshIcon size={12} />
               <span>Làm mới</span>
@@ -984,6 +995,13 @@ export function GitManagerModal({
           </div>
         )}
       </div>
+      {showDocs && (
+        <DocViewerModal
+          docName="GITHUB_SETUP_GUIDE.md"
+          title="Hướng dẫn kết nối GitHub & Phân quyền"
+          onClose={() => setShowDocs(false)}
+        />
+      )}
     </div>
   );
 }
