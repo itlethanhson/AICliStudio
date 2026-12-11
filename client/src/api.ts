@@ -527,6 +527,11 @@ export const api = {
     }),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
+  logoutAgyAccount: () =>
+    apiFetch<{ ok: boolean; status: AgyAccountStatus; message?: string }>('/api/cli/agy/logout', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   getAgyUsageHistory: () =>
     apiFetch<{ version: number; entries: AgyUsageHistoryEntry[] }>('/api/cli/agy/usage-history'),
   clearAgyUsageHistory: () =>

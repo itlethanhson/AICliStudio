@@ -978,6 +978,22 @@ export async function getAgyAccountStatus(
   return agyAccountInflight;
 }
 
+export async function logoutAgyAccount(): Promise<{ ok: boolean; status: AgyAccountStatus; message?: string }> {
+  const exe = resolveAgyEntry();
+  if (!exe) {
+    throw new Error('Agy CLI chưa được cài đặt');
+  }
+  const { stdout, stderr } = await execFileAsync(exe, ['logout'], {
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  agyAccountCache = null;
+  agyModelsCache = null;
+  const status = await getAgyAccountStatus(true);
+  const message = (stdout || stderr || 'Đã đăng xuất tài khoản Google của Agy.').trim();
+  return { ok: true, status, message };
+}
+
 export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[]> {
   const now = Date.now();
   if (!forceRefresh && agyModelsCache && now - agyModelsCache.at < AGY_MODELS_TTL_MS) {

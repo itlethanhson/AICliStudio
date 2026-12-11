@@ -120,6 +120,7 @@ export function CliSettingsModal({
   const [agyHistory, setAgyHistory] = useState<AgyUsageHistoryEntry[]>([]);
   const [showAgyHistory, setShowAgyHistory] = useState(false);
   const [agyRefreshing, setAgyRefreshing] = useState(false);
+  const [agyLoggingOut, setAgyLoggingOut] = useState(false);
   const [creditsSaving, setCreditsSaving] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const agyLoadedRef = useRef(false);
@@ -995,6 +996,31 @@ export function CliSettingsModal({
                 <ZapIcon size={12} />
                 <span>{testing ? 'Đang test...' : 'Test kết nối'}</span>
               </button>
+              {agyAccount?.loggedIn && (
+                <button
+                  className="btn"
+                  style={{ color: '#fca5a5', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+                  disabled={agyLoggingOut}
+                  onClick={async () => {
+                    if (!window.confirm('Đăng xuất tài khoản Google hiện tại của Agy CLI?')) return;
+                    setAgyLoggingOut(true);
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      const res = await api.logoutAgyAccount();
+                      setAgyAccount(res.status);
+                      onAgyAccountUpdated?.(res.status);
+                      setMsg(res.message || 'Đã đăng xuất tài khoản Google.');
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setAgyLoggingOut(false);
+                    }
+                  }}
+                >
+                  <span>{agyLoggingOut ? 'Đang đăng xuất...' : 'Đăng xuất Google'}</span>
+                </button>
+              )}
               <button className="btn" onClick={onClose}>Đóng</button>
               <button
                 className="btn btn-primary"

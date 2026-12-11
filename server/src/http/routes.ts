@@ -24,6 +24,7 @@ import {
   listAgyModels,
   loadAgyAccountsCache,
   loadAgyUsageHistory,
+  logoutAgyAccount,
   probeModelsEndpoint,
   renameAgyConversation,
   saveAgyCreditsSetting,
@@ -287,6 +288,14 @@ export function createApiRouter(deps: {
   router.get('/cli/agy/account', async (req, res) => {
     const force = req.query.refresh === '1' || req.query.refresh === 'true';
     res.json(await getAgyAccountStatus(force));
+  });
+
+  router.post('/cli/agy/logout', async (_req, res) => {
+    try {
+      res.json(await logoutAgyAccount());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   router.get('/cli/agy/usage-history', (_req, res) => {
