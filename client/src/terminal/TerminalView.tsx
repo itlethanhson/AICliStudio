@@ -23,6 +23,7 @@ interface TerminalViewProps {
   onStateChange: (state: SessionState) => void;
   onDimensionsChange?: (cols: number, rows: number) => void;
   onRegisterSender?: (sender: ((text: string) => void) | null) => void;
+  onRegisterRawSender?: (sender: ((raw: string) => void) | null) => void;
   onRegisterBufferReader?: (reader: (() => string) | null) => void;
   onOutputChunk?: (text: string) => void;
   onOpenCommandPalette?: () => void;
@@ -48,6 +49,7 @@ export function TerminalView({
   onStateChange,
   onDimensionsChange,
   onRegisterSender,
+  onRegisterRawSender,
   onRegisterBufferReader,
   onOutputChunk,
   onOpenCommandPalette,
@@ -309,6 +311,11 @@ export function TerminalView({
       }, pasteDelayMs);
     });
 
+    onRegisterRawSender?.((raw: string) => {
+      sendBinaryInput(raw);
+      term.focus();
+    });
+
     onRegisterBufferReader?.(() => {
       const buf = term.buffer.active;
       const total = buf.length;
@@ -446,6 +453,7 @@ export function TerminalView({
     return () => {
       disposed = true;
       onRegisterSender?.(null);
+      onRegisterRawSender?.(null);
       onRegisterBufferReader?.(null);
       if (resizeTimer) window.clearTimeout(resizeTimer);
       container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });

@@ -28,6 +28,12 @@ interface CodeWorkspaceDrawerProps {
   onToggleTreeOnly?: () => void;
   requestedSidebarTab?: 'files' | 'git';
   requestedSidebarTick?: number;
+  onSendSelectionToPrompt?: (payload: {
+    filePath: string;
+    startLine: number;
+    endLine: number;
+    code: string;
+  }) => void;
 }
 
 export default function CodeWorkspaceDrawer({
@@ -40,6 +46,7 @@ export default function CodeWorkspaceDrawer({
   onToggleTreeOnly,
   requestedSidebarTab,
   requestedSidebarTick,
+  onSendSelectionToPrompt,
 }: CodeWorkspaceDrawerProps) {
   const [sidebarTab, setSidebarTab] = useState<'files' | 'git'>(requestedSidebarTab ?? 'files');
 
@@ -64,6 +71,7 @@ export default function CodeWorkspaceDrawer({
   const [err, setErr] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const [codeSelection, setCodeSelection] = useState<{ startLine: number; endLine: number; text: string } | null>(null);
 
   useEffect(() => {
     try {
@@ -203,6 +211,25 @@ export default function CodeWorkspaceDrawer({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           {!treeOnly && statusMsg && <span style={{ fontSize: 11, color: '#34a87c' }}>{statusMsg}</span>}
+          {!treeOnly && mode === 'edit' && activePath && codeSelection && onSendSelectionToPrompt && (
+            <button
+              type="button"
+              className="btn btn-primary btn-icon-mini"
+              title={`Gửi đoạn L${codeSelection.startLine}-L${codeSelection.endLine} xuống ô Prompt`}
+              onClick={() => {
+                onSendSelectionToPrompt({
+                  filePath: activePath,
+                  startLine: codeSelection.startLine,
+                  endLine: codeSelection.endLine,
+                  code: codeSelection.text,
+                });
+                setStatusMsg(`Đã gửi L${codeSelection.startLine}-${codeSelection.endLine} xuống Prompt`);
+                window.setTimeout(() => setStatusMsg(null), 2000);
+              }}
+            >
+              <span>Hỏi AI đoạn này</span>
+            </button>
+          )}
           {!treeOnly && activePath && (
             <button
               className="btn btn-icon-mini"
@@ -327,6 +354,7 @@ export default function CodeWorkspaceDrawer({
                     content={content}
                     diffOriginal={diffOriginal}
                     onChange={(v) => setContent(v)}
+                    onSelectionChange={setCodeSelection}
                   />
                 </Suspense>
               )}

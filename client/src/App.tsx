@@ -352,6 +352,12 @@ export function App() {
   }, []);
 
   const terminalSendersByTabRef = useRef<Map<string, (text: string) => void>>(new Map());
+  const terminalRawSendersByTabRef = useRef<Map<string, (raw: string) => void>>(new Map());
+  const [streamingByTab, setStreamingByTab] = useState<Record<string, boolean>>({});
+  const [confirmByTab, setConfirmByTab] = useState<Record<string, boolean>>({});
+  const streamIdleTimersRef = useRef<Map<string, number>>(new Map());
+  const [composerDraftInjection, setComposerDraftInjection] = useState<{ id: number; text: string } | null>(null);
+  const draftInjectSeqRef = useRef(0);
   const terminalSenderRef = useMemo(
     () => ({
       get current(): ((text: string) => void) | null {
@@ -1049,6 +1055,22 @@ export function App() {
 
   const handleOutputChunkForTab = useCallback(
     (tabId: string, chunk: string) => {
+      const clean = chunk.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+      if (clean.trim()) {
+        setStreamingByTab((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
+        const prevTimer = streamIdleTimersRef.current.get(tabId);
+        if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+        const timer = window.setTimeout(() => {
+          streamIdleTimersRef.current.delete(tabId);
+          setStreamingByTab((prev) => (prev[tabId] ? { ...prev, [tabId]: false } : prev));
+        }, 1600);
+        streamIdleTimersRef.current.set(tabId, timer);
+
+        if (/\(\s*y\s*\/\s*n\s*\)|\[\s*y\s*\/\s*n\s*\]|allow\s+(once|always)|proceed\?/i.test(clean)) {
+          setConfirmByTab((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
+        }
+      }
+
       if (tabId !== activeTabIdRef.current || viewModeRef.current !== 'structured') {
         return;
       }
@@ -1715,6 +1737,10 @@ export function App() {
                             if (fn) terminalSendersByTabRef.current.set(tab.id, fn);
                             else terminalSendersByTabRef.current.delete(tab.id);
                           }}
+                          onRegisterRawSender={(fn) => {
+                            if (fn) terminalRawSendersByTabRef.current.set(tab.id, fn);
+                            else terminalRawSendersByTabRef.current.delete(tab.id);
+                          }}
                           onRegisterBufferReader={(fn) => {
                             if (fn) terminalReadersByTabRef.current.set(tab.id, fn);
                             else terminalReadersByTabRef.current.delete(tab.id);
@@ -1748,9 +1774,22 @@ export function App() {
                         cli={tab.session.cli}
                         disabled={!tabActive}
                         checkpointRefreshKey={checkpointRefreshKey}
-                        onSendToTerminal={(promptText) =>
-                          terminalSendersByTabRef.current.get(tab.id)?.(promptText)
-                        }
+                        onSendToTerminal={(promptText) => {
+                          setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                          terminalSendersByTabRef.current.get(tab.id)?.(promptText);
+                        }}
+                        onSendRawToTerminal={(raw) => {
+                          setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                          terminalRawSendersByTabRef.current.get(tab.id)?.(raw);
+                        }}
+                        onGrabTerminalError={() => {
+                          const raw = terminalReadersByTabRef.current.get(tab.id)?.() ?? '';
+                          const lines = raw.split(/\r?\n/).filter((l) => l.trim());
+                          return lines.slice(-20).join('\n');
+                        }}
+                        externalDraftInjection={tab.id === activeTab.id ? composerDraftInjection : null}
+                        isAiStreaming={Boolean(streamingByTab[tab.id])}
+                        promptNeedsConfirm={Boolean(confirmByTab[tab.id])}
                         onRequestUndo={(st) => {
                           setActiveTabId(tab.id);
                           setUndoPreviewStatus(st);
@@ -2049,6 +2088,11 @@ export function App() {
                   onToggleTreeOnly={() => setIdeTreeOnly((v) => !v)}
                   requestedSidebarTab={codeDrawerTabRequest.tab}
                   requestedSidebarTick={codeDrawerTabRequest.tick}
+                  onSendSelectionToPrompt={({ filePath, startLine, endLine, code }) => {
+                    draftInjectSeqRef.current += 1;
+                    const text = `@${filePath}#L${startLine}-L${endLine} Kiểm tra đoạn code này:\n\`\`\`\n${code}\n\`\`\``;
+                    setComposerDraftInjection({ id: draftInjectSeqRef.current, text });
+                  }}
                   onClose={() => setShowCodePane(false)}
                 />
               </Suspense>

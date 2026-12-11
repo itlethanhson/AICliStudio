@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
 import { FilePickerPopover } from './FilePickerPopover';
-import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, SquareIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -17,6 +17,11 @@ interface SmartPromptComposerProps {
   disabled?: boolean;
   checkpointRefreshKey?: number;
   onSendToTerminal: (text: string) => void;
+  onSendRawToTerminal?: (raw: string) => void;
+  onGrabTerminalError?: () => string;
+  externalDraftInjection?: { id: number; text: string } | null;
+  isAiStreaming?: boolean;
+  promptNeedsConfirm?: boolean;
   onRequestUndo: (status: CheckpointStatus | null) => void;
   onOpenTimeline?: () => void;
   onOpenGitManager?: () => void;
@@ -27,6 +32,59 @@ interface SmartPromptComposerProps {
 }
 
 const SNIPPETS_ORDER_STORAGE_KEY = 'aiclistudio_snippets_order';
+const PROMPT_HISTORY_KEY = 'aiclistudio_prompt_history';
+const PINNED_PROMPTS_KEY = 'aiclistudio_pinned_prompts';
+const VOICE_LANG_KEY = 'aiclistudio_voice_lang';
+const NOTIFY_SOUND_KEY = 'aiclistudio_notify_sound';
+
+interface PinnedPromptChip {
+  id: string;
+  title: string;
+  content: string;
+}
+
+const DEFAULT_PINNED_PROMPTS: PinnedPromptChip[] = [
+  { id: 'pin-fix', title: 'Fix lỗi', content: 'Kiểm tra nguyên nhân gốc rễ và sửa lỗi này giúp tôi.' },
+  { id: 'pin-review', title: 'Review diff', content: 'Kiểm tra lại toàn bộ thay đổi hiện tại xem có lỗi logic hoặc edge-case nào không.' },
+  { id: 'pin-short', title: 'Trả lời ngắn', content: 'Trả lời ngắn gọn, đi thẳng vào giải pháp.' },
+  { id: 'pin-plan', title: 'Lên kế hoạch', content: 'Lên kế hoạch chi tiết từng bước trước khi sửa code.' },
+];
+
+function playCompletionChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.11);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+    window.setTimeout(() => void ctx.close().catch(() => {}), 400);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+function enhancePromptText(raw: string): string {
+  const clean = raw.trim().replace(/\s+/g, ' ');
+  if (!clean) return raw;
+  const mentions = clean.match(/@[^\s]+/g) || [];
+  const body = clean.replace(/@[^\s]+/g, '').replace(/\s+/g, ' ').trim();
+  const lines: string[] = [];
+  if (mentions.length > 0) {
+    lines.push(`Ngữ cảnh: ${mentions.join(' ')}`);
+  }
+  lines.push(`Mục tiêu: ${body || clean}`);
+  lines.push('Yêu cầu: Phân tích đúng trọng tâm, giữ nguyên logic không liên quan và kiểm tra chạy lại sau khi sửa.');
+  return lines.join('\n');
+}
 
 interface GitPresetCommand {
   group: string;
@@ -237,6 +295,11 @@ export function SmartPromptComposer({
   disabled,
   checkpointRefreshKey = 0,
   onSendToTerminal,
+  onSendRawToTerminal,
+  onGrabTerminalError,
+  externalDraftInjection,
+  isAiStreaming = false,
+  promptNeedsConfirm = false,
   onRequestUndo,
   onOpenTimeline,
   onOpenGitManager,
@@ -250,6 +313,103 @@ export function SmartPromptComposer({
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
   const voiceBaseTextRef = useRef('');
+  const [voiceLang, setVoiceLang] = useState<'vi' | 'en'>(() =>
+    localStorage.getItem(VOICE_LANG_KEY) === 'en' ? 'en' : 'vi'
+  );
+  const [notifySound, setNotifySound] = useState<boolean>(() =>
+    localStorage.getItem(NOTIFY_SOUND_KEY) !== '0'
+  );
+  const [promptHistory, setPromptHistory] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(PROMPT_HISTORY_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const historyDraftRef = useRef('');
+  const [showHistoryPopover, setShowHistoryPopover] = useState(false);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
+  const [pinnedPrompts, setPinnedPrompts] = useState<PinnedPromptChip[]>(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_PROMPTS_KEY);
+      if (!raw) return DEFAULT_PINNED_PROMPTS;
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed) && parsed.length > 0
+        ? (parsed as PinnedPromptChip[])
+        : DEFAULT_PINNED_PROMPTS;
+    } catch {
+      return DEFAULT_PINNED_PROMPTS;
+    }
+  });
+  const streamStartedAtRef = useRef<number | null>(null);
+  const prevStreamingRef = useRef<boolean>(false);
+  const [promptQueue, setPromptQueue] = useState<Array<{ id: string; text: string }>>([]);
+  const [autoRunQueue, setAutoRunQueue] = useState(true);
+  const queueDispatchTimerRef = useRef<number | null>(null);
+
+  const dispatchQueuedPrompt = (item: { id: string; text: string }) => {
+    setPromptQueue((prev) => prev.filter((q) => q.id !== item.id));
+    onSendToTerminal(item.text);
+    if (!item.text.startsWith('/')) {
+      void api
+        .createCheckpoint(sessionId, item.text.slice(0, 60))
+        .then((res) => setCheckpointStatus(res.status))
+        .catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (queueDispatchTimerRef.current !== null) {
+      window.clearTimeout(queueDispatchTimerRef.current);
+      queueDispatchTimerRef.current = null;
+    }
+    if (!isAiStreaming && !disabled && autoRunQueue && promptQueue.length > 0) {
+      const nextItem = promptQueue[0];
+      queueDispatchTimerRef.current = window.setTimeout(() => {
+        queueDispatchTimerRef.current = null;
+        dispatchQueuedPrompt(nextItem);
+      }, 380);
+    }
+    return () => {
+      if (queueDispatchTimerRef.current !== null) {
+        window.clearTimeout(queueDispatchTimerRef.current);
+        queueDispatchTimerRef.current = null;
+      }
+    };
+  }, [isAiStreaming, disabled, autoRunQueue, promptQueue]);
+
+  useEffect(() => {
+    if (isAiStreaming && !prevStreamingRef.current) {
+      streamStartedAtRef.current = Date.now();
+    } else if (!isAiStreaming && prevStreamingRef.current) {
+      const startedAt = streamStartedAtRef.current;
+      streamStartedAtRef.current = null;
+      if (notifySound && startedAt && Date.now() - startedAt >= 1500) {
+        playCompletionChime();
+      }
+    }
+    prevStreamingRef.current = isAiStreaming;
+  }, [isAiStreaming, notifySound]);
+
+  useEffect(() => {
+    if (!externalDraftInjection || !externalDraftInjection.text) return;
+    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${externalDraftInjection.text}` : externalDraftInjection.text));
+    textareaRef.current?.focus();
+  }, [externalDraftInjection]);
+
+  useEffect(() => {
+    if (!showHistoryPopover) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node)) {
+        setShowHistoryPopover(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [showHistoryPopover]);
 
   useEffect(() => {
     if (!showSessionConfig) return;
@@ -313,7 +473,7 @@ export function SmartPromptComposer({
     }
 
     const rec = new SpeechRec();
-    rec.lang = 'vi-VN';
+    rec.lang = voiceLang === 'en' ? 'en-US' : 'vi-VN';
     rec.continuous = true;
     rec.interimResults = true;
     voiceBaseTextRef.current = text.trimEnd();
@@ -777,6 +937,18 @@ export function SmartPromptComposer({
 
     // Send immediately to terminal without blocking on Shadow Git commit
     onSendToTerminal(parts.join(' '));
+    if (trimmed) {
+      setPromptHistory((prev) => {
+        const next = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 50);
+        try {
+          localStorage.setItem(PROMPT_HISTORY_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setHistoryIdx(-1);
+    }
     setText('');
     setImages([]);
     setFileQuery(null);
@@ -791,6 +963,40 @@ export function SmartPromptComposer({
           // Non-fatal: still allow sending prompt
         });
     }
+  };
+
+  const handleQueueCurrent = () => {
+    if (disabled) return;
+    const trimmed = text.trim();
+    const expandedMacro = expandUniversalSlashMacro(trimmed);
+    const effectiveText = expandedMacro ?? trimmed;
+    const parts: string[] = [];
+    for (const img of images) {
+      parts.push(`@${img.relativePath}`);
+    }
+    if (effectiveText) {
+      parts.push(effectiveText);
+    }
+    if (parts.length === 0) return;
+
+    const fullText = parts.join(' ');
+    setPromptQueue((prev) => [...prev, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: fullText }]);
+    if (trimmed) {
+      setPromptHistory((prev) => {
+        const next = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 50);
+        try {
+          localStorage.setItem(PROMPT_HISTORY_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setHistoryIdx(-1);
+    }
+    setText('');
+    setImages([]);
+    setFileQuery(null);
+    setSlashQuery(null);
   };
 
   const handleSaveCustomSnippet = async () => {
@@ -1315,6 +1521,30 @@ export function SmartPromptComposer({
                   <span style={{ fontWeight: 600 }}>{s.title}</span>
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{s.content.slice(0, 70)}</span>
                 </button>
+                <button
+                  type="button"
+                  className={`btn btn-icon-mini ${pinnedPrompts.some((p) => p.id === s.id) ? 'btn-primary' : ''}`}
+                  title={pinnedPrompts.some((p) => p.id === s.id) ? 'Bỏ ghim khỏi thanh nhanh' : 'Ghim lên thanh nhanh'}
+                  onClick={() => {
+                    setPinnedPrompts((prev) => {
+                      const exists = prev.some((p) => p.id === s.id);
+                      const next = exists
+                        ? prev.filter((p) => p.id !== s.id)
+                        : [...prev, { id: s.id, title: s.title, content: s.content }].slice(-6);
+                      try {
+                        localStorage.setItem(PINNED_PROMPTS_KEY, JSON.stringify(next));
+                      } catch {
+                        // ignore
+                      }
+                      return next;
+                    });
+                  }}
+                >
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 17v5" />
+                    <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                  </svg>
+                </button>
                 {!s.builtin && (
                   <button
                     type="button"
@@ -1515,7 +1745,181 @@ export function SmartPromptComposer({
         </div>
       )}
 
-      <div className={`composer-shell ${isStacked ? 'is-stacked' : ''}`}>
+      {promptQueue.length > 0 && (
+        <div className="composer-queue-bar" aria-label="Hàng đợi Prompt">
+          <div className="composer-queue-head">
+            <span className="composer-queue-title">Hàng đợi ({promptQueue.length})</span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className={`composer-chip ${autoRunQueue ? 'active' : ''}`}
+                onClick={() => setAutoRunQueue((v) => !v)}
+                title="Tự động gửi prompt tiếp theo khi AI chạy xong"
+              >
+                {autoRunQueue ? 'Tự chạy: Bật' : 'Tự chạy: Tắt'}
+              </button>
+              <button
+                type="button"
+                className="composer-chip"
+                onClick={() => setPromptQueue([])}
+              >
+                Xóa hết
+              </button>
+            </div>
+          </div>
+          <div className="composer-queue-list">
+            {promptQueue.map((item, idx) => (
+              <div key={item.id} className="composer-queue-item">
+                <span className="composer-queue-idx">#{idx + 1}</span>
+                <span className="composer-queue-text" title={item.text}>{item.text}</span>
+                <button
+                  type="button"
+                  className="composer-chip"
+                  disabled={disabled}
+                  title="Gửi ngay lập tức"
+                  onClick={() => dispatchQueuedPrompt(item)}
+                >
+                  Chạy ngay
+                </button>
+                {idx > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    title="Đưa lên trước"
+                    onClick={() =>
+                      setPromptQueue((prev) => {
+                        const next = [...prev];
+                        const [moved] = next.splice(idx, 1);
+                        next.splice(idx - 1, 0, moved);
+                        return next;
+                      })
+                    }
+                  >
+                    ↑
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  title="Xóa khỏi hàng đợi"
+                  onClick={() => setPromptQueue((prev) => prev.filter((q) => q.id !== item.id))}
+                >
+                  <XIcon size={11} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="composer-quick-bar">
+        <div className="composer-quick-group">
+          {onSendRawToTerminal && (
+            <>
+              <button
+                type="button"
+                className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
+                disabled={disabled}
+                title="Gửi đồng ý (y + Enter) xuống CLI"
+                onClick={() => onSendRawToTerminal('y\r')}
+              >
+                Đồng ý (y)
+              </button>
+              <button
+                type="button"
+                className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
+                disabled={disabled}
+                title="Gửi từ chối (n + Enter) xuống CLI"
+                onClick={() => onSendRawToTerminal('n\r')}
+              >
+                Từ chối (n)
+              </button>
+              {(['1', '2', '3'] as const).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
+                  disabled={disabled}
+                  title={`Chọn mục ${n} (${n} + Enter)`}
+                  onClick={() => onSendRawToTerminal(`${n}\r`)}
+                >
+                  {n}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="composer-chip"
+                disabled={disabled}
+                title="Gửi phím Enter xuống CLI"
+                onClick={() => onSendRawToTerminal('\r')}
+              >
+                Enter
+              </button>
+            </>
+          )}
+          {onGrabTerminalError && (
+            <button
+              type="button"
+              className="composer-chip"
+              disabled={disabled}
+              title="Lấy 20 dòng output/lỗi gần nhất trên TUI đưa vào ô prompt"
+              onClick={() => {
+                const snippet = onGrabTerminalError().trim();
+                if (!snippet) {
+                  setLocalNotice('Chưa có nội dung lỗi/output mới trên terminal.');
+                  window.setTimeout(() => setLocalNotice(null), 2500);
+                  return;
+                }
+                const block = `Kiểm tra và sửa lỗi sau trên TUI:\n\`\`\`\n${snippet}\n\`\`\``;
+                setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${block}` : block));
+                textareaRef.current?.focus();
+              }}
+            >
+              Lấy lỗi TUI
+            </button>
+          )}
+          {pinnedPrompts.map((pin) => (
+            <button
+              key={pin.id}
+              type="button"
+              className="composer-chip is-pin"
+              disabled={disabled}
+              title={pin.content}
+              onClick={() => {
+                setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${pin.content}` : pin.content));
+                textareaRef.current?.focus();
+              }}
+            >
+              {pin.title}
+            </button>
+          ))}
+        </div>
+
+        <div className="composer-quick-status">
+          <span className={`composer-ai-state ${isAiStreaming ? 'streaming' : ''}`}>
+            <span className={`status-dot ${isAiStreaming ? 'pulse green' : ''}`} />
+            {isAiStreaming ? 'AI đang chạy' : 'Sẵn sàng'}
+          </span>
+          <button
+            type="button"
+            className={`composer-chip ${notifySound ? 'active' : ''}`}
+            title={notifySound ? 'Âm báo khi AI chạy xong: ĐANG BẬT' : 'Âm báo khi AI chạy xong: ĐANG TẮT'}
+            onClick={() => {
+              const next = !notifySound;
+              setNotifySound(next);
+              try {
+                localStorage.setItem(NOTIFY_SOUND_KEY, next ? '1' : '0');
+              } catch {
+                // ignore
+              }
+            }}
+          >
+            {notifySound ? 'Chuông: Bật' : 'Chuông: Tắt'}
+          </button>
+        </div>
+      </div>
+
+      <div className={`composer-shell ${isStacked ? 'is-stacked' : ''} ${isAiStreaming ? 'is-streaming' : ''}`}>
         <div className="composer-left-group" ref={toolsMenuRef}>
           <button
             type="button"
@@ -1754,6 +2158,29 @@ export function SmartPromptComposer({
                 return;
               }
             }
+            if (e.key === 'ArrowUp' && !fileQuery && !slashQuery && promptHistory.length > 0) {
+              const atStart = e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0;
+              if (!text.trim() || historyIdx >= 0 || atStart) {
+                e.preventDefault();
+                if (historyIdx === -1) historyDraftRef.current = text;
+                const nextIdx = Math.min(promptHistory.length - 1, historyIdx + 1);
+                setHistoryIdx(nextIdx);
+                setText(promptHistory[nextIdx] ?? '');
+                return;
+              }
+            }
+            if (e.key === 'ArrowDown' && !fileQuery && !slashQuery && historyIdx >= 0) {
+              e.preventDefault();
+              const nextIdx = historyIdx - 1;
+              if (nextIdx < 0) {
+                setHistoryIdx(-1);
+                setText(historyDraftRef.current);
+              } else {
+                setHistoryIdx(nextIdx);
+                setText(promptHistory[nextIdx] ?? '');
+              }
+              return;
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               handleSend();
@@ -1762,6 +2189,72 @@ export function SmartPromptComposer({
         />
 
         <div className="composer-right-group">
+          {isAiStreaming && onSendRawToTerminal && (
+            <button
+              type="button"
+              className="composer-stop-btn"
+              title="Dừng lệnh đang chạy (Ctrl+C)"
+              aria-label="Dừng lệnh đang chạy"
+              onClick={() => onSendRawToTerminal('\x03')}
+            >
+              <SquareIcon size={11} />
+            </button>
+          )}
+
+          <div className="composer-config-wrap" ref={historyMenuRef}>
+            <button
+              type="button"
+              className={`composer-icon-pill ${showHistoryPopover ? 'active' : ''}`}
+              disabled={disabled || promptHistory.length === 0}
+              title={promptHistory.length > 0 ? 'Lịch sử prompt đã gửi (hoặc bấm ↑ khi ô trống)' : 'Chưa có lịch sử prompt'}
+              aria-label="Lịch sử prompt"
+              onClick={() => setShowHistoryPopover((v) => !v)}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M12 7v5l4 2" />
+              </svg>
+            </button>
+            {showHistoryPopover && promptHistory.length > 0 && (
+              <div className="composer-config-popover" style={{ minWidth: 300, maxHeight: 240, overflowY: 'auto' }}>
+                <div className="popover-group-label" style={{ padding: '2px 4px 4px' }}>Lịch sử Prompt gần nhất</div>
+                {promptHistory.slice(0, 15).map((item, i) => (
+                  <button
+                    key={`${i}-${item.slice(0, 16)}`}
+                    type="button"
+                    className="popover-item"
+                    onClick={() => {
+                      setText(item);
+                      setShowHistoryPopover(false);
+                      textareaRef.current?.focus();
+                    }}
+                  >
+                    <span style={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%', display: 'block' }}>
+                      {item}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {text.trim().length > 0 && (
+            <button
+              type="button"
+              className="composer-icon-pill"
+              disabled={disabled}
+              title="Chuẩn hóa / làm gọn prompt rõ ràng hơn"
+              aria-label="Chuẩn hóa prompt"
+              onClick={() => {
+                setText((prev) => enhancePromptText(prev));
+                textareaRef.current?.focus();
+              }}
+            >
+              <SparklesIcon size={13} />
+            </button>
+          )}
+
           {sessionConfigContent && (
             <div className="composer-config-wrap" ref={configMenuRef}>
               <button
@@ -1780,6 +2273,23 @@ export function SmartPromptComposer({
               )}
             </div>
           )}
+
+          <button
+            type="button"
+            className="composer-voice-lang-btn"
+            title={`Ngôn ngữ Voice hiện tại: ${voiceLang === 'vi' ? 'Tiếng Việt (vi-VN)' : 'English (en-US)'} — Bấm để đổi`}
+            onClick={() => {
+              const next = voiceLang === 'vi' ? 'en' : 'vi';
+              setVoiceLang(next);
+              try {
+                localStorage.setItem(VOICE_LANG_KEY, next);
+              } catch {
+                // ignore
+              }
+            }}
+          >
+            {voiceLang.toUpperCase()}
+          </button>
 
           <button
             type="button"
@@ -1821,19 +2331,32 @@ export function SmartPromptComposer({
           </button>
 
           {(text.trim().length > 0 || images.length > 0) && (
-            <button
-              type="button"
-              className="composer-send-circle"
-              disabled={disabled}
-              onClick={() => {
-                handleSend();
-                setWideMode('auto');
-              }}
-              title="Gửi vào terminal (Enter hoặc Ctrl+Enter)"
-              aria-label="Gửi tin nhắn"
-            >
-              <SendIcon size={15} />
-            </button>
+            <>
+              {isAiStreaming && (
+                <button
+                  type="button"
+                  className="composer-queue-add-btn"
+                  disabled={disabled}
+                  onClick={handleQueueCurrent}
+                  title="Thêm vào hàng đợi — tự động gửi khi AI chạy xong"
+                >
+                  + Hàng đợi
+                </button>
+              )}
+              <button
+                type="button"
+                className="composer-send-circle"
+                disabled={disabled}
+                onClick={() => {
+                  handleSend();
+                  setWideMode('auto');
+                }}
+                title="Gửi vào terminal (Enter hoặc Ctrl+Enter)"
+                aria-label="Gửi tin nhắn"
+              >
+                <SendIcon size={15} />
+              </button>
+            </>
           )}
         </div>
       </div>

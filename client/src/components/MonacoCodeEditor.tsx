@@ -23,6 +23,7 @@ interface MonacoCodeEditorProps {
   content: string;
   diffOriginal: string;
   onChange: (value: string) => void;
+  onSelectionChange?: (sel: { startLine: number; endLine: number; text: string } | null) => void;
 }
 
 export default function MonacoCodeEditor({
@@ -31,6 +32,7 @@ export default function MonacoCodeEditor({
   content,
   diffOriginal,
   onChange,
+  onSelectionChange,
 }: MonacoCodeEditorProps) {
   if (mode === 'edit') {
     return (
@@ -40,6 +42,27 @@ export default function MonacoCodeEditor({
         language={language}
         value={content}
         onChange={(v) => onChange(v ?? '')}
+        onMount={(editor) => {
+          editor.onDidChangeCursorSelection(() => {
+            if (!onSelectionChange) return;
+            const sel = editor.getSelection();
+            const model = editor.getModel();
+            if (!sel || !model || sel.isEmpty()) {
+              onSelectionChange(null);
+              return;
+            }
+            const selectedText = model.getValueInRange(sel);
+            if (!selectedText.trim()) {
+              onSelectionChange(null);
+              return;
+            }
+            onSelectionChange({
+              startLine: sel.startLineNumber,
+              endLine: sel.endLineNumber,
+              text: selectedText.slice(0, 4000),
+            });
+          });
+        }}
         options={{
           minimap: { enabled: false },
           fontSize: 13,
