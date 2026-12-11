@@ -262,7 +262,56 @@ Bộ test sử dụng **Vitest** (`tests/unit/*` và `tests/integration/ws-lifec
 
 ---
 
-## 8. Tài liệu hướng dẫn (Docs)
+## 8. Checklist thiết lập máy mới (Môi trường, Tài khoản, Key, Skills & MCP)
+
+Khi chuyển sang máy tính khác (ví dụ máy ở nhà), thực hiện theo đúng thứ tự sau để `AICliStudio` hoạt động đầy đủ mọi tính năng:
+
+### Bước 1: Cài đặt phần mềm & công cụ nền
+- [ ] **Node.js `>= 22.0.0`** (khuyến nghị Node 22/24 LTS).
+- [ ] **Git** (bắt buộc cho Git Manager và Shadow Git `/undo`).
+- [ ] **GitHub CLI (`gh`)** *(nếu dùng tạo/xóa repo trong Git Manager)* — đăng nhập bằng `gh auth login` (xem thêm `docs/GITHUB_SETUP_GUIDE.md`).
+- [ ] **Visual Studio Build Tools (C++)** *(trên Windows, chỉ cần nếu `npm install` phải biên dịch lại `node-pty`)*.
+
+### Bước 2: Cài đặt các AI CLI
+- [ ] **Codex CLI:** `npm i -g @openai/codex` (kiểm tra `codex --version`).
+- [ ] **Claude Code CLI:** `npm i -g @anthropic-ai/claude-code` (kiểm tra `claude --version`).
+- [ ] **Antigravity CLI (`agy`):** Cài đặt Antigravity IDE / `agy.exe` (đảm bảo có tại `%LOCALAPPDATA%\agy\bin\agy.exe` hoặc trong `PATH`).
+
+### Bước 3: Clone / Kéo code & Build
+```bash
+git clone https://github.com/itlethanhson/AICliStudio.git
+cd AICliStudio
+npm install
+npm run build
+npm start
+```
+*(Những lần sau chỉ cần `git pull --rebase origin main && npm run build && npm start`).*
+
+### Bước 4: Kết nối Tài khoản & API Key (không nằm trong Git repo)
+Mở trình duyệt tại `http://127.0.0.1:3456` → vào **Setting API & Tài khoản CLI** (hoặc cấu hình trực tiếp các file bên dưới):
+
+| Dịch vụ / CLI | Cách kết nối / Nơi nhập | File lưu trữ cục bộ trên máy |
+| :--- | :--- | :--- |
+| **Agy (Google Account)** | Đăng nhập trên Antigravity IDE hoặc chạy `agy` trong terminal để login | `~/.gemini/antigravity-cli/` & cache hạn mức `~/.aiclistudio/agy_accounts_cache.json` |
+| **Claude CLI** | Tab **Claude CLI**: nhập `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`, `Model` (hoặc chạy `claude login`) | `~/.claude/settings.json` |
+| **Codex CLI** | Tab **Codex CLI**: nhập `OPENAI_API_KEY` / `env_key`, `base_url`, `Model` (hoặc chạy `codex login`) | `~/.codex/auth.json`, `~/.codex/config.toml`, `~/.codex/.env` |
+| **Custom CLI & Profiles** | Tab **+ Custom CLI & Models**: thêm endpoint/provider riêng nếu dùng | `~/.aiclistudio/custom_clis.json`, `~/.aiclistudio/model_profiles.json` |
+| **Telegram Bridge** *(tùy chọn)* | Nút **Telegram** trên Topbar: nhập `Bot Token` (`@BotFather`) & `Chat ID` | `~/.aiclistudio/telegram_bridge.json` |
+
+### Bước 5: Đồng bộ Skills, MCP & Hội thoại (tùy chọn khi đổi máy)
+Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên **không tự đẩy lên Git**:
+- **Skills:** Copy hoặc đồng bộ các thư mục `~/.agents/skills`, `~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills` rồi quản lý bật/tắt chéo trong tab **Skills**.
+- **MCP Servers:** Import hoặc quản lý tập trung tại tab **MCP** (`~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml`).
+- **Hội thoại Agy đã ghim:** Dùng nút **Export Pinned** trong tab **Agy** ở máy cũ (xuất file `.aicli-conv.gz`) rồi **Import** ở máy mới.
+
+### Biến môi trường tùy chọn của `AICliStudio`
+- `AICLI_PORT`: Đổi cổng chạy server (mặc định `3456`).
+- `AICLI_DATA_DIR`: Đổi thư mục lưu dữ liệu nội bộ (mặc định `~/.aiclistudio`).
+- `AICLI_NO_BROWSER=1`: Không tự mở trình duyệt khi khởi động server (hữu ích khi chạy qua tool nền như `LocalServerControl`).
+
+---
+
+## 9. Tài liệu hướng dẫn (Docs)
 
 - [Hướng dẫn Cài đặt Kết nối & Phân quyền GitHub (`docs/GITHUB_SETUP_GUIDE.md`)](./docs/GITHUB_SETUP_GUIDE.md) — Cài đặt Git & GitHub CLI (`gh`), đăng nhập `gh auth login`, cấp đủ scopes (`repo`, `delete_repo`, `read:org`, `workflow`), cấu hình `origin`/danh tính Git và xử lý lỗi (`HTTP_404`, `MISSING_DELETE_REPO_SCOPE`).
 - [Hướng dẫn Tạo Bot & Kết nối Telegram Bridge (`docs/TELEGRAM_BRIDGE_GUIDE.md`)](./docs/TELEGRAM_BRIDGE_GUIDE.md) — Tạo bot qua `@BotFather`, lấy `Chat ID` từ `@userinfobot`, kết nối Remote Mode và điều khiển duyệt quyền `y/n` từ xa.
