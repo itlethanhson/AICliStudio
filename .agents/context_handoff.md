@@ -1,69 +1,56 @@
-# Context Handoff — AICliStudio
+<!-- Exported from Agy conversation 5ad595b8-4836-4dc1-93ec-ea0319476a7f -->
 
-> **Cập nhật:** 2026-12-10 16:28 | **Trạng thái:** Đã build (`shared`, `server`, `client` PASS) & pass **21/21 test files (70/70 tests)**.
+# Biên Bản Bàn Giao — Quy Trình Tự Động Up Host Nasani
 
-## 1. Mục tiêu phiên vừa thực hiện
-1. **Khắc phục gõ tiếng Việt & tối ưu Composer (`ptyInputWriter.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `envBuilder.ts`):**
-   - Dùng `StringDecoder('utf8')` ở server + cắt chunk theo ranh giới UTF-8 ở client, tách nhịp `15ms` giữa `Backspace` (`\x7f`/`\b`) và non-ASCII riêng cho `claude`, thêm `LC_ALL='en_US.UTF-8'`.
-   - Đổi `Enter` gửi prompt (`Shift+Enter` xuống dòng, có `!isComposing` guard cho `Enter` và `detectMentions`), thêm `Alt+I` / `Ctrl+.` nhảy nhanh từ Terminal xuống Composer.
-   - Nâng cấp popover **Mẫu lệnh & Slash**: bổ sung lệnh `/` cho Codex/Claude/Agy, thêm 5 mẫu prompt thực chiến, thêm tab **Lệnh Git** chia 2 quy trình (Đẩy lần đầu B1→B5 & Cập nhật hằng ngày B1→B4), sửa lưu thứ tự kéo thả mẫu prompt (`localStorage` + `/api/snippets/reorder`).
-   - Thêm **Side Inspector** cố định bên phải mép ngoài popover và chế độ **Chạy Shell Git trực tiếp (0 token AI)** qua `POST /api/sessions/:id/git/exec` với panel kết quả tùy chỉnh chiều rộng (`360/480/620` hoặc kéo mép phải), khung xanh lá `.git-side-panel-ok` khi `git push` thành công (`exitCode === 0`) và tô màu vàng `.git-warn-text` (`#fbbf24`) cho dòng có `warning:`.
-   - Mở rộng bộ **Slash Commands & Macros**: thêm lệnh 0-token `/checkpoint [nhãn]` & `/git`, macro dùng chung cho cả 3 CLI (`/caveman`, `/handoff`, `/recap`, `/verify`, `/debug`, `/audit`, `/simplify`) tự tạo mốc Shadow Git trước khi chạy, cùng lệnh gốc từng CLI (`/approvals`, `/fork`, `/mcp`, `/context`, `/permissions`, `/resume`, `/teamwork`, `/browser`, `/plugin`).
-   - Nâng cấp **`@File & Thư mục` (`fileSearchService.ts`, `FilePickerPopover.tsx`, `routes.ts`)**: lập chỉ mục BFS (tối đa `20.000` mục, cache 3s) trả về cả `dir` & `file` gồm `.agents/`, `.github/`, `.vscode/`; thêm `GET /api/ide/search`; inline `@` highlight & `Tab` drill-down vào `@thư_mục/`; nút `@File` mở Popover duyệt cây thư mục đầy đủ, lọc `Tất cả/File/Thư mục` và chọn nhiều mục bằng checkbox `#047857`, kèm `tests/unit/fileSearchService.test.ts`.
-8. **Quản lý Google Account (Agy), Usage, Cache hồi 100%, Chống nháy CMD & Telegram `/quota` (`cliSettingsService.ts`, `routes.ts`, `telegramBridgeService.ts`, `CliSettingsModal.tsx`, `App.tsx`, `api.ts`):**
-   - Hoàn thành `kehoach/kehoach_google_quota.md`: TTL 60s (`refresh=0`), Hard Cooldown 15s (`refresh=1`), In-flight Lock, `quotaKey`, `resetState` (`full`/`countdown`/`ready`/`unknown`), `accountState` (`authenticated`/`logged_out`/`not_installed`/`unavailable`), `deltaPoints`, lịch sử `~/.aiclistudio/agy_usage_history.json` (max 50, atomic write, `.corrupt.<ts>` recovery), checkbox `useG1Credits` (`/credits`) qua `POST /api/cli/agy/settings/credits`.
-   - Tự động đọc email xác thực OAuth trực tiếp từ `~/.gemini/antigravity-cli/cli.log` & `log/cli-*.log` (`OAuth: authenticated successfully as <email>`) để tự lưu & cập nhật đè vào `~/.aiclistudio/agy_accounts_cache.json`, hiển thị lưới 4 nhóm model (`Gemini Tuần/5 giờ`, `Claude/GPT Tuần/5 giờ`) kèm đồng hồ đếm ngược thời gian hồi riêng cho từng nhóm và mốc `fullRecoveryAt` hồi 100% cho các tài khoản đã từng đăng nhập.
-   - Status Bar dưới đáy TUI hiển thị `<tên_email> · Tuần: X% · 5h: Y%` (ẩn 2 hạn mức Claude/GPT), đối chiếu khớp email khi dùng disk cache, tự lấy bản mới sau 3.5s khi có stale cache, đồng bộ 2 chiều qua `onAgyAccountUpdated` và auto-refresh 90s khi tab hiển thị; ô chọn **Chat** gắn tiền tố `[Agy]` ở đầu tiêu đề.
-   - Chống nháy CMD trên Windows: lazy-load API Agy khi vào đúng tab Agy trong `CliSettingsModal`, cache `listAgyConversations` 60s, thêm `-WindowStyle Hidden` cho mọi lệnh `powershell.exe` chạy ngầm (`windowsSpawn.ts`, `ClaudeAdapter.ts`, `CodexAdapter.ts`, `cliSettingsService.ts`), và ghi quy tắc **Windows No-CMD Flash** vào `AGENTS.md`.
-   - Telegram Bot: thêm lệnh `/quota` (dùng chung cache 60s, trả về kèm email `👤 Tài khoản: <email>` và thời gian hồi).
-10. **Nâng cấp ô chat căn giữa `720px` Auto-Wide phong cách `gemini.google` (`SmartPromptComposer.tsx`, `index.css`):**
-    - Mặc định căn giữa `max-width: 720px`, 1 hàng gọn (`~48px`) khi trống/gõ ngắn, tự chuyển sang 2 tầng `auto-grow` bằng CSS Flexbox `order` (giữ nguyên `<textarea>` nên không mất focus) khi xuống dòng/đính kèm ảnh, và tự bung Full Width `100%` khi gõ `>= 4` dòng kèm nút bấm thủ công `⤢`/`⤡`.
-    - Gom `@File & Thư mục`, `Chọn ảnh`, `Hoàn tác`, `Timeline`, `Handoff & Rules` vào popover dấu `+` bên trong ô chat; giữ nút `Mẫu` bên cạnh; nút Gửi tròn xanh (`.composer-send-circle`, nền `#047857`, viền `#10b981`) chỉ hiển thị khi có nội dung.
-13. **In-Popup Docs Viewer & Fixed Sticky Close Button (`DocViewerModal.tsx`, `GitManagerModal.tsx`, `TelegramBridgeModal.tsx`, `routes.ts`, `api.ts`, `index.css`):**
-    - Thêm `GET /api/docs/:docName` (whitelist `GITHUB_SETUP_GUIDE.md`, `TELEGRAM_BRIDGE_GUIDE.md`) + `DocViewerModal` render Markdown và gắn nút `Hướng dẫn` trực tiếp trên header `GitManagerModal` & `TelegramBridgeModal`.
-    - Sửa sticky modal/drawer header sang `top: 0; flex-shrink: 0;` kèm `:has(> div:first-child .modal-title) { padding-top: 0; }` để nút Đóng (`X`) cố định tuyệt đối ở 1 vị trí khi cuộn dài.
-12. **Terminal nhanh 0-token, Tối ưu Hiệu năng 4 giai đoạn, Fix nháy CMD khi F5 & Logs Viewer (`gitExecService.ts`, `CodexAdapter.ts`, `cliSettingsService.ts`, `logger.ts`, `routes.ts`, `SmartPromptComposer.tsx`, `TerminalView.tsx`, `MonacoCodeEditor.tsx`, `CodeWorkspaceDrawer.tsx`, `LogsModal.tsx`, `App.tsx`):**
-    - **Terminal nhanh (0 token):** Bổ sung `parseSafeShellCommandChain()` & `execSafeShellInWorkspace()` (`POST /api/sessions/:id/shell/exec`) hỗ trợ `git`, `npm`, `npx`, `node`, `php`, `composer`, `python`, `pip`, `vitest`, `tsc`, `ls`/`dir` (an toàn không operator nguy hiểm), gắn mục `Terminal nhanh (0 token)` trong menu `+`.
-    - **Gửi Prompt tức thì & TUI/Code mượt:** `handleSend()` gửi ngay vào terminal và chạy `createCheckpoint` nền không chặn UI; giảm `pasteDelayMs` xuống `20–120ms`; tách lazy `MonacoCodeEditor.tsx` khỏi `CodeWorkspaceDrawer.tsx` (chỉ tải Monaco 4.7MB khi mở file); chỉ gom buffer `Structured` khi đang ở chế độ `Structured`.
-    - **Agy Disk Cache & Hết nháy CMD khi F5:** Trả ngay snapshot từ `agy_accounts_cache.json` & `agy_models_cache.json` (`< 5ms`) rồi mới refresh nền; `CodexAdapter` đọc version trực tiếp từ `package.json` và nâng TTL `/api/cli/status` lên `10 phút`.
-    - **Performance Telemetry & LogsModal:** Thêm `logger.perf()`, `readLogs()`, `clearLogs()`, Express timing middleware (`>= 150ms` hoặc lỗi `>= 400`), `GET/DELETE /api/logs`, và nút **`Logs`** trên Status Bar mở `LogsModal`.
-11. **Code Drawer `Chỉ Cây`, Sticky Modal Close & Sửa Structured Mode (`CodeWorkspaceDrawer.tsx`, `StructuredLogPanel.tsx`, `TerminalView.tsx`, `structuredLogParser.ts`, `App.tsx`, `index.css`):**
-    - Thêm nút `Ẩn Code` / `Chỉ Cây` trên thanh tiêu đề bảng **Code** cho phép ẩn khung Monaco bên phải (lưu trạng thái & độ rộng `250px` mặc định vào `localStorage`), click file chỉ đánh dấu, click thư mục vẫn duyệt bình thường.
-    - Ghim cố định (`position: sticky`) thanh tiêu đề và nút Đóng (`X`) cho toàn bộ Modal (`.modal-card`) và Drawer (`.floating-drawer-right`).
-    - Sửa lỗi màn hình đen và thẻ co nhỏ trong chế độ **Structured**: thay biến CSS đúng chuẩn (`--text-main`, `--border-strong`, `--border-subtle`), thêm `flex-shrink: 0` cho `.structured-card`, trích xuất ngay 400 dòng buffer sẵn có từ `xterm`, lọc ký tự khung TUI rỗng, tăng cỡ chữ mặc định `14px` kèm nút `A-`/`A+` (`12–20px`) và nút `Copy` trên từng thẻ.
-9. **Tăng tốc Load, Thêm Custom CLI, Model Profiles & Sửa Màn hình đen (`customCliService.ts`, `CustomCliAdapter.ts`, `modelProfileService.ts`, `CliSettingsModal.tsx`, `main.tsx`):**
-   - Server TTL Cache + In-Flight Lock (`listAgyModels` 5m, `getAgyAccountStatus` 60s, `/cli/status` 30s) + Progressive Loading UI + `POST /api/cli/probe-models` (`Ping nhanh < 300ms`).
-   - Mở rộng `CliId = string` (`BUILTIN_CLIS`), CRUD Custom CLI (`~/.aiclistudio/custom_clis.json`, hot-reload vào `PtySessionManager` & Topbar), và Model/Provider Profiles (`~/.aiclistudio/model_profiles.json`, mask `apiKey`, 8 Preset, Tab `+ Custom CLI & Models`), kèm `tests/unit/customCliAndProfiles.test.ts`.
-   - Sửa tab CSS `.git-mgr-tabs`/`.git-mgr-tab` & `.btn-icon`, bổ sung JSON 404 fallback `/api/*`, `Array.isArray` guards và `AppErrorBoundary`, cập nhật quy chuẩn vào `UI_DESIGN_SYSTEM.md`.
-9. **TUI `Ctrl+C`/`Ctrl+V` & Chọn đoạn/dòng đưa xuống ô chat (`TerminalView.tsx`, `SmartPromptComposer.tsx`, `index.css`):**
-   - `Ctrl+C` tự copy khi đang bôi đen (gửi `\x03` khi không bôi đen); `Ctrl+V` đọc Clipboard dán chuẩn qua `term.paste()`.
-   - Khi bôi đen trên TUI hiện pill nổi `.terminal-selection-bar` (**Đưa xuống ô chat (`Alt+Q`)**, **Copy**, **X**), hoặc dùng `Shift+Alt+Click` / `Alt+Q` lấy trọn dòng logic (kể cả wrap) đẩy thẳng xuống ô chat đúng `sessionId` tab (tự bọc ```` ```...``` ```` nếu nhiều dòng).
-2. **Checkpoint Timeline (`/timeline`) (`shadowGitService.ts`, `CheckpointTimelineModal.tsx`):**
-   - Xem danh sách mốc Shadow Git, tạo checkpoint có nhãn, xem diff tô màu (`+`/`-`/`@@`), khôi phục 2 bước về bất kỳ mốc nào bằng `git read-tree --reset -u` + `git clean -fd` (giữ nguyên toàn bộ lịch sử mốc mới hơn).
-3. **Git Manager (`gitManagerService.ts`, `GitManagerModal.tsx`, `docs/GITHUB_SETUP_GUIDE.md`):**
-   - 3 tab: **Tài khoản & Remote** (`user.name`/`user.email` Global & Local, `origin` URL + `ls-remote`, `git init` + `.gitignore` mẫu Node/PHP/Python), **Nhánh** (tạo/chuyển/merge/push/xóa), **Dự án Git** (`recentWorkspaces` status, Clone từ URL, gợi ý `gh repo list --limit 100`, tạo Repo mới trên GitHub với `resolveGhBinary()` tự tìm `E:\REPO_GITHUB\GithubCli\gh.exe`, xóa Repo trên GitHub `POST /api/git/github-delete`, tìm nhanh Repository dạng Autocomplete highlight `<mark className="repo-match-highlight">` + điều hướng `↑`/`↓`/`Enter`/`Esc`, hộp **Hướng dẫn & Phân quyền** kèm nút Copy lệnh `gh auth refresh`).
-   - Nâng timeout `tests/unit/gitManagerService.test.ts` lên `15_000ms` để ổn định trên Windows.
-4. **Telegram Bridge — Menu 2 hàng, Lệnh tắt & Chat 2 chiều (`telegramBridgeService.ts`, `TelegramBridgeModal.tsx`, `routes.ts`, `kehoach/kehoach_menu_tele.md`):**
-   - Nút `Telegram: ON / OFF` + cài đặt trên Status Bar, modal `.modal-card` 2 Tab (**Kết nối & Thông báo** / **Menu & Lệnh tắt**) đúng chuẩn `UI_DESIGN_SYSTEM.md` (0 emoji, 100% Inline SVG, checkbox `#047857`), nút **Đồng bộ Menu lên Bot** (`POST /api/telegram/sync-menu`).
-   - Trên Telegram: bàn phím nhanh 2 hàng (`Tabs`, `Log (/tail)`, `Git Status`, `Đồng ý`, `Từ chối`, `Lệnh tắt`), `≡ Menu` (`/tabs`, `/tail`, `/git`, `/shortcuts`, `/undo`, `/menu`, `/hide`, `/help`), cập nhật tại chỗ bằng `editMessageText`, gộp thông minh `Đồng ý`/`Từ chối`, `Ctrl+C` (`\x03`), `Git` 0-token (`execGitCommandInWorkspace`), `/undo` 2 bước (`undoCheckpoint`), mở/tắt tab từ xa, chat trực tiếp + tự trả phản hồi AI sau 3.5s idle (`formatTuiResponseChunk`), mọi `callback_data <= 64 bytes`.
-5. **Khắc phục kết nối Agy CLI, tab 3 `detached` & thanh cuộn Codex (`CodexAdapter.ts`, `cliSettingsService.ts`, `config.ts`, `index.css`, `kehoach/kehoach_scroll_codex.md`):**
-   - Đổi thứ tự `--model <id>` lên trước `--print "Reply with just OK"` khi test Agy CLI (`agy.exe` không bị nuốt `--model` làm prompt); nâng timeout `agy usage` lên `10s`.
-   - Ép sàn `maxConcurrentWs >= 8` trong `loadConfig()` và cập nhật `~/.aiclistudio/config.json` để mở đủ 4 tab CLI song song không bị `detached`.
-   - Thêm cờ `--no-alt-screen` trong `CodexAdapter.ts` và đặt `overflow-y: auto !important` + thumb `#4b5563` cho `.xterm .xterm-viewport` để khôi phục thanh cuộn cho phiên Codex dài.
-5. **Chuẩn hóa UI Design System (`UI_DESIGN_SYSTEM.md`, `client/src/index.css`):**
-   - Toàn bộ `input[type="checkbox"]` & `input[type="radio"]` dùng `appearance: none` với viền `#059669`, nền khi chọn xanh lá đậm `#047857` (hover `#065f46`), dấu tick trắng `#ffffff` (dùng biến `--accent: #10b981`, không dùng `--accent-emerald`).
-   - Chuẩn hóa mọi modal dùng `.modal-backdrop` + `.modal-card` (không dùng `.modal-panel`).
-6. **Sửa lỗi `AGY_CONVERSATION_NOT_FOUND` & nháy CMD lúc khởi động (`cliSettingsService.ts`, `index.ts`):**
-   - `buildBrainHandoffFallback()` đọc `USER_INPUT` / `PLANNER_RESPONSE` trong `transcript.jsonl` + `*.md` + `.pb` khi `agy` CLI báo `trajectory not found` đối với conversation từ Antigravity Desktop/IDE (đã kiểm chứng thực tế khi chuyển conversation sang Codex/Claude).
-   - Dùng `rundll32.exe` (`url.dll,FileProtocolHandler`) thay `cmd.exe /c start` và đặt `windowsHide: true` cho toàn bộ lệnh `execFile` chạy ngầm (`cliSettingsService.ts`, `routes.ts`, `ideService.ts`, `shadowGitService.ts`, CLI adapters, `windowsSpawn.ts`).
-7. **Context Modal & Rules (`SharedContextModal.tsx`, `.agents/rules.md`):**
-   - Thêm nút **Chọn phiên `0.0 KB`** trong tab **Lịch sử Phiên**; tạo file quy tắc chung `.agents/rules.md`.
+## 1. Mục tiêu
+- Triển khai tự động các hợp đồng up host website Nasani bằng pipeline `nasani-auto-uphost` (`auto_uphost_cli.php` + Chrome Extension `NasaniAutoUphost` + `SKILL.md`).
+- Tối ưu tốc độ, độ ổn định và tiết kiệm token trong quy trình 3 bước (`prepare // station_1_only` → `station_3_upload` + `setup-and-restore` → `finalize` → chờ user duyệt rồi mới `cleanup`).
+- Xây dựng file báo cáo kiểm tra trực tiếp `baocao_uphost.php` tự động upload lên `public_html` sau restore và tự động xóa khi `cleanup`.
 
-## 2. Các file đã tạo / chỉnh sửa trong phiên
-- **Server:** `server/src/index.ts`, `server/src/config/config.ts`, `server/src/logger/logger.ts`, `server/src/pty/ptyInputWriter.ts`, `server/src/pty/PtySessionManager.ts`, `server/src/pty/windowsSpawn.ts`, `server/src/adapters/{envBuilder,AgyAdapter,ClaudeAdapter,CodexAdapter,CustomCliAdapter}.ts`, `server/src/services/{cliSettingsService,customCliService,modelProfileService,fileSearchService,gitExecService,gitManagerService,shadowGitService,ideService,snippetService,telegramBridgeService}.ts`, `server/src/http/routes.ts`.
-- **Client:** `client/src/main.tsx`, `client/src/components/{CliSettingsModal,CodeWorkspaceDrawer,MonacoCodeEditor,LogsModal,DocViewerModal,FilePickerPopover,GitManagerModal,TelegramBridgeModal,CheckpointTimelineModal,SmartPromptComposer,SharedContextModal,StructuredLogPanel}.tsx`, `client/src/terminal/TerminalView.tsx`, `client/src/utils/structuredLogParser.ts`, `client/src/{App,api}.ts*`, `client/src/index.css`.
-- **Tests & Docs:** `tests/unit/{cliSettings,ptyInputWriter,fileSearchService,customCliAndProfiles,gitExecService,gitManagerService,shadowGit,handoffErrorClassification,telegramBridgeService}.test.ts`, `README.md`, `UI_DESIGN_SYSTEM.md`, `kehoach/{kehoach_menu_tele,kehoach_scroll_codex,kehoach_google_quota,kehoach_cli_custom_perf}.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`, `AGENTS.md`, `.agents/rules.md`, `.agents/context_handoff.md`.
+## 2. Các file đã tạo / sửa
+- [auto_uphost_cli.php](file:///d:/RBWStack/www/tool/ConnectHost/scripts/auto_uphost_cli.php) *(đã kiểm tra `php -l` PASS)*:
+  - Thêm fallback `http://` → `https://` cho DirectAdmin trong `preflight` và `prepare`.
+  - Thêm tham số `--payload-file` và `--payload-b64` cho `run-browser-task` để tránh lỗi escape dấu nháy / ký tự `&` trên PowerShell 5.1.
+  - Bổ sung fallback `$cfg['suggested_php']` khi thiếu `php_version` ở `setup-host` và `save-report`.
+  - Thêm kiểm tra `PHP_VERSION_MISMATCH` (`pre_key_php_mismatch`) ở `Pre-Key Check` và cơ chế retry 3 lần (sleep 6s) khi gặp lỗi tạm thời `502`/`503`/`504` trong `run-restore`.
+  - Cập nhật `post-restore` tự upload `baocao_uphost.php` (`report_php_b64`) vào `public_html`; `healthcheck` kiểm tra `report_url` (`report_ready`); `cleanup` thêm `'baocao_uphost.php'` vào `$cleanExact`.
+  - Cập nhật luật cấu hình AI trong `post-restore` cho `config/type*.php` và `config/type/*.php`:
+    - Không có SSL (`!$enableSsl`) → ép `'ai' => false`.
+    - Có SSL + có AI (`$enableSsl && $enableAi`) → tự bỏ comment `// 'ai' => ...` và đặt `'ai' => true`.
+- [baocao_uphost.php](file:///d:/RBWStack/www/tool/ConnectHost/baocao_uphost.php) *(tạo mới, `php -l` PASS, đã test live)*:
+  - Trang báo cáo độc lập giao diện Dark Slate hiển thị: phiên bản PHP, ionCube Loader, HTTPS/GSC, biến `.env` (`ENVIRONMENT`, `CACHE_CSS`, `APP_PROTOCOL`, `APP_URL`, `RANDOMKEY`, Google/Cloudflare Captcha), kiểm tra kết nối PDO DB + cấu hình Email Server từ `table_setting.options`, và đoạn cấu hình AI trong `config/type*.php`.
+  - Không hiển thị link đăng nhập Admin.
+- [background.js](file:///D:/RBWStack/www/tool/extension/NasaniAutoUphost/background.js) *(đã kiểm tra `node --check` PASS)*:
+  - Thêm cơ chế chờ reload và retry 1 lần trong `station_1_only` khi `chrome.tabs.sendMessage` gặp `message channel closed` lúc trang `projects.nasani.vn` tự tải lại.
+- [SKILL.md](file:///C:/Users/nina2020-cus/.gemini/config/plugins/nasani-uphost/skills/nasani-auto-uphost/SKILL.md):
+  - Cập nhật hướng dẫn dùng `--payload-b64` / `--payload-file`, chạy song song `prepare // station_1_only`, `finalize --random-key=auto`, luật bật/tắt AI theo SSL (kèm bỏ `//`), và mẫu bàn giao 2 dòng chuẩn.
 
-## 3. Việc cần làm tiếp theo (Next Steps)
-- [ ] Khởi động lại server `AICliStudio` (`npm start`) để nạp đồng bộ bản build mới nhất (Google Account Cache & Quota, Telegram `/quota`, lazy-load Setting không nháy CMD, `--no-alt-screen` Codex, `maxConcurrentWs = 8`).
-- [ ] Commit & push toàn bộ thay đổi mới nhất lên GitHub (`https://github.com/itlethanhson/AICliStudio`).
+## 3. Quyết định kỹ thuật & Quy tắc bắt buộc
+- **Môi trường chạy CLI:** PHP tại `D:\RBWStack\bin\php\php-8.4.23\php.exe`; luôn truyền payload qua `--payload-b64=<base64>` khi gọi `run-browser-task` từ PowerShell 5.1.
+- **Luồng chuẩn mỗi hợp đồng:**
+  1. Chạy song song `prepare` và `run-browser-task --task-type=station_1_only` (dừng ngay nếu `DOMAIN_IP_NOT_POINTED` hoặc là HĐ `Nâng cấp` / `has_existing_website == true` cần user duyệt).
+  2. Chạy `run-browser-task --task-type=station_3_upload --payload-b64=...`.
+  3. Ghi file `d:\RBWStack\www\tool\ConnectHost\storage\auto_uphost_tokens\job_<contract>.json` (`php_version`, `enable_ssl`, `enable_ai`, `upload_verified: true`) rồi chạy `setup-and-restore`.
+  4. Chạy `finalize --config=... --random-key=auto` (fallback sang Extension `station_5_key` nếu `KYTHUAT_COOKIE_EXPIRED`; một số source cũ như `solarbp.vn` dùng key v1 tại `https://kythuat.nasanivietnam.vn/`).
+- **Quy tắc AI theo SSL:** Web không có SSL bắt buộc `'ai' => false`; web có SSL + gói viết bài AI phải kiểm tra và bỏ `//` trước `'ai' => true` trong `config/type*.php`.
+- **Quy tắc bàn giao & dọn dẹp:**
+  - Xuất đúng mẫu 2 dòng (không kèm link login admin):
+    ```text
+    [1]: <domain> <proto>://<domain>/
+    [2]: <domain> <proto>://<domain>/baocao_uphost.php
+    ```
+  - **Tuyệt đối không chạy `cleanup`** trước khi user xác nhận web OK.
+
+## 4. Các hợp đồng đã hoàn tất & cleanup trong phiên
+1. `2064426` (`sondauruby.com.vn`) — PHP 8.5, SSL, AI.
+2. `2010926` (`poj.vn`) — PHP 8.5, SSL, AI.
+3. `2022226` (`ttnsaigontravel.com`) — PHP 8.5, SSL, AI.
+4. `2082926` (`haichaumop.com`) — PHP 8.5, không SSL.
+5. `2057826` (`xecaungocsangphat.com`) — PHP 8.5, không SSL.
+6. `2009626` (`lienphuongprint.com`) — PHP 8.5, SSL, AI *(đã dùng test live `baocao_uphost.php` + cleanup)*.
+7. `2040026` (`tuetamduongsinh.com`) — PHP 8.5, không SSL *(đã test rule `'ai' => false` + `baocao_uphost.php` + cleanup)*.
+8. `1406126` (`solarbp.vn`) — PHP 8.5, SSL, AI *(đã test bỏ `// 'ai' => true`, key v1, `baocao_uphost.php` + cleanup)*.
+
+## 5. Việc còn lại
+- **Không còn tác vụ dang dở** (tất cả hợp đồng, chỉnh sửa code/extension/skill và dọn file dư đều đã hoàn tất).
+- Sẵn sàng nhận mã hợp đồng mới để chạy quy trình up host hoặc thực hiện yêu cầu tiếp theo của user.

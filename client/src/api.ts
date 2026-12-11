@@ -324,6 +324,18 @@ export interface SystemLogEntry {
   [key: string]: unknown;
 }
 
+export type SkillScope = 'shared' | 'agy' | 'claude' | 'codex';
+
+export interface SkillInventoryItem {
+  id: string;
+  name: string;
+  description: string;
+  sourceCli: SkillScope;
+  sourcePath: string;
+  installedIn: SkillScope[];
+  linkedIn: SkillScope[];
+}
+
 export interface AgyModelItem {
   id: string;
   label: string;
@@ -414,6 +426,7 @@ export const api = {
     cols: number,
     rows: number,
     options?: {
+      model?: string;
       permissionMode?: PermissionMode;
       reasoningEffort?: ReasoningEffort;
       conversationId?: string;
@@ -426,6 +439,7 @@ export const api = {
         workspacePath,
         cols,
         rows,
+        model: options?.model || undefined,
         permissionMode: options?.permissionMode,
         reasoningEffort: options?.reasoningEffort,
         conversationId: options?.conversationId,
@@ -539,6 +553,15 @@ export const api = {
     apiFetch<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
   getDoc: (docName: string) =>
     apiFetch<{ name: string; content: string }>(`/api/docs/${encodeURIComponent(docName)}`),
+  listSkills: () =>
+    apiFetch<{ roots: Record<SkillScope, string>; skills: SkillInventoryItem[] }>('/api/cli/skills'),
+  getSkillContent: (id: string) =>
+    apiFetch<{ id: string; content: string; sourcePath: string }>(`/api/cli/skills/${encodeURIComponent(id)}/content`),
+  syncSkill: (id: string, targetScope: SkillScope, enabled: boolean) =>
+    apiFetch<{ ok: boolean; skills: SkillInventoryItem[] }>('/api/cli/skills/sync', {
+      method: 'POST',
+      body: JSON.stringify({ id, targetScope, enabled }),
+    }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
@@ -575,6 +598,31 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ workspacePath }),
       }
+    ),
+  getAgyConversationDetail: (id: string) =>
+    apiFetch<{
+      id: string;
+      title: string;
+      workspace?: string;
+      workspacePaths?: string[];
+      modified?: string;
+      status?: string;
+      size?: string;
+      pinned?: boolean;
+      preview?: string;
+    }>(`/api/cli/agy/conversations/${encodeURIComponent(id)}/detail`),
+  renameAgyConversation: (id: string, title: string) =>
+    apiFetch<{ id: string; title: string }>(
+      `/api/cli/agy/conversations/${encodeURIComponent(id)}/rename`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ title }),
+      }
+    ),
+  deleteAgyConversation: (id: string) =>
+    apiFetch<{ id: string; deleted: boolean }>(
+      `/api/cli/agy/conversations/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
     ),
   testCliConnection: (
     cli: CliId,
@@ -843,7 +891,76 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  listMcpServers: () =>
+    apiFetch<{ paths: McpPaths; servers: McpServerView[] }>('/api/mcp'),
+  upsertMcpServer: (payload: UpsertMcpPayload) =>
+    apiFetch<{ saved: string[]; servers: McpServerView[] }>('/api/mcp', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  toggleMcpServer: (name: string, scope: McpScope, enabled: boolean) =>
+    apiFetch<{ servers: McpServerView[] }>(`/api/mcp/${encodeURIComponent(name)}/toggle`, {
+      method: 'PATCH',
+      body: JSON.stringify({ scope, enabled }),
+    }),
+  syncMcpServer: (name: string, sourceScope: McpScope, targetScopes: McpScope[]) =>
+    apiFetch<{ servers: McpServerView[] }>(`/api/mcp/${encodeURIComponent(name)}/sync`, {
+      method: 'POST',
+      body: JSON.stringify({ sourceScope, targetScopes }),
+    }),
+  deleteMcpServer: (name: string, scopes?: McpScope[]) => {
+    const qs = scopes && scopes.length > 0 ? `?scopes=${encodeURIComponent(scopes.join(','))}` : '';
+    return apiFetch<{ servers: McpServerView[] }>(`/api/mcp/${encodeURIComponent(name)}${qs}`, {
+      method: 'DELETE',
+    });
+  },
+  testMcpServer: (payload: { name?: string; transport?: McpTransport; command?: string; url?: string }) =>
+    apiFetch<McpTestResult>('/api/mcp/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export type McpScope = 'agy' | 'claude' | 'codex';
+export type McpTransport = 'stdio' | 'http' | 'sse';
+
+export interface McpPaths {
+  agy: string;
+  claude: string;
+  claudeDisabled: string;
+  codex: string;
+}
+
+export interface McpServerView {
+  name: string;
+  transport: McpTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  envMasked: Record<string, string>;
+  headersMasked: Record<string, string>;
+  scopes: Record<McpScope, { installed: boolean; enabled: boolean }>;
+  primaryScope: McpScope;
+}
+
+export interface UpsertMcpPayload {
+  name?: string;
+  transport?: McpTransport;
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+  scopes: McpScope[];
+  jsonSnippet?: string;
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  latencyMs: number;
+  detail: string;
+}
 
 export interface TelegramShortcutItem {
   id: string;

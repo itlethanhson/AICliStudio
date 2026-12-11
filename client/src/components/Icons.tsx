@@ -260,3 +260,42 @@ export function ArrowLeftRightIcon({ size = 13, className }: IconProps) {
     </svg>
   );
 }
+
+export function EditIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+export function EyeIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+export function GoogleStarIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path d="M12 2L14.4 9.6L12 12L9.6 9.6Z" fill="#EA4335" />
+      <path d="M22 12L14.4 14.4L12 12L14.4 9.6Z" fill="#4285F4" />
+      <path d="M12 22L9.6 14.4L12 12L14.4 14.4Z" fill="#34A853" />
+      <path d="M2 12L9.6 9.6L12 12L9.6 14.4Z" fill="#FBBC05" />
+    </svg>
+  );
+}
+
+export function ClaudeBrandIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#e07a5f" strokeWidth="2.1" strokeLinecap="round" className={className} aria-hidden="true">
+      <path d="M12 3v18" />
+      <path d="M4.2 7.5 19.8 16.5" />
+      <path d="M19.8 7.5 4.2 16.5" />
+    </svg>
+  );
+}

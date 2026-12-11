@@ -8,9 +8,13 @@ import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import { GitManagerModal } from './components/GitManagerModal';
 import { TelegramBridgeModal } from './components/TelegramBridgeModal';
 import {
+  ClaudeBrandIcon,
   CpuIcon,
+  EditIcon,
+  EyeIcon,
   FileTextIcon,
   FolderIcon,
+  GoogleStarIcon,
   PaletteIcon,
   PlayIcon,
   PowerIcon,
@@ -21,7 +25,9 @@ import {
   ShieldIcon,
   SquareIcon,
   TerminalIcon,
+  TrashIcon,
   UndoIcon,
+  XIcon,
   ZapIcon,
 } from './components/Icons';
 import { PillSelect, type PillOption } from './components/PillSelect';
@@ -234,7 +240,7 @@ export function App() {
   const [serverStopped, setServerStopped] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [showCliSettings, setShowCliSettings] = useState(false);
-  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom'>('claude');
+  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp'>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const [showGitManager, setShowGitManager] = useState(false);
@@ -244,6 +250,27 @@ export function App() {
   const [ideTreeOnly, setIdeTreeOnly] = useState<boolean>(loadIdeTreeOnly);
   const [ideTreeOnlyWidthPx, setIdeTreeOnlyWidthPx] = useState<number>(loadIdeTreeOnlyWidth);
   const workspaceSplitRef = useRef<HTMLDivElement | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [convModal, setConvModal] = useState<{
+    type: 'rename' | 'detail' | 'delete';
+    id: string;
+    title: string;
+    detail?: {
+      id: string;
+      title: string;
+      workspace?: string;
+      workspacePaths?: string[];
+      modified?: string;
+      status?: string;
+      size?: string;
+      pinned?: boolean;
+      preview?: string;
+    } | null;
+    loading?: boolean;
+  } | null>(null);
+  const [convRenameDraft, setConvRenameDraft] = useState('');
+  const [convActionBusy, setConvActionBusy] = useState(false);
 
   useEffect(() => {
     try {
@@ -297,6 +324,14 @@ export function App() {
     () => (localStorage.getItem('aicli_reasoning_effort') as ReasoningEffort) || 'default'
   );
   const [agyModel, setAgyModel] = useState<string>(() => localStorage.getItem('aicli_agy_model') || '');
+  const [selectedCliModels, setSelectedCliModels] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('aicli_cli_models');
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [agyModels, setAgyModels] = useState<AgyModelItem[]>([]);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
   const lastAgyRefreshRef = useRef<number>(0);
@@ -540,32 +575,13 @@ export function App() {
     setBannerMsg(null);
     const activeConv = skipHandoff ? '' : agyConversationId;
 
-    if (activeConv && selectedCli !== 'agy') {
-      try {
-        setInfoMsg('Đang trích xuất ngữ cảnh conversation Antigravity sang .agents/context_handoff.md...');
-        await api.prepareAgyHandoff(activeConv, workspacePath);
-        pendingHandoffPromptRef.current =
-          'Hãy đọc kỹ file .agents/context_handoff.md trong workspace và tóm tắt ngắn gọn bước tiếp theo để tiếp tục công việc.';
-        setInfoMsg(null);
-      } catch (err) {
-        pendingHandoffPromptRef.current = null;
-        setInfoMsg(null);
-        if (err instanceof ApiError && err.code === 'AGY_CONVERSATION_NOT_FOUND') {
-          staleHandoffModeRef.current = 'start';
-          refreshAgyConversations();
-          setConfirmAction('stale-handoff');
-          return;
-        }
-        setBannerMsg(`Lỗi trích xuất Handoff: ${err instanceof Error ? err.message : String(err)}`);
-        return;
-      }
-    }
-
     setTakenOver(false);
     setStructuredCards([]);
     pendingStructuredRef.current = [];
     try {
+      const activeModel = selectedCli === 'agy' ? agyModel : (selectedCliModels[selectedCli] || '');
       const res = await api.createSession(selectedCli, workspacePath, 100, 30, {
+        model: activeModel || undefined,
         permissionMode,
         reasoningEffort,
         conversationId: selectedCli === 'agy' && activeConv ? activeConv : undefined,
@@ -584,20 +600,29 @@ export function App() {
       setConfirmAction('full-access');
       return;
     }
+    const wasActive = Boolean(session && sessionState !== 'exited');
+    const changed = next !== permissionMode;
     setPermissionMode(next);
     localStorage.setItem('aicli_perm_mode', next);
     await api.savePreferences({ permissionMode: next }).catch((err) => {
       setBannerMsg(`Lưu cấu hình thất bại: ${err.message}`);
     });
+    if (wasActive && changed) {
+      void handleRestart(undefined, false, undefined, next);
+    }
   };
 
   const handleConfirmFullAccess = async () => {
+    const wasActive = Boolean(session && sessionState !== 'exited');
     setConfirmAction(null);
     setPermissionMode('full-access');
     localStorage.setItem('aicli_perm_mode', 'full-access');
     await api.savePreferences({ permissionMode: 'full-access' }).catch((err) => {
       setBannerMsg(`Lưu cấu hình thất bại: ${err.message}`);
     });
+    if (wasActive) {
+      void handleRestart(undefined, false, undefined, 'full-access');
+    }
   };
 
   const handleEffortChange = async (next: ReasoningEffort) => {
@@ -608,16 +633,221 @@ export function App() {
     });
   };
 
-  const handleAgyModelChange = async (next: string) => {
+  const getModelIcon = (idOrLabel: string) => {
+    const lower = idOrLabel.toLowerCase();
+    if (lower.includes('gemini') || lower.includes('google')) {
+      return <GoogleStarIcon size={13} />;
+    }
+    if (lower.includes('claude') || lower.includes('sonnet') || lower.includes('opus') || lower.includes('haiku')) {
+      return <ClaudeBrandIcon size={13} />;
+    }
+    return <CpuIcon size={12} />;
+  };
+
+  const getModelToneClass = (idOrLabel: string) => {
+    const lower = idOrLabel.toLowerCase();
+    if (lower.includes('gemini') || lower.includes('google')) return 'model-tone-google';
+    if (lower.includes('claude') || lower.includes('sonnet') || lower.includes('opus') || lower.includes('haiku')) {
+      return 'model-tone-claude';
+    }
+    if (lower.includes('gpt') || lower.includes('codex') || lower.startsWith('o3') || lower.startsWith('o4')) {
+      return 'model-tone-openai';
+    }
+    return 'model-tone-default';
+  };
+
+  const getModelGroup = (idOrLabel: string): { group: string; rank: number } => {
+    const lower = idOrLabel.toLowerCase();
+    if (lower.includes('neon')) return { group: 'Google · Neon', rank: 1 };
+    if (lower.includes('hydrogen')) return { group: 'Google · Hydrogen', rank: 2 };
+    if (lower.includes('carbon')) return { group: 'Google · Carbon', rank: 3 };
+    if (lower.includes('gemini') || lower.includes('google')) return { group: 'Google · Gemini', rank: 4 };
+    if (lower.includes('claude') || lower.includes('sonnet') || lower.includes('opus') || lower.includes('haiku')) {
+      return { group: 'Claude', rank: 5 };
+    }
+    if (lower.includes('gpt') || lower.includes('codex') || lower.startsWith('o3') || lower.startsWith('o4')) {
+      return { group: 'OpenAI / Codex', rank: 6 };
+    }
+    return { group: 'Khác', rank: 7 };
+  };
+
+  const getModelIconByGroup = (idOrLabel: string, rank: number) => {
+    if (rank <= 4) return <GoogleStarIcon size={13} />;
+    return getModelIcon(idOrLabel);
+  };
+
+  const getModelToneByGroup = (idOrLabel: string, rank: number) => {
+    if (rank <= 4) return 'model-tone-google';
+    return getModelToneClass(idOrLabel);
+  };
+
+  const splitModelEffort = (label: string): { base: string; effort: string | null } => {
+    const parenMatch = label.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    if (parenMatch && parenMatch[1].trim()) {
+      return { base: parenMatch[1].trim(), effort: parenMatch[2].trim() };
+    }
+    const tailMatch = label.match(/^(.*?)\s+(Minimal|Low|Medium|High|Max|Thinking)$/i);
+    if (tailMatch && tailMatch[1].trim()) {
+      return { base: tailMatch[1].trim(), effort: tailMatch[2].trim() };
+    }
+    return { base: label.trim(), effort: null };
+  };
+
+  const getModelOptionsForCli = (cli: CliId): PillOption<string>[] => {
+    if (cli === 'agy') {
+      const grouped = new Map<
+        string,
+        {
+          base: string;
+          group: string;
+          rank: number;
+          icon: ReturnType<typeof getModelIconByGroup>;
+          toneClass: string;
+          variants: Array<{ id: string; label: string; effort: string }>;
+        }
+      >();
+
+      for (const m of agyModels) {
+        const key = `${m.id} ${m.label}`;
+        const { group, rank } = getModelGroup(key);
+        const { base, effort } = splitModelEffort(m.label);
+        const mapKey = `${rank}::${base.toLowerCase()}`;
+        const existing = grouped.get(mapKey);
+        const variant = { id: m.id, label: m.label, effort: effort || 'Mặc định' };
+        if (existing) {
+          existing.variants.push(variant);
+        } else {
+          grouped.set(mapKey, {
+            base,
+            group,
+            rank,
+            icon: getModelIconByGroup(key, rank),
+            toneClass: getModelToneByGroup(key, rank),
+            variants: [variant],
+          });
+        }
+      }
+
+      const sortedGroups = Array.from(grouped.values()).sort((a, b) => a.rank - b.rank);
+      const options: PillOption<string>[] = sortedGroups.map((entry) => {
+        const activeVariant = entry.variants.find((v) => v.id === agyModel);
+        if (entry.variants.length <= 1) {
+          const single = entry.variants[0];
+          return {
+            value: single.id,
+            label: single.label,
+            icon: entry.icon,
+            toneClass: entry.toneClass,
+            group: entry.group,
+            subOptions: EFFORT_OPTIONS.map((ef) => ({
+              key: `${single.id}-${ef.value}`,
+              label: ef.label,
+              active: agyModel === single.id && reasoningEffort === ef.value,
+              onSelect: () => {
+                void handleEffortChange(ef.value);
+                void handleModelChange(single.id, 'agy');
+              },
+            })),
+          };
+        }
+        return {
+          value: activeVariant ? activeVariant.id : entry.variants[0].id,
+          label: activeVariant ? `${entry.base} (${activeVariant.effort})` : entry.base,
+          icon: entry.icon,
+          toneClass: entry.toneClass,
+          group: entry.group,
+          subOptions: entry.variants.map((v) => ({
+            key: v.id,
+            label: v.effort,
+            active: v.id === agyModel,
+            onSelect: () => {
+              void handleModelChange(v.id, 'agy');
+            },
+          })),
+        };
+      });
+
+      return [
+        { value: '', label: 'Model', icon: <GoogleStarIcon size={13} />, toneClass: 'model-tone-default' },
+        ...options,
+      ];
+    }
+    if (cli === 'codex') {
+      const codexList = [
+        { value: '', label: 'Model', toneClass: 'model-tone-default', group: undefined },
+        { value: 'gpt-5-codex', label: 'gpt-5-codex', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+        { value: 'gpt-5.3-codex', label: 'gpt-5.3-codex', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+        { value: 'gpt-5', label: 'gpt-5', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+        { value: 'o3', label: 'o3', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+        { value: 'o4-mini', label: 'o4-mini', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+      ];
+      return codexList.map((item) => ({
+        ...item,
+        icon: <CpuIcon size={12} />,
+        subOptions: EFFORT_OPTIONS.map((ef) => ({
+          key: `${item.value || 'default'}-${ef.value}`,
+          label: ef.label,
+          active: getActiveModelForCli('codex') === item.value && reasoningEffort === ef.value,
+          onSelect: () => {
+            void handleEffortChange(ef.value);
+            void handleModelChange(item.value, 'codex');
+          },
+        })),
+      }));
+    }
+    if (cli === 'claude') {
+      return [
+        { value: '', label: 'Model', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-default' },
+        { value: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'claude-opus-4-1', label: 'claude-opus-4-1', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'claude-haiku-3-5', label: 'claude-haiku-3-5', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+      ];
+    }
+    const customModels = cliStatus?.[cli]?.models ?? [];
+    const mappedCustom = customModels.map((m) => {
+      const { group, rank } = getModelGroup(m);
+      return {
+        value: m,
+        label: m,
+        icon: getModelIconByGroup(m, rank),
+        toneClass: getModelToneByGroup(m, rank),
+        group,
+        _rank: rank,
+      };
+    });
+    mappedCustom.sort((a, b) => a._rank - b._rank);
+    return [
+      { value: '', label: 'Model', icon: <CpuIcon size={12} />, toneClass: 'model-tone-default' },
+      ...mappedCustom.map(({ _rank: _, ...opt }) => opt),
+    ];
+  };
+
+  const getActiveModelForCli = (cli: CliId): string =>
+    cli === 'agy' ? agyModel : (selectedCliModels[cli] || '');
+
+  const handleModelChange = async (next: string, targetCli: CliId = selectedCli) => {
     const wasActive = Boolean(session && sessionState !== 'exited');
-    const changed = next !== agyModel;
-    setAgyModel(next);
-    localStorage.setItem('aicli_agy_model', next);
-    await api.savePreferences({ agyModel: next }).catch(() => {});
-    if (wasActive && changed && selectedCli === 'agy') {
-      void handleRestart(undefined, false, 'agy');
+    const prevModel = getActiveModelForCli(targetCli);
+    const changed = next !== prevModel;
+    if (targetCli === 'agy') {
+      setAgyModel(next);
+      localStorage.setItem('aicli_agy_model', next);
+      await api.savePreferences({ agyModel: next }).catch(() => {});
+    } else {
+      const nextMap = { ...selectedCliModels, [targetCli]: next };
+      setSelectedCliModels(nextMap);
+      try {
+        localStorage.setItem('aicli_cli_models', JSON.stringify(nextMap));
+      } catch {
+        // ignore storage error
+      }
+    }
+    if (wasActive && changed && targetCli === selectedCli) {
+      void handleRestart(undefined, false, targetCli, undefined, next);
     }
   };
+
+  const handleAgyModelChange = (next: string) => handleModelChange(next, 'agy');
 
   const handleConfirmKill = async () => {
     setConfirmAction(null);
@@ -632,13 +862,21 @@ export function App() {
     }
   };
 
-  const handleRestart = async (overrideConversationId?: string, skipHandoff = false, overrideCli?: CliId) => {
+  const handleRestart = async (
+    overrideConversationId?: string,
+    skipHandoff = false,
+    overrideCli?: CliId,
+    overridePermissionMode?: PermissionMode,
+    overrideModel?: string
+  ) => {
     if (restarting) return;
     if (!workspacePath) {
       setShowPicker(true);
       return;
     }
     const targetCli = overrideCli ?? selectedCli;
+    const targetPerm = overridePermissionMode ?? permissionMode;
+    const targetModel = overrideModel !== undefined ? overrideModel : getActiveModelForCli(targetCli);
     const targetConv = skipHandoff
       ? ''
       : overrideConversationId !== undefined
@@ -646,28 +884,6 @@ export function App() {
         : agyConversationId;
     setRestarting(true);
     setBannerMsg(null);
-
-    if (targetConv && targetCli !== 'agy') {
-      try {
-        setInfoMsg('Đang trích xuất ngữ cảnh conversation Antigravity sang .agents/context_handoff.md...');
-        await api.prepareAgyHandoff(targetConv, workspacePath);
-        pendingHandoffPromptRef.current =
-          'Hãy đọc kỹ file .agents/context_handoff.md trong workspace và tóm tắt ngắn gọn bước tiếp theo để tiếp tục công việc.';
-        setInfoMsg(null);
-      } catch (err) {
-        pendingHandoffPromptRef.current = null;
-        setInfoMsg(null);
-        setRestarting(false);
-        if (err instanceof ApiError && err.code === 'AGY_CONVERSATION_NOT_FOUND') {
-          staleHandoffModeRef.current = 'restart';
-          refreshAgyConversations();
-          setConfirmAction('stale-handoff');
-          return;
-        }
-        setBannerMsg(`Lỗi trích xuất Handoff (phiên hiện tại vẫn được giữ nguyên): ${err instanceof Error ? err.message : String(err)}`);
-        return;
-      }
-    }
 
     try {
       setTakenOver(false);
@@ -680,7 +896,8 @@ export function App() {
         setDims(null);
       }
       const res = await api.createSession(targetCli, workspacePath, 100, 30, {
-        permissionMode,
+        model: targetModel || undefined,
+        permissionMode: targetPerm,
         reasoningEffort,
         conversationId: targetCli === 'agy' && targetConv ? targetConv : undefined,
       });
@@ -697,9 +914,79 @@ export function App() {
 
   const handleAgyConversationChange = (nextConvId: string) => {
     setAgyConversationId(nextConvId);
-    if (isSessionActive) {
+    if (isSessionActive && selectedCli === 'agy') {
       void handleRestart(nextConvId);
     }
+  };
+
+  const handleOpenConvRename = (id: string) => {
+    const found = agyConversations.find((c) => c.id === id);
+    const title = found?.title || id.slice(0, 8);
+    setConvRenameDraft(title);
+    setConvModal({ type: 'rename', id, title });
+  };
+
+  const handleOpenConvDetail = async (id: string) => {
+    const found = agyConversations.find((c) => c.id === id);
+    const title = found?.title || id.slice(0, 8);
+    setConvModal({ type: 'detail', id, title, detail: null, loading: true });
+    try {
+      const detail = await api.getAgyConversationDetail(id);
+      setConvModal({ type: 'detail', id, title: detail.title, detail, loading: false });
+    } catch (err) {
+      setConvModal(null);
+      setBannerMsg(`Không thể xem chi tiết phiên: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleOpenConvDelete = (id: string) => {
+    const found = agyConversations.find((c) => c.id === id);
+    const title = found?.title || id.slice(0, 8);
+    setConvModal({ type: 'delete', id, title });
+  };
+
+  const handleSaveConvRename = async () => {
+    if (!convModal || convModal.type !== 'rename') return;
+    setConvActionBusy(true);
+    try {
+      await api.renameAgyConversation(convModal.id, convRenameDraft);
+      setConvModal(null);
+      refreshAgyConversations();
+    } catch (err) {
+      setBannerMsg(`Đổi tên phiên thất bại: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConvActionBusy(false);
+    }
+  };
+
+  const handleConfirmConvDelete = async () => {
+    if (!convModal || convModal.type !== 'delete') return;
+    setConvActionBusy(true);
+    try {
+      await api.deleteAgyConversation(convModal.id);
+      if (agyConversationId === convModal.id) {
+        setAgyConversationId('');
+      }
+      setConvModal(null);
+      refreshAgyConversations();
+    } catch (err) {
+      setBannerMsg(`Xóa phiên thất bại: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConvActionBusy(false);
+    }
+  };
+
+  const handleReorderTabs = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    setTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.id === sourceId);
+      const toIdx = prev.findIndex((t) => t.id === targetId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -1128,123 +1415,43 @@ export function App() {
         </div>
 
         <div className="topbar-right">
-          <PillSelect
-            icon={<CpuIcon size={12} />}
-            label="CLI"
-            value={selectedCli}
-            options={cliOptions}
-            disabled={restarting}
-            variant="ghost"
-            title={isSessionActive ? 'Đổi nóng AI CLI (tự động Handoff & khởi động lại phiên)' : 'Chọn AI CLI để khởi chạy'}
-            onChange={handleCliChange}
-          />
-
-          {selectedCli === 'agy' && agyModels.length > 0 && (
-            <PillSelect
-              icon={<CpuIcon size={12} />}
-              label="Model"
-              value={agyModel}
-              options={[
-                { value: '', label: 'Mặc định' },
-                ...agyModels.map((m) => ({ value: m.id, label: m.label, description: m.id })),
-              ]}
-              disabled={restarting}
-              variant="ghost"
-              title={isSessionActive ? 'Đổi nóng Model Agy (khởi động lại phiên Agy với model mới)' : 'Chọn model Agy'}
-              onChange={handleAgyModelChange}
-            />
-          )}
-
-          {!isSessionActive && (
+          {isSessionActive && (
             <>
-              <PillSelect
-                icon={<ShieldIcon size={12} />}
-                label="Quyền"
-                value={permissionMode}
-                options={PERMISSION_OPTIONS}
-                disabled={isSessionActive}
-                variant="ghost"
-                tone={permissionMode === 'full-access' ? 'warn' : 'default'}
-                title="Chế độ quyền CLI (tự động lưu cho các phiên sau)"
-                onChange={handlePermissionChange}
-              />
-
-              <PillSelect
-                icon={<ZapIcon size={12} />}
-                label="Effort"
-                value={reasoningEffort}
-                options={EFFORT_OPTIONS}
-                disabled={isSessionActive}
-                variant="ghost"
-                title="Mức độ suy luận Reasoning Effort (tự động lưu cho các phiên sau)"
-                onChange={handleEffortChange}
-              />
-
               {cliStatus?.agy?.available && (
-                <PillSelect
-                  icon={<FileTextIcon size={12} />}
-                  label="Chat"
-                  value={agyConversationId}
-                  options={[
-                    { value: '', label: 'Phiên mới' },
-                    ...visibleAgyConversations.map((c) => ({
-                      value: c.id,
-                      label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
-                      group: c.pinned ? 'Pinned Conversations' : 'Conversations',
-                      description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
-                    })),
-                  ]}
-                  variant="ghost"
-                  searchable
-                  searchPlaceholder="Tìm conversation..."
-                  filterToggle={
-                    currentWorkspaceName
-                      ? {
-                          label: currentWorkspaceName,
-                          active: filterConvByWorkspace,
-                          onToggle: () => setFilterConvByWorkspace((v) => !v),
-                        }
-                      : undefined
-                  }
-                  title="Chọn conversation đã lưu trong Antigravity IDE"
-                  onChange={handleAgyConversationChange}
-                />
-              )}
-
-              <span className="divider-v" />
-            </>
-          )}
-
-          {isSessionActive && cliStatus?.agy?.available && (
-            <PillSelect
-              icon={<FileTextIcon size={12} />}
-              label="Chat"
-              value={agyConversationId}
-              options={[
-                { value: '', label: 'Phiên mới' },
-                ...visibleAgyConversations.map((c) => ({
-                  value: c.id,
-                  label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
-                  group: c.pinned ? 'Pinned Conversations' : 'Conversations',
-                  description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
-                })),
-              ]}
-              disabled={restarting}
-              variant="ghost"
-              searchable
-              searchPlaceholder="Tìm conversation..."
-              filterToggle={
-                currentWorkspaceName
-                  ? {
-                      label: currentWorkspaceName,
-                      active: filterConvByWorkspace,
-                      onToggle: () => setFilterConvByWorkspace((v) => !v),
+                <>
+                  <PillSelect
+                    icon={<FileTextIcon size={12} />}
+                    label="Chat"
+                    value={agyConversationId}
+                    options={[
+                      { value: '', label: 'Phiên mới' },
+                      ...visibleAgyConversations.map((c) => ({
+                        value: c.id,
+                        label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
+                        group: c.pinned ? 'Pinned Conversations' : 'Conversations',
+                        description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
+                      })),
+                    ]}
+                    disabled={restarting}
+                    variant="ghost"
+                    searchable
+                    searchPlaceholder="Tìm conversation..."
+                    filterToggle={
+                      currentWorkspaceName
+                        ? {
+                            label: currentWorkspaceName,
+                            active: filterConvByWorkspace,
+                            onToggle: () => setFilterConvByWorkspace((v) => !v),
+                          }
+                        : undefined
                     }
-                  : undefined
-              }
-              title="Chuyển sang conversation khác của Antigravity IDE (tự động Restart)"
-              onChange={handleAgyConversationChange}
-            />
+                    title="Chọn conversation đã lưu trong Antigravity IDE"
+                    onChange={handleAgyConversationChange}
+                  />
+                  <span className="divider-v" />
+                </>
+              )}
+            </>
           )}
 
           {isSessionActive && (
@@ -1364,14 +1571,39 @@ export function App() {
                 key={tab.id}
                 role="tab"
                 aria-selected={isActive}
-                className={`tabbar-item ${isActive ? 'active' : ''} ${isSplit ? 'split' : ''}`}
+                draggable
+                onDragStart={(e) => {
+                  setDraggingTabId(tab.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', tab.id);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverTabId !== tab.id) setDragOverTabId(tab.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverTabId === tab.id) setDragOverTabId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const srcId = draggingTabId || e.dataTransfer.getData('text/plain');
+                  handleReorderTabs(srcId, tab.id);
+                  setDraggingTabId(null);
+                  setDragOverTabId(null);
+                }}
+                onDragEnd={() => {
+                  setDraggingTabId(null);
+                  setDragOverTabId(null);
+                }}
+                className={`tabbar-item ${isActive ? 'active' : ''} ${isSplit ? 'split' : ''} ${draggingTabId === tab.id ? 'dragging' : ''} ${dragOverTabId === tab.id && draggingTabId !== tab.id ? 'drag-over' : ''}`}
                 onClick={() => {
                   if (splitTabId === tab.id) {
                     setSplitTabId(activeTab.id);
                   }
                   setActiveTabId(tab.id);
                 }}
-                title={`${getCliLabel(tab.cli)} · ${tab.workspacePath || 'Chưa chọn Workspace'}`}
+                title={`${getCliLabel(tab.cli)} · ${tab.workspacePath || 'Chưa chọn Workspace'} (Kéo để sắp xếp vị trí tab)`}
               >
                 <span className={`status-dot ${dotClass}`} />
                 <span className="tabbar-item-title">
@@ -1413,6 +1645,7 @@ export function App() {
         </button>
       </div>
 
+      {/* Đã khóa hiển thị banner-stack trên TUI theo yêu cầu
       {(activeCliInfo?.versionWarning || takenOver || bannerMsg || infoMsg) && (
         <div className="banner-stack">
           {activeCliInfo?.versionWarning && <div className="banner">{activeCliInfo.versionWarning}</div>}
@@ -1438,6 +1671,7 @@ export function App() {
           )}
         </div>
       )}
+      */}
 
       <main className="terminal-stage">
         <div
@@ -1535,60 +1769,226 @@ export function App() {
                           setShowSharedContext(true);
                         }}
                         onError={(msg) => setBannerMsg(msg)}
+                        sessionConfigLabel={tabCliName}
+                        sessionConfigContent={
+                          <>
+                            <div className="composer-config-row">
+                              <span className="composer-config-label">CLI</span>
+                              <PillSelect
+                                icon={<CpuIcon size={12} />}
+                                label="CLI"
+                                value={tab.cli}
+                                options={cliOptions}
+                                disabled={restarting}
+                                variant="ghost"
+                                placement="up"
+                                title="Đổi nóng AI CLI"
+                                onChange={(nextCli) => {
+                                  setActiveTabId(tab.id);
+                                  void handleCliChange(nextCli);
+                                }}
+                              />
+                            </div>
+                            <div className="composer-config-row">
+                              <span className="composer-config-label">Model</span>
+                              <PillSelect
+                                icon={<CpuIcon size={12} />}
+                                label="Model"
+                                value={getActiveModelForCli(tab.cli)}
+                                options={getModelOptionsForCli(tab.cli)}
+                                disabled={restarting}
+                                variant="ghost"
+                                placement="up"
+                                title={`Đổi Model ${tabCliName}`}
+                                onChange={(nextModel) => {
+                                  setActiveTabId(tab.id);
+                                  void handleModelChange(nextModel, tab.cli);
+                                }}
+                              />
+                            </div>
+                            <div className="composer-config-row">
+                              <span className="composer-config-label">Quyền</span>
+                              <PillSelect
+                                icon={<ShieldIcon size={12} />}
+                                label="Quyền"
+                                value={permissionMode}
+                                options={PERMISSION_OPTIONS}
+                                disabled={restarting}
+                                variant="ghost"
+                                placement="up"
+                                tone={permissionMode === 'full-access' ? 'warn' : 'default'}
+                                title="Đổi chế độ quyền CLI"
+                                onChange={handlePermissionChange}
+                              />
+                            </div>
+                          </>
+                        }
                       />
                     </>
                   ) : (
                     <div className="empty-state">
                       <div className="empty-card">
-                        <div className="empty-icon">
-                          <TerminalIcon size={22} />
-                        </div>
-                        <h2>Sẵn sàng khởi chạy {tabCliName} CLI</h2>
-                        <p>Kiểm tra nhanh cấu hình phiên trước khi mở terminal ConPTY.</p>
-
-                        <div className="summary-grid">
-                          <div className="summary-cell full">
-                            <span className="summary-label">Workspace</span>
-                            <span className="summary-val" title={tab.workspacePath || 'Chưa chọn'}>
-                              {tab.workspacePath || 'Chưa chọn thư mục'}
-                            </span>
+                        <div className="empty-head-row">
+                          <div className="empty-icon">
+                            <TerminalIcon size={20} />
                           </div>
-                          <div className="summary-cell">
-                            <span className="summary-label">AI CLI</span>
-                            <span className="summary-val">{tabCliInfo?.version || tabCliName}</span>
-                          </div>
-                          <div className="summary-cell">
-                            <span className="summary-label">Chế độ quyền</span>
-                            <span className={`summary-val ${permissionMode === 'full-access' ? 'warn' : ''}`}>
-                              {permissionMode === 'full-access' ? 'Full Access' : 'Default'}
-                            </span>
+                          <div className="empty-head-text">
+                            <h2>Sẵn sàng khởi chạy {tabCliName} CLI</h2>
+                            <p title={tab.workspacePath || 'Chưa chọn thư mục'}>
+                              {tab.workspacePath || 'Chưa chọn thư mục Workspace'}
+                            </p>
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
-                          <button
-                            className="btn"
-                            onClick={() => {
-                              setActiveTabId(tab.id);
-                              setShowPicker(true);
-                            }}
-                          >
-                            <FolderIcon size={14} />
-                            <span>{tab.workspacePath ? 'Đổi Workspace' : 'Chọn Workspace'}</span>
-                          </button>
-                          {tab.workspacePath && (
+                        <div className="launch-config-grid">
+                          <div className="launch-config-item full">
+                            <div className="launch-conv-row">
+                              <PillSelect
+                                icon={<FileTextIcon size={12} />}
+                                label="Phiên chat"
+                                value={tab.agyConversationId}
+                                options={[
+                                  { value: '', label: 'Phiên mới' },
+                                  ...visibleAgyConversations.map((c) => ({
+                                    value: c.id,
+                                    label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
+                                    group: c.pinned ? 'Pinned Conversations' : 'Conversations',
+                                    description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
+                                  })),
+                                ]}
+                                variant="ghost"
+                                searchable
+                                searchPlaceholder="Tìm conversation..."
+                                filterToggle={
+                                  currentWorkspaceName
+                                    ? {
+                                        label: currentWorkspaceName,
+                                        active: filterConvByWorkspace,
+                                        onToggle: () => setFilterConvByWorkspace((v) => !v),
+                                      }
+                                    : undefined
+                                }
+                                title="Chọn phiên chat (tự đồng bộ tay bằng Memory & Lịch sử nếu cần)"
+                                onChange={(nextConv) => {
+                                  setActiveTabId(tab.id);
+                                  handleAgyConversationChange(nextConv);
+                                }}
+                              />
+                              {tab.agyConversationId && (
+                                <div className="launch-conv-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-icon-mini"
+                                    title="Đổi tên phiên chat"
+                                    onClick={() => handleOpenConvRename(tab.agyConversationId)}
+                                  >
+                                    <EditIcon size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-icon-mini"
+                                    title="Xem chi tiết phiên chat"
+                                    onClick={() => void handleOpenConvDetail(tab.agyConversationId)}
+                                  >
+                                    <EyeIcon size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-icon-mini"
+                                    title="Xóa phiên chat"
+                                    onClick={() => handleOpenConvDelete(tab.agyConversationId)}
+                                  >
+                                    <TrashIcon size={12} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="launch-config-item">
+                            <PillSelect
+                              icon={<CpuIcon size={12} />}
+                              label="CLI"
+                              value={tab.cli}
+                              options={cliOptions}
+                              disabled={restarting}
+                              variant="ghost"
+                              title="Chọn AI CLI để khởi chạy"
+                              onChange={(nextCli) => {
+                                setActiveTabId(tab.id);
+                                void handleCliChange(nextCli);
+                              }}
+                            />
+                          </div>
+
+                          <div className="launch-config-item">
+                            <PillSelect
+                              icon={<CpuIcon size={12} />}
+                              label="Model"
+                              value={getActiveModelForCli(tab.cli)}
+                              options={getModelOptionsForCli(tab.cli)}
+                              disabled={restarting}
+                              variant="ghost"
+                              title={`Chọn Model cho ${tabCliName}`}
+                              onChange={(nextModel) => {
+                                setActiveTabId(tab.id);
+                                void handleModelChange(nextModel, tab.cli);
+                              }}
+                            />
+                          </div>
+
+                          <div className="launch-config-item">
+                            <PillSelect
+                              icon={<ShieldIcon size={12} />}
+                              label="Quyền"
+                              value={permissionMode}
+                              options={PERMISSION_OPTIONS}
+                              variant="ghost"
+                              tone={permissionMode === 'full-access' ? 'warn' : 'default'}
+                              title="Chế độ quyền CLI"
+                              onChange={handlePermissionChange}
+                            />
+                          </div>
+
+                          <div className="launch-config-item">
+                            <PillSelect
+                              icon={<ZapIcon size={12} />}
+                              label="Effort"
+                              value={reasoningEffort}
+                              options={EFFORT_OPTIONS}
+                              variant="ghost"
+                              title="Mức độ suy luận Reasoning Effort"
+                              onChange={handleEffortChange}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="launch-actions-row">
+                          <div className="launch-actions-left">
                             <button
-                              className="btn"
+                              className="btn btn-sm"
                               onClick={() => {
                                 setActiveTabId(tab.id);
-                                setShowSharedContext(true);
+                                setShowPicker(true);
                               }}
                             >
-                              <span>Memory & Lịch sử</span>
+                              <FolderIcon size={13} />
+                              <span>{tab.workspacePath ? 'Đổi Workspace' : 'Chọn Workspace'}</span>
                             </button>
-                          )}
+                            {tab.workspacePath && (
+                              <button
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setActiveTabId(tab.id);
+                                  setShowSharedContext(true);
+                                }}
+                              >
+                                <span>Memory & Lịch sử</span>
+                              </button>
+                            )}
+                          </div>
                           <button
-                            className="btn btn-primary"
+                            className="btn btn-primary btn-sm"
                             onClick={() => {
                               setActiveTabId(tab.id);
                               void handleStart();
@@ -1820,6 +2220,84 @@ export function App() {
             void handleRestart('', true);
           }}
           onCancel={() => setConfirmAction(null)}
+        />
+      )}
+
+      {convModal?.type === 'rename' && (
+        <div className="modal-backdrop" onClick={() => !convActionBusy && setConvModal(null)}>
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Đổi tên phiên chat</h3>
+              <button className="btn btn-icon-mini" aria-label="Đóng" onClick={() => !convActionBusy && setConvModal(null)}>
+                <XIcon size={13} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Tên gợi nhớ (ID: <code>{convModal.id.slice(0, 8)}</code>)
+              </label>
+              <input
+                type="text"
+                className="text-input"
+                value={convRenameDraft}
+                onChange={(e) => setConvRenameDraft(e.target.value)}
+                placeholder="Nhập tên gợi nhớ..."
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !convActionBusy) void handleSaveConvRename();
+                }}
+              />
+            </div>
+            <div className="modal-foot" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
+              <button className="btn" disabled={convActionBusy} onClick={() => setConvModal(null)}>
+                Hủy
+              </button>
+              <button className="btn btn-primary" disabled={convActionBusy} onClick={() => void handleSaveConvRename()}>
+                {convActionBusy ? 'Đang lưu...' : 'Lưu tên'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {convModal?.type === 'detail' && (
+        <div className="modal-backdrop" onClick={() => setConvModal(null)}>
+          <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Chi tiết phiên chat</h3>
+              <button className="btn btn-icon-mini" aria-label="Đóng" onClick={() => setConvModal(null)}>
+                <XIcon size={13} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 }}>
+              {convModal.loading ? (
+                <div style={{ color: 'var(--text-muted)' }}>Đang tải chi tiết phiên...</div>
+              ) : (
+                <>
+                  <div><strong>Tên:</strong> {convModal.detail?.title || convModal.title}</div>
+                  <div><strong>ID:</strong> <code>{convModal.id}</code></div>
+                  {convModal.detail?.workspace && <div><strong>Workspace:</strong> {convModal.detail.workspace}</div>}
+                  {convModal.detail?.modified && <div><strong>Cập nhật:</strong> {convModal.detail.modified}</div>}
+                  {convModal.detail?.size && <div><strong>Dung lượng:</strong> {convModal.detail.size}</div>}
+                  {convModal.detail?.preview && (
+                    <pre style={{ margin: '6px 0 0', padding: 10, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: 11.5 }}>
+                      {convModal.detail.preview}
+                    </pre>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {convModal?.type === 'delete' && (
+        <ConfirmModal
+          title="Xác nhận xóa phiên chat"
+          message={`Bạn có chắc muốn xóa phiên chat "${convModal.title}" (${convModal.id.slice(0, 8)})? Dữ liệu phiên cục bộ sẽ bị xóa vĩnh viễn.`}
+          confirmLabel={convActionBusy ? 'Đang xóa...' : 'Xóa phiên'}
+          onConfirm={() => void handleConfirmConvDelete()}
+          onCancel={() => !convActionBusy && setConvModal(null)}
         />
       )}
 

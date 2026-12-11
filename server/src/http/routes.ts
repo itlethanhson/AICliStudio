@@ -15,14 +15,17 @@ import {
   AgyHandoffError,
   clearAgyUsageHistory,
   deleteAgyCachedAccount,
+  deleteAgyConversation,
   exportAgyConversationToHandoff,
   getAgyAccountStatus,
+  getAgyConversationDetail,
   getCliSettingsView,
   listAgyConversations,
   listAgyModels,
   loadAgyAccountsCache,
   loadAgyUsageHistory,
   probeModelsEndpoint,
+  renameAgyConversation,
   saveAgyCreditsSetting,
   saveClaudeSettings,
   saveCodexSettings,
@@ -48,6 +51,23 @@ import {
   importConversationBundle,
 } from '../services/conversationPortabilityService.js';
 import { searchWorkspaceEntries } from '../services/fileSearchService.js';
+import {
+  listSkillsInventory,
+  readSkillMarkdown,
+  toggleSkillSync,
+  type SkillScope,
+} from '../services/skillsService.js';
+import {
+  deleteMcpServer,
+  listMcpServers,
+  syncMcpServer,
+  testMcpServer,
+  toggleMcpServer,
+  upsertMcpServer,
+  type McpScope,
+  type McpTransport,
+  type UpsertMcpPayload,
+} from '../services/mcpService.js';
 import { execGitCommandInWorkspace, execSafeShellInWorkspace } from '../services/gitExecService.js';
 import {
   cloneGitRepo,
@@ -287,6 +307,108 @@ export function createApiRouter(deps: {
     res.json({ ok: true, useG1Credits: saved });
   });
 
+  router.get('/cli/skills', (_req, res) => {
+    res.json(listSkillsInventory());
+  });
+
+  router.get('/cli/skills/:id/content', (req, res) => {
+    try {
+      res.json(readSkillMarkdown(String(req.params.id || '')));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg === 'SKILL_NOT_FOUND' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.post('/cli/skills/sync', (req, res) => {
+    const { id, targetScope, enabled } = (req.body ?? {}) as {
+      id?: string;
+      targetScope?: SkillScope;
+      enabled?: boolean;
+    };
+    if (
+      typeof id !== 'string' ||
+      !id.trim() ||
+      !targetScope ||
+      !['shared', 'agy', 'claude', 'codex'].includes(targetScope) ||
+      typeof enabled !== 'boolean'
+    ) {
+      res.status(400).json({ error: 'INVALID_SKILL_SYNC_PAYLOAD' });
+      return;
+    }
+    try {
+      res.json(toggleSkillSync(id, targetScope, enabled));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // --- MCP Management ---
+  router.get('/mcp', (_req, res) => {
+    res.json(listMcpServers());
+  });
+
+  router.post('/mcp', (req, res) => {
+    try {
+      const payload = (req.body ?? {}) as UpsertMcpPayload;
+      res.json(upsertMcpServer(payload));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.patch('/mcp/:name/toggle', (req, res) => {
+    const { scope, enabled } = (req.body ?? {}) as { scope?: McpScope; enabled?: boolean };
+    if (!scope || typeof enabled !== 'boolean') {
+      res.status(400).json({ error: 'INVALID_MCP_TOGGLE_PAYLOAD' });
+      return;
+    }
+    try {
+      res.json(toggleMcpServer(String(req.params.name || ''), scope, enabled));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/mcp/:name/sync', (req, res) => {
+    const { sourceScope, targetScopes } = (req.body ?? {}) as {
+      sourceScope?: McpScope;
+      targetScopes?: McpScope[];
+    };
+    if (!sourceScope || !Array.isArray(targetScopes)) {
+      res.status(400).json({ error: 'INVALID_MCP_SYNC_PAYLOAD' });
+      return;
+    }
+    try {
+      res.json(syncMcpServer(String(req.params.name || ''), sourceScope, targetScopes));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/mcp/:name', (req, res) => {
+    const rawScopes = typeof req.query.scopes === 'string' ? req.query.scopes.split(',').filter(Boolean) : [];
+    try {
+      res.json(deleteMcpServer(String(req.params.name || ''), rawScopes as McpScope[]));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/mcp/test', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      name?: string;
+      transport?: McpTransport;
+      command?: string;
+      url?: string;
+    };
+    try {
+      res.json(await testMcpServer(body));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   router.get('/cli/agy/accounts-cache', (_req, res) => {
     res.json(loadAgyAccountsCache());
   });
@@ -364,6 +486,38 @@ export function createApiRouter(deps: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       res.status(msg === 'CONVERSATION_DATA_NOT_FOUND' ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  router.get('/cli/agy/conversations/:id/detail', async (req, res) => {
+    try {
+      res.json(await getAgyConversationDetail(req.params.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.patch('/cli/agy/conversations/:id/rename', (req, res) => {
+    const { title } = (req.body ?? {}) as { title?: string };
+    if (typeof title !== 'string') {
+      res.status(400).json({ error: 'MISSING_TITLE' });
+      return;
+    }
+    try {
+      res.json(renameAgyConversation(req.params.id, title));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.delete('/cli/agy/conversations/:id', (req, res) => {
+    try {
+      res.json(deleteAgyConversation(req.params.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
     }
   });
 

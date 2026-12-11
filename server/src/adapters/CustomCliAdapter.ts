@@ -53,7 +53,17 @@ export class CustomCliAdapter implements PtyCliAdapter {
 
     const testArgs = this.definition.testArgs.length > 0 ? this.definition.testArgs : ['--version'];
     try {
-      const { stdout, stderr } = await execFileAsync(resolved, testArgs, {
+      const lower = resolved.toLowerCase();
+      let execBin = resolved;
+      let execArgs = testArgs;
+      if (process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+        execBin = process.env.ComSpec || 'cmd.exe';
+        execArgs = ['/d', '/c', resolved, ...testArgs];
+      } else if (process.platform === 'win32' && lower.endsWith('.ps1')) {
+        execBin = 'powershell.exe';
+        execArgs = ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved, ...testArgs];
+      }
+      const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
         timeout: 4000,
         windowsHide: true,
       });

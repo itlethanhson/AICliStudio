@@ -319,6 +319,28 @@ export function saveCodexSettings(patch: {
 export const AGY_USAGE_HISTORY_FILE = path.join(APP_DATA_DIR, 'agy_usage_history.json');
 export const AGY_ACCOUNTS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_accounts_cache.json');
 export const AGY_MODELS_CACHE_FILE = path.join(APP_DATA_DIR, 'agy_models_cache.json');
+export const AGY_CONV_ALIASES_FILE = path.join(APP_DATA_DIR, 'agy_conversation_aliases.json');
+
+function loadConversationAliases(filePath = AGY_CONV_ALIASES_FILE): Record<string, string> {
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        out[k.toLowerCase()] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveConversationAliases(aliases: Record<string, string>, filePath = AGY_CONV_ALIASES_FILE): void {
+  atomicWriteJsonFile(filePath, aliases);
+}
 
 export function detectCurrentAgyAccountIdentity(cliDirPath?: string): { email: string } | null {
   const baseDir = cliDirPath || path.join(os.homedir(), '.gemini', 'antigravity-cli');
@@ -1371,6 +1393,14 @@ export async function listAgyConversations(
     }
   }
 
+  const aliases = loadConversationAliases();
+  for (const [idLower, item] of byId.entries()) {
+    const customTitle = aliases[idLower];
+    if (customTitle) {
+      byId.set(idLower, { ...item, title: customTitle });
+    }
+  }
+
   let merged = Array.from(byId.values());
 
   if (options.workspace && !options.includeAll) {
@@ -1392,6 +1422,105 @@ export async function listAgyConversations(
     return (b.modified || '').localeCompare(a.modified || '');
   });
   return merged;
+}
+
+export function renameAgyConversation(rawId: string, rawTitle: string): { id: string; title: string } {
+  const id = rawId.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) {
+    throw new Error('INVALID_CONVERSATION_ID');
+  }
+  const title = rawTitle.trim().slice(0, 120);
+  const aliases = loadConversationAliases();
+  if (title) {
+    aliases[id] = title;
+  } else {
+    delete aliases[id];
+  }
+  saveConversationAliases(aliases);
+  return { id, title };
+}
+
+export async function getAgyConversationDetail(rawId: string): Promise<{
+  id: string;
+  title: string;
+  workspace?: string;
+  workspacePaths?: string[];
+  modified?: string;
+  status?: string;
+  size?: string;
+  pinned?: boolean;
+  preview?: string;
+}> {
+  const id = rawId.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) {
+    throw new Error('INVALID_CONVERSATION_ID');
+  }
+  const all = await listAgyConversations({ includeAll: true, skipCli: true });
+  const item = all.find((c) => c.id.toLowerCase() === id);
+  const base = getAntigravityBaseDir();
+  const brainDir = path.join(base, 'brain', id);
+  let preview = '';
+  if (fs.existsSync(brainDir)) {
+    const candidates = [
+      path.join(brainDir, 'task.md'),
+      path.join(brainDir, 'walkthrough.md'),
+      path.join(brainDir, 'implementation_plan.md'),
+      path.join(brainDir, '.system_generated', 'logs', 'overview.txt'),
+    ];
+    for (const f of candidates) {
+      try {
+        if (fs.existsSync(f)) {
+          const text = fs.readFileSync(f, 'utf8').trim();
+          if (text) {
+            preview = text.slice(0, 1500);
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return {
+    id,
+    title: item?.title || id.slice(0, 8),
+    workspace: item?.workspace,
+    workspacePaths: item?.workspacePaths,
+    modified: item?.modified,
+    status: item?.status,
+    size: item?.size,
+    pinned: item?.pinned,
+    preview,
+  };
+}
+
+export function deleteAgyConversation(rawId: string): { id: string; deleted: boolean } {
+  const id = rawId.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) {
+    throw new Error('INVALID_CONVERSATION_ID');
+  }
+  const aliases = loadConversationAliases();
+  let changed = false;
+  if (aliases[id]) {
+    delete aliases[id];
+    saveConversationAliases(aliases);
+    changed = true;
+  }
+
+  const base = getAntigravityBaseDir();
+  const pbFile = path.join(base, 'conversations', `${id}.pb`);
+  if (fs.existsSync(pbFile)) {
+    fs.rmSync(pbFile, { force: true });
+    changed = true;
+  }
+  const brainDir = path.join(base, 'brain', id);
+  if (fs.existsSync(brainDir)) {
+    fs.rmSync(brainDir, { recursive: true, force: true });
+    changed = true;
+  }
+
+  agyConvsCliCache = null;
+  return { id, deleted: changed };
 }
 
 export type AgyHandoffErrorCode =

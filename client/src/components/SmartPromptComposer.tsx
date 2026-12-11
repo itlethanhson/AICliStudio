@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
 import { FilePickerPopover } from './FilePickerPopover';
-import { FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -22,6 +22,8 @@ interface SmartPromptComposerProps {
   onOpenGitManager?: () => void;
   onOpenSharedContext: () => void;
   onError: (msg: string) => void;
+  sessionConfigLabel?: string;
+  sessionConfigContent?: ReactNode;
 }
 
 const SNIPPETS_ORDER_STORAGE_KEY = 'aiclistudio_snippets_order';
@@ -240,7 +242,126 @@ export function SmartPromptComposer({
   onOpenGitManager,
   onOpenSharedContext,
   onError,
+  sessionConfigLabel,
+  sessionConfigContent,
 }: SmartPromptComposerProps) {
+  const [showSessionConfig, setShowSessionConfig] = useState(false);
+  const configMenuRef = useRef<HTMLDivElement | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
+  const voiceBaseTextRef = useRef('');
+
+  useEffect(() => {
+    if (!showSessionConfig) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (configMenuRef.current && !configMenuRef.current.contains(e.target as Node)) {
+        setShowSessionConfig(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [showSessionConfig]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  const toggleVoiceRecognition = () => {
+    if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsListening(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      onError('Trình duyệt hiện tại chưa hỗ trợ nhận diện giọng nói (Web Speech API).');
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = 'vi-VN';
+    rec.continuous = true;
+    rec.interimResults = true;
+    voiceBaseTextRef.current = text.trimEnd();
+    let finalChunk = '';
+
+    rec.onresult = (ev) => {
+      let interim = '';
+      let nextFinal = '';
+      for (let i = 0; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const t = res?.[0]?.transcript || '';
+        if (res?.isFinal) {
+          nextFinal += t;
+        } else {
+          interim += t;
+        }
+      }
+      finalChunk = nextFinal;
+      const spoken = `${finalChunk}${interim}`.trim();
+      const base = voiceBaseTextRef.current;
+      const combined = base && spoken ? `${base} ${spoken}` : spoken || base;
+      setText(combined);
+      textareaRef.current?.focus();
+    };
+
+    rec.onerror = (ev) => {
+      setIsListening(false);
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        onError('Chưa được cấp quyền Micro để nhận diện giọng nói.');
+      } else if (ev.error && ev.error !== 'aborted' && ev.error !== 'no-speech') {
+        onError(`Lỗi nhận diện giọng nói: ${ev.error}`);
+      }
+    };
+
+    rec.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+    };
+
+    try {
+      recognitionRef.current = rec;
+      rec.start();
+      setIsListening(true);
+    } catch (err) {
+      setIsListening(false);
+      onError(`Không thể bật Micro: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
   const [text, setText] = useState('');
   const [snippets, setSnippets] = useState<PromptSnippet[]>([]);
   const [customSlashCommands, setCustomSlashCommands] = useState<CustomSlashCommand[]>([]);
@@ -1641,10 +1762,44 @@ export function SmartPromptComposer({
         />
 
         <div className="composer-right-group">
+          {sessionConfigContent && (
+            <div className="composer-config-wrap" ref={configMenuRef}>
+              <button
+                type="button"
+                className={`composer-config-btn ${showSessionConfig ? 'active' : ''}`}
+                title="Chọn CLI, Model & Quyền cho phiên đang chạy"
+                onClick={() => setShowSessionConfig((v) => !v)}
+              >
+                <CpuIcon size={12} />
+                <span>{sessionConfigLabel || cli}</span>
+              </button>
+              {showSessionConfig && (
+                <div className="composer-config-popover" onClick={(e) => e.stopPropagation()}>
+                  {sessionConfigContent}
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className={`composer-icon-pill ${isListening ? 'voice-active' : ''}`}
+            disabled={disabled}
+            title={isListening ? 'Đang nghe giọng nói... (Bấm để dừng)' : 'Nhập prompt bằng giọng nói (Voice)'}
+            aria-label={isListening ? 'Dừng nhận diện giọng nói' : 'Bật nhận diện giọng nói'}
+            onClick={toggleVoiceRecognition}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" x2="12" y1="19" y2="22" />
+            </svg>
+          </button>
+
           <button
             type="button"
             className={`composer-icon-pill ${isWide ? 'active' : ''}`}
-            title={isWide ? 'Thu gọn ô chat về giữa màn hình (720px)' : 'Bung rộng toàn màn hình (hoặc tự bung khi >= 4 dòng)'}
+            title={isWide ? 'Thu gọn ô chat về giữa màn hình (820px)' : 'Bung rộng toàn màn hình (hoặc tự bung khi >= 4 dòng)'}
             aria-label={isWide ? 'Thu gọn ô chat' : 'Bung rộng ô chat'}
             onClick={() => setWideMode((cur) => (isWide ? 'compact' : cur === 'compact' ? 'wide' : 'wide'))}
           >

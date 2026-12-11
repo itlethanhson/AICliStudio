@@ -12,9 +12,15 @@ import {
   type CliTestResult,
   type CodexSettingsView,
   type CustomCliDefinition,
+  type McpScope,
+  type McpServerView,
+  type McpTransport,
   type ModelProfileView,
+  type SkillInventoryItem,
+  type SkillScope,
 } from '../api';
-import { PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
+import { FileTextIcon, PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
+import { MarkdownPreview } from './MarkdownPreview';
 
 const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; authHeader: 'bearer' | 'x-api-key' | 'none' }> = [
   { id: 'openai', label: 'OpenAI Official', baseUrl: 'https://api.openai.com/v1', authHeader: 'bearer' },
@@ -28,7 +34,7 @@ const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; auth
 ];
 
 interface CliSettingsModalProps {
-  initialTab?: 'claude' | 'codex' | 'agy' | 'custom';
+  initialTab?: 'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp';
   agyModel: string;
   onAgyModelChange: (modelId: string) => void;
   canLaunchAgy: boolean;
@@ -76,7 +82,33 @@ export function CliSettingsModal({
   onCliRegistryChanged,
   onClose,
 }: CliSettingsModalProps) {
-  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom'>(initialTab);
+  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp'>(initialTab);
+  const [skills, setSkills] = useState<SkillInventoryItem[]>([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsLoaded, setSkillsLoaded] = useState(false);
+  const [skillSearch, setSkillSearch] = useState('');
+  const [skillFilter, setSkillFilter] = useState<'all' | SkillScope>('all');
+  const [skillBusyKey, setSkillBusyKey] = useState<string | null>(null);
+  const [skillPreview, setSkillPreview] = useState<{ id: string; content: string; sourcePath: string } | null>(null);
+
+  // MCP Management state
+  const [mcpServers, setMcpServers] = useState<McpServerView[]>([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpLoaded, setMcpLoaded] = useState(false);
+  const [mcpSearch, setMcpSearch] = useState('');
+  const [mcpFilter, setMcpFilter] = useState<'all' | McpScope>('all');
+  const [mcpBusyKey, setMcpBusyKey] = useState<string | null>(null);
+  const [mcpShowForm, setMcpShowForm] = useState(false);
+  const [mcpFormMode, setMcpFormMode] = useState<'form' | 'json'>('form');
+  const [mcpName, setMcpName] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<McpTransport>('stdio');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpArgsText, setMcpArgsText] = useState('');
+  const [mcpUrl, setMcpUrl] = useState('');
+  const [mcpEnvText, setMcpEnvText] = useState('');
+  const [mcpJsonText, setMcpJsonText] = useState('');
+  const [mcpScopes, setMcpScopes] = useState<McpScope[]>(['agy', 'claude', 'codex']);
+  const [mcpSaving, setMcpSaving] = useState(false);
   const [claude, setClaude] = useState<ClaudeSettingsView | null>(null);
   const [codex, setCodex] = useState<CodexSettingsView | null>(null);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
@@ -196,6 +228,33 @@ export function CliSettingsModal({
   }, [tab]);
 
   useEffect(() => {
+    if (tab !== 'skills' || skillsLoaded) return;
+    setSkillsLoaded(true);
+    setSkillsLoading(true);
+    api
+      .listSkills()
+      .then((res) => setSkills(Array.isArray(res?.skills) ? res.skills : []))
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setSkillsLoading(false));
+  }, [tab, skillsLoaded]);
+
+  const reloadMcpServers = () => {
+    setMcpLoading(true);
+    setErr(null);
+    api
+      .listMcpServers()
+      .then((res) => setMcpServers(Array.isArray(res?.servers) ? res.servers : []))
+      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+      .finally(() => setMcpLoading(false));
+  };
+
+  useEffect(() => {
+    if (tab !== 'mcp' || mcpLoaded) return;
+    setMcpLoaded(true);
+    reloadMcpServers();
+  }, [tab, mcpLoaded]);
+
+  useEffect(() => {
     loadAll();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -288,6 +347,12 @@ export function CliSettingsModal({
           </button>
           <button className={`git-mgr-tab ${tab === 'custom' ? 'active' : ''}`} onClick={() => { setTab('custom'); setTestResult(null); }}>
             + Custom CLI &amp; Models
+          </button>
+          <button className={`git-mgr-tab ${tab === 'skills' ? 'active' : ''}`} onClick={() => { setTab('skills'); setTestResult(null); }}>
+            Skills ({skills.length || '...'})
+          </button>
+          <button className={`git-mgr-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => { setTab('mcp'); setTestResult(null); }}>
+            MCP ({mcpServers.length || '...'})
           </button>
         </div>
 
@@ -1314,7 +1379,667 @@ export function CliSettingsModal({
             </div>
           </div>
         )}
+
+        {tab === 'skills' && (() => {
+          const q = skillSearch.trim().toLowerCase();
+          const filtered = skills.filter((s) => {
+            if (skillFilter !== 'all' && !s.installedIn.includes(skillFilter)) return false;
+            if (!q) return true;
+            return s.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q);
+          });
+          const SCOPE_LABELS: Array<{ key: SkillScope; label: string }> = [
+            { key: 'shared', label: 'Shared (.agents)' },
+            { key: 'claude', label: 'Claude' },
+            { key: 'codex', label: 'Codex' },
+            { key: 'agy', label: 'Agy' },
+          ];
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, height: 32 }}
+                  placeholder="Tìm skill theo tên hoặc mô tả..."
+                  value={skillSearch}
+                  onChange={(e) => setSkillSearch(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  style={{ height: 32 }}
+                  disabled={skillsLoading}
+                  onClick={() => {
+                    setSkillsLoading(true);
+                    api
+                      .listSkills()
+                      .then((res) => setSkills(Array.isArray(res?.skills) ? res.skills : []))
+                      .catch((e) => setErr(e instanceof Error ? e.message : String(e)))
+                      .finally(() => setSkillsLoading(false));
+                  }}
+                >
+                  <RefreshIcon size={12} />
+                  <span>{skillsLoading ? 'Đang quét...' : 'Làm mới'}</span>
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {(['all', 'agy', 'claude', 'codex', 'shared'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`btn btn-icon-mini ${skillFilter === f ? 'btn-primary' : ''}`}
+                    style={{ height: 26, fontSize: 11 }}
+                    onClick={() => setSkillFilter(f)}
+                  >
+                    {f === 'all' ? `Tất cả (${skills.length})` : f === 'shared' ? 'Shared (.agents)' : f.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 360, overflowY: 'auto' }}>
+                {skillsLoading && skills.length === 0 ? (
+                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                    Đang quét danh sách Skills trên máy...
+                  </div>
+                ) : filtered.length === 0 ? (
+                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                    Không tìm thấy skill phù hợp.
+                  </div>
+                ) : (
+                  filtered.map((sk) => (
+                    <div
+                      key={sk.id}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-main)' }}>{sk.name}</span>
+                          <span className="statusbar-pill" style={{ fontSize: 10.5 }}>Gốc: {sk.sourceCli}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          style={{ height: 24, fontSize: 11, flexShrink: 0 }}
+                          onClick={async () => {
+                            try {
+                              const doc = await api.getSkillContent(sk.id);
+                              setSkillPreview(doc);
+                            } catch (e2) {
+                              setErr(e2 instanceof Error ? e2.message : String(e2));
+                            }
+                          }}
+                        >
+                          <FileTextIcon size={11} />
+                          <span>Xem SKILL.md</span>
+                        </button>
+                      </div>
+                      {sk.description && (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                          {sk.description}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11 }}>
+                        {SCOPE_LABELS.map(({ key, label }) => {
+                          const installed = sk.installedIn.includes(key);
+                          const isOriginal = installed && !sk.linkedIn.includes(key);
+                          const busy = skillBusyKey === `${sk.id}:${key}`;
+                          return (
+                            <label
+                              key={key}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                cursor: isOriginal || busy ? 'default' : 'pointer',
+                                opacity: isOriginal ? 0.85 : 1,
+                              }}
+                              title={isOriginal ? `Thư mục gốc nằm tại ${key}` : installed ? `Bỏ liên kết khỏi ${label}` : `Gắn liên kết dùng chung sang ${label}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={installed}
+                                disabled={isOriginal || busy}
+                                onChange={async (e) => {
+                                  const next = e.target.checked;
+                                  setSkillBusyKey(`${sk.id}:${key}`);
+                                  setErr(null);
+                                  try {
+                                    const res = await api.syncSkill(sk.id, key, next);
+                                    setSkills(res.skills);
+                                  } catch (e2) {
+                                    setErr(e2 instanceof Error ? e2.message : String(e2));
+                                  } finally {
+                                    setSkillBusyKey(null);
+                                  }
+                                }}
+                              />
+                              <span>{label}{isOriginal ? ' (Gốc)' : ''}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="modal-actions">
+                <button className="btn" onClick={onClose}>Đóng</button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {tab === 'mcp' && (() => {
+          const MCP_SCOPES: Array<{ key: McpScope; label: string }> = [
+            { key: 'agy', label: 'Agy' },
+            { key: 'claude', label: 'Claude' },
+            { key: 'codex', label: 'Codex' },
+          ];
+          const q = mcpSearch.trim().toLowerCase();
+          const filtered = mcpServers.filter((srv) => {
+            if (mcpFilter !== 'all' && !srv.scopes[mcpFilter]?.installed) return false;
+            if (!q) return true;
+            return (
+              srv.name.toLowerCase().includes(q) ||
+              (srv.command || '').toLowerCase().includes(q) ||
+              (srv.url || '').toLowerCase().includes(q)
+            );
+          });
+
+          const openEditMcp = (srv: McpServerView) => {
+            setMcpFormMode('form');
+            setMcpName(srv.name);
+            setMcpTransport(srv.transport);
+            setMcpCommand(srv.command || '');
+            setMcpArgsText((srv.args || []).join(' '));
+            setMcpUrl(srv.url || '');
+            setMcpEnvText(
+              Object.entries(srv.envMasked || {})
+                .map(([k, v]) => `${k}=${v}`)
+                .join('\n')
+            );
+            const activeScopes = MCP_SCOPES.filter((s) => srv.scopes[s.key]?.installed).map((s) => s.key);
+            setMcpScopes(activeScopes.length > 0 ? activeScopes : ['agy', 'claude', 'codex']);
+            setMcpShowForm(true);
+          };
+
+          const openNewMcp = () => {
+            setMcpFormMode('form');
+            setMcpName('');
+            setMcpTransport('stdio');
+            setMcpCommand('');
+            setMcpArgsText('');
+            setMcpUrl('');
+            setMcpEnvText('');
+            setMcpJsonText('');
+            setMcpScopes(['agy', 'claude', 'codex']);
+            setMcpShowForm(true);
+          };
+
+          const handleSaveMcp = async () => {
+            setMcpSaving(true);
+            setErr(null);
+            setMsg(null);
+            try {
+              if (mcpFormMode === 'json') {
+                const res = await api.upsertMcpServer({
+                  scopes: mcpScopes,
+                  jsonSnippet: mcpJsonText,
+                });
+                setMcpServers(res.servers);
+                setMsg(`Đã lưu ${res.saved.length} MCP (${res.saved.join(', ')}) vào ${mcpScopes.join(', ')}.`);
+              } else {
+                const env: Record<string, string> = {};
+                for (const line of mcpEnvText.split(/\r?\n/)) {
+                  const idx = line.indexOf('=');
+                  if (idx > 0) {
+                    const k = line.slice(0, idx).trim();
+                    const v = line.slice(idx + 1).trim();
+                    if (k) env[k] = v;
+                  }
+                }
+                const args = mcpArgsText
+                  .trim()
+                  .split(/\s+/)
+                  .filter(Boolean);
+                const res = await api.upsertMcpServer({
+                  name: mcpName.trim(),
+                  transport: mcpTransport,
+                  command: mcpCommand.trim(),
+                  args,
+                  url: mcpUrl.trim(),
+                  env: Object.keys(env).length > 0 ? env : undefined,
+                  scopes: mcpScopes,
+                  enabled: true,
+                });
+                setMcpServers(res.servers);
+                setMsg(`Đã lưu MCP "${mcpName.trim()}" vào ${mcpScopes.join(', ')}.`);
+              }
+              setMcpShowForm(false);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setMcpSaving(false);
+            }
+          };
+
+          const handleToggleMcpScope = async (srv: McpServerView, scope: McpScope) => {
+            const busyKey = `${srv.name}:${scope}`;
+            setMcpBusyKey(busyKey);
+            setErr(null);
+            setMsg(null);
+            try {
+              const nextEnabled = !(srv.scopes[scope]?.installed && srv.scopes[scope]?.enabled);
+              const res = await api.toggleMcpServer(srv.name, scope, nextEnabled);
+              setMcpServers(res.servers);
+              setMsg(`${nextEnabled ? 'Đã bật' : 'Đã tắt'} MCP "${srv.name}" trên ${scope.toUpperCase()}.`);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setMcpBusyKey(null);
+            }
+          };
+
+          const handleSyncAllMcp = async (srv: McpServerView) => {
+            const busyKey = `sync:${srv.name}`;
+            setMcpBusyKey(busyKey);
+            setErr(null);
+            setMsg(null);
+            try {
+              const targets = MCP_SCOPES.map((s) => s.key).filter((k) => k !== srv.primaryScope);
+              const res = await api.syncMcpServer(srv.name, srv.primaryScope, targets);
+              setMcpServers(res.servers);
+              setMsg(`Đã đồng bộ MCP "${srv.name}" từ ${srv.primaryScope.toUpperCase()} sang ${targets.map((t) => t.toUpperCase()).join(', ')}.`);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setMcpBusyKey(null);
+            }
+          };
+
+          const handleTestMcp = async (srv: McpServerView) => {
+            const busyKey = `test:${srv.name}`;
+            setMcpBusyKey(busyKey);
+            setErr(null);
+            setMsg(null);
+            try {
+              const res = await api.testMcpServer({ name: srv.name });
+              if (res.ok) {
+                setMsg(`Test MCP "${srv.name}" OK (${res.latencyMs}ms): ${res.detail}`);
+              } else {
+                setErr(`Test MCP "${srv.name}" lỗi (${res.latencyMs}ms): ${res.detail}`);
+              }
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setMcpBusyKey(null);
+            }
+          };
+
+          const handleDeleteMcp = async (srv: McpServerView) => {
+            if (!window.confirm(`Xóa MCP "${srv.name}" khỏi tất cả CLI (Agy, Claude, Codex)?`)) return;
+            const busyKey = `del:${srv.name}`;
+            setMcpBusyKey(busyKey);
+            setErr(null);
+            setMsg(null);
+            try {
+              const res = await api.deleteMcpServer(srv.name);
+              setMcpServers(res.servers);
+              setMsg(`Đã xóa MCP "${srv.name}".`);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setMcpBusyKey(null);
+            }
+          };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                Quản lý tập trung MCP Servers của <strong>Agy</strong> (<code>~/.gemini/config/mcp_config.json</code>),{' '}
+                <strong>Claude</strong> (<code>~/.claude.json</code>) và <strong>Codex</strong> (<code>~/.codex/config.toml</code>).
+                Mọi chỉnh sửa đều tự sao lưu <code>.bak</code> và giữ nguyên secret thật.
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 180 }}
+                  value={mcpSearch}
+                  onChange={(e) => setMcpSearch(e.target.value)}
+                  placeholder="Tìm MCP theo tên, lệnh hoặc URL..."
+                />
+                {(['all', 'agy', 'claude', 'codex'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`btn btn-icon-mini ${mcpFilter === f ? 'btn-primary' : ''}`}
+                    style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+                    onClick={() => setMcpFilter(f)}
+                  >
+                    {f === 'all' ? `Tất cả (${mcpServers.length})` : f.toUpperCase()}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+                  disabled={mcpLoading}
+                  onClick={reloadMcpServers}
+                >
+                  <RefreshIcon size={12} />
+                  <span>{mcpLoading ? 'Đang quét...' : 'Làm mới'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon-mini"
+                  style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+                  onClick={openNewMcp}
+                >
+                  <span>+ Thêm MCP</span>
+                </button>
+              </div>
+
+              {mcpShowForm && (
+                <div className="summary-cell" style={{ padding: 12, gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`btn btn-icon-mini ${mcpFormMode === 'form' ? 'btn-primary' : ''}`}
+                        onClick={() => setMcpFormMode('form')}
+                      >
+                        Nhập theo Form
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-icon-mini ${mcpFormMode === 'json' ? 'btn-primary' : ''}`}
+                        onClick={() => setMcpFormMode('json')}
+                      >
+                        Dán JSON (mcpServers)
+                      </button>
+                    </div>
+                    <button type="button" className="btn btn-icon-mini" onClick={() => setMcpShowForm(false)}>
+                      <XIcon size={12} />
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12 }}>
+                    <span style={{ color: 'var(--text-muted)' }}>Áp dụng cho CLI:</span>
+                    {MCP_SCOPES.map((s) => {
+                      const checked = mcpScopes.includes(s.key);
+                      return (
+                        <label key={s.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setMcpScopes((prev) =>
+                                checked ? prev.filter((k) => k !== s.key) : [...prev, s.key]
+                              )
+                            }
+                          />
+                          <span>{s.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {mcpFormMode === 'json' ? (
+                    <textarea
+                      className="input"
+                      rows={6}
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                      value={mcpJsonText}
+                      onChange={(e) => setMcpJsonText(e.target.value)}
+                      placeholder={'{\n  "mcpServers": {\n    "my-mcp": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] }\n  }\n}'}
+                    />
+                  ) : (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 130px', gap: 8 }}>
+                        <input
+                          className="input"
+                          value={mcpName}
+                          onChange={(e) => setMcpName(e.target.value)}
+                          placeholder="Tên MCP (vd: figma, chrome_devtools)"
+                        />
+                        <select
+                          className="input"
+                          value={mcpTransport}
+                          onChange={(e) => setMcpTransport(e.target.value as McpTransport)}
+                        >
+                          <option value="stdio">stdio</option>
+                          <option value="http">http</option>
+                          <option value="sse">sse</option>
+                        </select>
+                      </div>
+                      {mcpTransport === 'stdio' ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+                          <input
+                            className="input"
+                            value={mcpCommand}
+                            onChange={(e) => setMcpCommand(e.target.value)}
+                            placeholder="Command (vd: npx, node, uvx)"
+                          />
+                          <input
+                            className="input"
+                            value={mcpArgsText}
+                            onChange={(e) => setMcpArgsText(e.target.value)}
+                            placeholder="Args cách nhau bởi khoảng trắng (vd: -y @pkg/mcp)"
+                          />
+                        </div>
+                      ) : (
+                        <input
+                          className="input"
+                          value={mcpUrl}
+                          onChange={(e) => setMcpUrl(e.target.value)}
+                          placeholder="URL (vd: http://127.0.0.1:3845/mcp)"
+                        />
+                      )}
+                      <textarea
+                        className="input"
+                        rows={3}
+                        style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                        value={mcpEnvText}
+                        onChange={(e) => setMcpEnvText(e.target.value)}
+                        placeholder="Biến môi trường ENV (mỗi dòng KEY=VALUE; giữ nguyên •••• để không ghi đè secret cũ)"
+                      />
+                    </>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                    <button type="button" className="btn" onClick={() => setMcpShowForm(false)}>
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={mcpSaving || mcpScopes.length === 0}
+                      onClick={() => void handleSaveMcp()}
+                    >
+                      {mcpSaving ? 'Đang lưu...' : 'Lưu MCP'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ maxHeight: 360, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {mcpLoading && mcpServers.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: 12 }}>Đang quét cấu hình MCP...</div>
+                ) : filtered.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: 12 }}>Không tìm thấy MCP nào phù hợp.</div>
+                ) : (
+                  filtered.map((srv) => (
+                    <div
+                      key={srv.name}
+                      className="summary-cell"
+                      style={{ padding: '9px 11px', gap: 6 }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <strong style={{ fontSize: 12.5, color: 'var(--text-main)' }}>{srv.name}</strong>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: 'var(--bg-surface)',
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--text-muted)',
+                              textTransform: 'uppercase',
+                            }}
+                          >
+                            {srv.transport}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                          {MCP_SCOPES.map((s) => {
+                            const st = srv.scopes[s.key];
+                            const active = Boolean(st?.installed && st?.enabled);
+                            const busy = mcpBusyKey === `${srv.name}:${s.key}`;
+                            return (
+                              <button
+                                key={s.key}
+                                type="button"
+                                className={`btn btn-icon-mini ${active ? 'btn-primary' : ''}`}
+                                style={{
+                                  height: 24,
+                                  padding: '0 7px',
+                                  fontSize: 11,
+                                  opacity: st?.installed ? (active ? 1 : 0.65) : 0.45,
+                                }}
+                                disabled={busy}
+                                title={
+                                  active
+                                    ? `Đang bật trên ${s.label} — Bấm để tắt`
+                                    : st?.installed
+                                      ? `Đang tắt trên ${s.label} — Bấm để bật lại`
+                                      : `Chưa cài trên ${s.label} — Bấm để cài & bật`
+                                }
+                                onClick={() => void handleToggleMcpScope(srv, s.key)}
+                              >
+                                {busy ? '...' : s.label}
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            className="btn btn-icon-mini"
+                            style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                            disabled={mcpBusyKey === `sync:${srv.name}`}
+                            title="Đồng bộ sang tất cả CLI (Agy, Claude, Codex)"
+                            onClick={() => void handleSyncAllMcp(srv)}
+                          >
+                            Sync All
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon-mini"
+                            style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                            disabled={mcpBusyKey === `test:${srv.name}`}
+                            title="Kiểm tra binary/URL của MCP"
+                            onClick={() => void handleTestMcp(srv)}
+                          >
+                            Test
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon-mini"
+                            style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                            onClick={() => openEditMcp(srv)}
+                          >
+                            Sửa
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-icon-mini"
+                            style={{ height: 24, padding: '0 6px', color: '#fca5a5' }}
+                            disabled={mcpBusyKey === `del:${srv.name}`}
+                            title="Xóa MCP khỏi tất cả CLI"
+                            onClick={() => void handleDeleteMcp(srv)}
+                          >
+                            <TrashIcon size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          fontFamily: 'var(--font-mono)',
+                          color: 'var(--text-dim)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={
+                          srv.transport === 'stdio'
+                            ? `${srv.command || ''} ${(srv.args || []).join(' ')}`
+                            : srv.url || ''
+                        }
+                      >
+                        {srv.transport === 'stdio'
+                          ? `${srv.command || ''} ${(srv.args || []).join(' ')}`.trim()
+                          : srv.url || ''}
+                      </div>
+                      {Object.keys(srv.envMasked || {}).length > 0 && (
+                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                          ENV: {Object.entries(srv.envMasked).map(([k, v]) => `${k}=${v}`).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="modal-actions">
+                <button className="btn" onClick={onClose}>Đóng</button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
+
+      {skillPreview && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Skill ${skillPreview.id}`}
+          style={{ zIndex: 75 }}
+          onClick={() => setSkillPreview(null)}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 780, maxHeight: '86vh', overflowY: 'auto' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <h3 className="modal-title">
+                <FileTextIcon size={15} />
+                <span>{skillPreview.id} / SKILL.md</span>
+              </h3>
+              <button type="button" className="btn btn-icon-mini" onClick={() => setSkillPreview(null)} aria-label="Đóng">
+                <XIcon size={13} />
+              </button>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+              {skillPreview.sourcePath}
+            </div>
+            <div style={{ fontFamily: 'var(--font-sans)', fontSize: 13.5, lineHeight: 1.65 }}>
+              <MarkdownPreview content={skillPreview.content} />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
