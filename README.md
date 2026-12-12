@@ -245,14 +245,37 @@ npm run build
 ```
 
 ### Chạy ứng dụng
-```bash
-# Chạy bản production (mặc định http://127.0.0.1:3456)
-npm start
 
-# Hoặc chạy chế độ phát triển (2 terminal song song)
-npm run dev:server
-npm run dev:client
+#### 1. Chế độ Production (khuyên dùng khi sử dụng hằng ngày)
+Phục vụ bản đã biên dịch (`client/dist` + `server/dist`) tại một cổng duy nhất **`http://127.0.0.1:3456`**:
+```bash
+# Build lại toàn bộ (cần chạy lại mỗi khi pull code mới hoặc sửa code)
+npm run build
+
+# Khởi chạy server production
+npm start
 ```
+
+#### 2. Chế độ Phát triển / Dev (hot-reload, không cần `npm run build`)
+Phù hợp khi sửa code hoặc test nhanh giao diện/API mới:
+1. **Tắt server production** đang giữ cổng `3456` nếu có (`Ctrl + C`).
+2. *(Chỉ khi `shared/src` vừa có thay đổi mới sau khi `git pull`)* Build nhanh gói dùng chung:
+   ```bash
+   npm run build --workspace=shared
+   ```
+3. Mở **2 terminal** chạy song song:
+   ```bash
+   # Terminal 1: Backend (tsx watch src/index.ts — chạy cổng 3456)
+   npm run dev:server
+
+   # Terminal 2: Frontend Vite (HMR — chạy cổng 5173, tự proxy /api & /ws sang 127.0.0.1:3456)
+   npm run dev:client
+   ```
+4. Mở trình duyệt tại **`http://127.0.0.1:5173`** *(không vào cổng `3456`, vì cổng `3456` chỉ phục vụ `client/dist` cũ)*.
+
+> **Chuyển qua lại nhanh:**
+> - **Production → Dev:** Dừng `npm start` (`Ctrl + C`) → chạy `npm run dev:server` + `npm run dev:client` → mở `http://127.0.0.1:5173`.
+> - **Dev → Production:** Dừng 2 terminal dev (`Ctrl + C`) → chạy `npm run build && npm start` → mở `http://127.0.0.1:3456`.
 
 ### Chạy kiểm thử (Tests)
 ```bash
