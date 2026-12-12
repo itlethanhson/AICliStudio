@@ -121,6 +121,7 @@ export function CliSettingsModal({
   const [showAgyHistory, setShowAgyHistory] = useState(false);
   const [agyRefreshing, setAgyRefreshing] = useState(false);
   const [agyLoggingOut, setAgyLoggingOut] = useState(false);
+  const [agyLoggingIn, setAgyLoggingIn] = useState(false);
   const [creditsSaving, setCreditsSaving] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const agyLoadedRef = useRef(false);
@@ -564,7 +565,7 @@ export function CliSettingsModal({
             {agyAccount?.quotas && agyAccount.quotas.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {agyAccount.quotas.map((q, idx) => {
-                  const barColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#f59e0b' : '#ef4444';
+                  const barColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#38bdf8' : '#ef4444';
                   const delta = q.deltaPoints;
                   return (
                     <div key={q.quotaKey || idx} className="quota-card">
@@ -572,7 +573,7 @@ export function CliSettingsModal({
                         <span style={{ fontWeight: 600 }}>{q.label}</span>
                         <span style={{ fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: barColor, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           {typeof delta === 'number' && delta !== 0 && (
-                            <span style={{ fontSize: 11, color: delta > 0 ? '#10b981' : '#f59e0b' }}>
+                            <span style={{ fontSize: 11, color: delta > 0 ? '#10b981' : '#38bdf8' }}>
                               ({delta > 0 ? `+${delta}` : delta}%)
                             </span>
                           )}
@@ -670,13 +671,77 @@ export function CliSettingsModal({
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12, fontWeight: 600 }}>
                   Tài khoản Google đã đăng nhập (Cache theo dõi hồi 100%)
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
-                  1 thời điểm login 1 tài khoản
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span className={`badge ${agyAccount?.loggedIn ? 'ok' : ''}`} style={{ fontSize: 11, padding: '2px 8px' }}>
+                    {agyAccount?.loggedIn
+                      ? `Đang dùng: ${agyAccount.accountEmail || 'Đã đăng nhập'}`
+                      : 'Chưa đăng nhập'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    style={{ height: 26, fontSize: 11, padding: '0 8px' }}
+                    disabled={accountBusy || agyLoggingIn || agyLoggingOut}
+                    title="Kiểm tra agy login --status & tự động nhận diện email đang dùng"
+                    onClick={async () => {
+                      setAccountBusy(true);
+                      setErr(null);
+                      setMsg(null);
+                      try {
+                        const res = await api.redetectAgyAccount();
+                        setAgyAccount(res.status);
+                        setAgyAccountsCache(res.accountsCache);
+                        onAgyAccountUpdated?.(res.status);
+                        setMsg(
+                          res.status.loggedIn
+                            ? `Đã nhận diện tài khoản đang dùng: ${res.status.accountEmail || 'Đã đăng nhập'}.`
+                            : 'Hiện chưa đăng nhập tài khoản Google nào.'
+                        );
+                      } catch (e2) {
+                        setErr(e2 instanceof Error ? e2.message : String(e2));
+                      } finally {
+                        setAccountBusy(false);
+                      }
+                    }}
+                  >
+                    <RefreshIcon size={11} />
+                    <span>Nhận diện lại</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-icon-mini"
+                    style={{ height: 26, fontSize: 11, padding: '0 9px' }}
+                    disabled={accountBusy || agyLoggingIn || agyLoggingOut}
+                    title={agyAccount?.loggedIn ? 'Đăng xuất tài khoản cũ và mở Google OAuth đăng nhập tài khoản mới' : 'Mở trình duyệt đăng nhập Google OAuth cho Agy CLI'}
+                    onClick={async () => {
+                      const switchAcc = Boolean(agyAccount?.loggedIn);
+                      if (switchAcc && !window.confirm('Đăng xuất tài khoản hiện tại và mở trình duyệt để đăng nhập tài khoản Google mới?')) {
+                        return;
+                      }
+                      setAgyLoggingIn(true);
+                      setErr(null);
+                      setMsg('Đang mở trình duyệt đăng nhập Google... Vui lòng hoàn tất trên trình duyệt.');
+                      try {
+                        const res = await api.loginAgyAccount({ switchAccount: switchAcc });
+                        setAgyAccount(res.status);
+                        setAgyAccountsCache(res.accountsCache);
+                        onAgyAccountUpdated?.(res.status);
+                        setMsg(res.message || 'Đăng nhập Google thành công.');
+                      } catch (e2) {
+                        setErr(e2 instanceof Error ? e2.message : String(e2));
+                        setMsg(null);
+                      } finally {
+                        setAgyLoggingIn(false);
+                      }
+                    }}
+                  >
+                    <span>{agyLoggingIn ? 'Đang chờ đăng nhập...' : agyAccount?.loggedIn ? 'Đổi tài khoản Google' : 'Đăng nhập Google'}</span>
+                  </button>
+                </div>
               </div>
 
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -795,7 +860,7 @@ export function CliSettingsModal({
                           </div>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
-                          <span style={{ color: recReady ? '#10b981' : '#f59e0b', fontWeight: 500 }}>
+                          <span style={{ color: recReady ? '#10b981' : '#38bdf8', fontWeight: 500 }}>
                             {recText}
                           </span>
                           <span style={{ color: 'var(--text-dim)' }}>
@@ -811,9 +876,9 @@ export function CliSettingsModal({
                           </span>
                         </div>
                         {accItem.quotas.length > 0 ? (
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                             {accItem.quotas.map((q, qIdx) => {
-                              const pctColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#f59e0b' : '#ef4444';
+                              const pctColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#38bdf8' : '#ef4444';
                               const liveReset =
                                 q.remainingPct >= 100
                                   ? 'Đầy 100%'
@@ -822,13 +887,13 @@ export function CliSettingsModal({
                                 <div
                                   key={q.quotaKey || qIdx}
                                   style={{
-                                    padding: '4px 7px',
-                                    borderRadius: 5,
+                                    padding: '6px 8px',
+                                    borderRadius: 6,
                                     background: 'var(--bg-canvas)',
                                     border: '1px solid var(--border-subtle)',
                                     display: 'flex',
                                     flexDirection: 'column',
-                                    gap: 2,
+                                    gap: 4,
                                     fontSize: 10.8,
                                     fontVariantNumeric: 'tabular-nums',
                                   }}
@@ -839,7 +904,10 @@ export function CliSettingsModal({
                                     </span>
                                     <span style={{ color: pctColor, fontWeight: 600 }}>{q.remainingPct}%</span>
                                   </div>
-                                  <div style={{ color: q.remainingPct < 100 ? '#f59e0b' : 'var(--text-dim)', fontSize: 10.5 }}>
+                                  <div className="quota-track" style={{ height: 4 }}>
+                                    <div className="quota-fill" style={{ width: `${q.remainingPct}%`, background: pctColor }} />
+                                  </div>
+                                  <div style={{ color: q.remainingPct < 100 ? '#7dd3fc' : 'var(--text-dim)', fontSize: 10.5 }}>
                                     {liveReset}
                                   </div>
                                 </div>
@@ -1009,6 +1077,7 @@ export function CliSettingsModal({
                     try {
                       const res = await api.logoutAgyAccount();
                       setAgyAccount(res.status);
+                      setAgyAccountsCache(res.accountsCache);
                       onAgyAccountUpdated?.(res.status);
                       setMsg(res.message || 'Đã đăng xuất tài khoản Google.');
                     } catch (e) {

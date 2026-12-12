@@ -24,8 +24,10 @@ import {
   listAgyModels,
   loadAgyAccountsCache,
   loadAgyUsageHistory,
+  loginAgyAccount,
   logoutAgyAccount,
   probeModelsEndpoint,
+  redetectAgyAccount,
   renameAgyConversation,
   saveAgyCreditsSetting,
   saveClaudeSettings,
@@ -88,6 +90,14 @@ import {
   switchGitBranch,
   testGitRemoteConnection,
 } from '../services/gitManagerService.js';
+import {
+  dismissGitScheduleSlot,
+  executeGitScheduleAction,
+  getGitScheduleStatus,
+  saveWorkspaceGitSchedule,
+  type GitScheduleActionKind,
+  type WorkspaceGitScheduleConfig,
+} from '../services/gitScheduleService.js';
 import {
   getGitChangedFiles,
   getGitFileDiffContent,
@@ -293,6 +303,23 @@ export function createApiRouter(deps: {
   router.post('/cli/agy/logout', async (_req, res) => {
     try {
       res.json(await logoutAgyAccount());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/cli/agy/login', async (req, res) => {
+    try {
+      const switchAccount = Boolean((req.body ?? {})?.switchAccount);
+      res.json(await loginAgyAccount({ switchAccount }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/cli/agy/redetect', async (_req, res) => {
+    try {
+      res.json(await redetectAgyAccount());
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -1425,6 +1452,88 @@ export function createApiRouter(deps: {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // --- Git Auto-Pull / Auto-Push Schedule ---
+  router.get('/git/schedule', async (req, res) => {
+    const rawWs = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
+    const v = deps.guard.validateWorkspaceRoot(rawWs);
+    if (!v.ok) {
+      res.status(403).json({ error: v.reason });
+      return;
+    }
+    try {
+      res.json(await getGitScheduleStatus(v.realPath));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.put('/git/schedule', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      workspace?: string;
+      enabled?: boolean;
+      mode?: 'confirm' | 'auto';
+      commitMessage?: string;
+      days?: WorkspaceGitScheduleConfig['days'];
+    };
+    const v = deps.guard.validateWorkspaceRoot(body.workspace ?? '');
+    if (!v.ok) {
+      res.status(403).json({ error: v.reason });
+      return;
+    }
+    try {
+      saveWorkspaceGitSchedule(v.realPath, {
+        enabled: body.enabled,
+        mode: body.mode,
+        commitMessage: body.commitMessage,
+        days: body.days,
+      });
+      res.json(await getGitScheduleStatus(v.realPath));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/schedule/run', async (req, res) => {
+    const { workspace, kind, commitMessage, slotKey } = (req.body ?? {}) as {
+      workspace?: string;
+      kind?: GitScheduleActionKind;
+      commitMessage?: string;
+      slotKey?: string;
+    };
+    const v = deps.guard.validateWorkspaceRoot(workspace ?? '');
+    if (!v.ok) {
+      res.status(403).json({ error: v.reason });
+      return;
+    }
+    if (kind !== 'pull' && kind !== 'push') {
+      res.status(400).json({ error: 'INVALID_SCHEDULE_KIND' });
+      return;
+    }
+    try {
+      res.json(await executeGitScheduleAction(v.realPath, kind, { commitMessage, slotKey }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/schedule/dismiss', (req, res) => {
+    const { workspace, slotKey, snoozeMinutes } = (req.body ?? {}) as {
+      workspace?: string;
+      slotKey?: string;
+      snoozeMinutes?: number;
+    };
+    const v = deps.guard.validateWorkspaceRoot(workspace ?? '');
+    if (!v.ok) {
+      res.status(403).json({ error: v.reason });
+      return;
+    }
+    if (!slotKey) {
+      res.status(400).json({ error: 'MISSING_SLOT_KEY' });
+      return;
+    }
+    res.json({ config: dismissGitScheduleSlot(v.realPath, slotKey, snoozeMinutes) });
   });
 
   router.post('/git/init', async (req, res) => {

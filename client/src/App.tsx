@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type SessionInfo, type TelegramBridgeStatus } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type SessionInfo, type TelegramBridgeStatus } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliSettingsModal } from './components/CliSettingsModal';
@@ -358,6 +358,55 @@ export function App() {
   const streamIdleTimersRef = useRef<Map<string, number>>(new Map());
   const [composerDraftInjection, setComposerDraftInjection] = useState<{ id: number; text: string } | null>(null);
   const draftInjectSeqRef = useRef(0);
+  const [dueGitSchedule, setDueGitSchedule] = useState<GitScheduleStatusView | null>(null);
+  const [dueGitCommitDraft, setDueGitCommitDraft] = useState('');
+  const [dueGitBusy, setDueGitBusy] = useState(false);
+  const autoRunSlotRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!tokenReady || !workspacePath) {
+      setDueGitSchedule(null);
+      return;
+    }
+    let cancelled = false;
+    const checkSchedule = async () => {
+      try {
+        const res = await api.getGitSchedule(workspacePath);
+        if (cancelled) return;
+        if (!res.dueAction) {
+          setDueGitSchedule(null);
+          return;
+        }
+        if (res.config.mode === 'auto') {
+          if (autoRunSlotRef.current === res.dueAction.slotKey) return;
+          autoRunSlotRef.current = res.dueAction.slotKey;
+          const runRes = await api.runGitSchedule({
+            workspace: workspacePath,
+            kind: res.dueAction.kind,
+            commitMessage: res.config.commitMessage,
+            slotKey: res.dueAction.slotKey,
+          });
+          if (cancelled) return;
+          if (runRes.ok) {
+            setInfoMsg(`Lịch Git tự động (${res.dueAction.kind.toUpperCase()}): ${runRes.message}`);
+          } else {
+            setBannerMsg(`Lịch Git tự động (${res.dueAction.kind.toUpperCase()}) lỗi: ${runRes.message}`);
+          }
+          return;
+        }
+        setDueGitCommitDraft((prev) => prev || res.config.commitMessage);
+        setDueGitSchedule(res);
+      } catch {
+        // Ignore schedule polling error
+      }
+    };
+    void checkSchedule();
+    const timer = window.setInterval(() => void checkSchedule(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [tokenReady, workspacePath]);
   const terminalSenderRef = useMemo(
     () => ({
       get current(): ((text: string) => void) | null {
@@ -745,7 +794,7 @@ export function App() {
             icon: entry.icon,
             toneClass: entry.toneClass,
             group: entry.group,
-            subOptions: EFFORT_OPTIONS.map((ef) => ({
+            subOptions: EFFORT_OPTIONS.filter((ef) => ef.value !== 'default').map((ef) => ({
               key: `${single.id}-${ef.value}`,
               label: ef.label,
               active: agyModel === single.id && reasoningEffort === ef.value,
@@ -2121,7 +2170,7 @@ export function App() {
           <span className="statusbar-pill" title="Model đang cấu hình">
             Model:{' '}
             {selectedCli === 'agy'
-              ? agyModels.find((m) => m.id === agyModel)?.label || agyModel || 'Mặc định'
+              ? splitModelEffort(agyModels.find((m) => m.id === agyModel)?.label || agyModel || 'Mặc định').base
               : selectedCli === 'claude'
                 ? cliModels.claude || 'Mặc định'
                 : cliModels.codex || 'Mặc định'}
@@ -2343,6 +2392,133 @@ export function App() {
           onConfirm={() => void handleConfirmConvDelete()}
           onCancel={() => !convActionBusy && setConvModal(null)}
         />
+      )}
+
+      {dueGitSchedule?.dueAction && (
+        <div className="modal-backdrop" onClick={() => {}}>
+          <div className="modal-card" style={{ maxWidth: 500 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>
+                Đến lịch Git {dueGitSchedule.dueAction.kind === 'pull' ? 'Pull đầu giờ' : 'Push cuối buổi'} ({dueGitSchedule.dueAction.scheduledTime})
+              </h3>
+              <button
+                className="btn btn-icon-mini"
+                aria-label="Hoãn 15 phút"
+                disabled={dueGitBusy}
+                onClick={async () => {
+                  if (!dueGitSchedule.dueAction) return;
+                  setDueGitBusy(true);
+                  await api.dismissGitSchedule({
+                    workspace: workspacePath,
+                    slotKey: dueGitSchedule.dueAction.slotKey,
+                    snoozeMinutes: 15,
+                  }).catch(() => {});
+                  setDueGitBusy(false);
+                  setDueGitSchedule(null);
+                }}
+              >
+                <XIcon size={13} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+              <div>
+                <strong>Dự án:</strong> <code>{workspacePath}</code> ({dueGitSchedule.branch || 'main'})
+              </div>
+              <div>
+                <strong>Thao tác:</strong>{' '}
+                {dueGitSchedule.dueAction.kind === 'pull'
+                  ? `git pull --rebase origin ${dueGitSchedule.branch || 'main'}`
+                  : `git add -A && git commit && git push origin ${dueGitSchedule.branch || 'main'}`}
+              </div>
+              {dueGitSchedule.dueAction.kind === 'push' && (
+                <>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>Commit Message</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={dueGitCommitDraft}
+                      onChange={(e) => setDueGitCommitDraft(e.target.value)}
+                    />
+                  </label>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Thay đổi hiện tại ({dueGitSchedule.changedFiles.length} file):
+                  </div>
+                  <pre style={{ margin: 0, padding: 8, borderRadius: 6, background: 'var(--bg-elevated)', border: '1px solid var(--border-subtle)', maxHeight: 120, overflow: 'auto', fontSize: 11 }}>
+                    {dueGitSchedule.changedFiles.length > 0
+                      ? dueGitSchedule.changedFiles.join('\n')
+                      : '(Working tree sạch — chỉ push commit nếu có)'}
+                  </pre>
+                </>
+              )}
+            </div>
+            <div className="modal-foot" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  className="btn"
+                  disabled={dueGitBusy}
+                  onClick={async () => {
+                    if (!dueGitSchedule.dueAction) return;
+                    setDueGitBusy(true);
+                    await api.dismissGitSchedule({
+                      workspace: workspacePath,
+                      slotKey: dueGitSchedule.dueAction.slotKey,
+                    }).catch(() => {});
+                    setDueGitBusy(false);
+                    setDueGitSchedule(null);
+                  }}
+                >
+                  Bỏ qua hôm nay
+                </button>
+                <button
+                  className="btn"
+                  disabled={dueGitBusy}
+                  onClick={async () => {
+                    if (!dueGitSchedule.dueAction) return;
+                    setDueGitBusy(true);
+                    await api.dismissGitSchedule({
+                      workspace: workspacePath,
+                      slotKey: dueGitSchedule.dueAction.slotKey,
+                      snoozeMinutes: 15,
+                    }).catch(() => {});
+                    setDueGitBusy(false);
+                    setDueGitSchedule(null);
+                  }}
+                >
+                  Hoãn 15 phút
+                </button>
+              </div>
+              <button
+                className="btn btn-primary"
+                disabled={dueGitBusy}
+                onClick={async () => {
+                  if (!dueGitSchedule.dueAction) return;
+                  setDueGitBusy(true);
+                  try {
+                    const res = await api.runGitSchedule({
+                      workspace: workspacePath,
+                      kind: dueGitSchedule.dueAction.kind,
+                      commitMessage: dueGitCommitDraft,
+                      slotKey: dueGitSchedule.dueAction.slotKey,
+                    });
+                    if (res.ok) {
+                      setInfoMsg(`Git ${dueGitSchedule.dueAction.kind.toUpperCase()} thành công: ${res.message}`);
+                    } else {
+                      setBannerMsg(`Git ${dueGitSchedule.dueAction.kind.toUpperCase()} lỗi: ${res.message}`);
+                    }
+                    setDueGitSchedule(null);
+                  } catch (err) {
+                    setBannerMsg(`Lỗi Git: ${err instanceof Error ? err.message : String(err)}`);
+                  } finally {
+                    setDueGitBusy(false);
+                  }
+                }}
+              >
+                {dueGitBusy ? 'Đang chạy...' : 'Chấp nhận chạy ngay'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {confirmAction === 'shutdown' && (

@@ -1498,14 +1498,21 @@ input[type="color"]::-moz-color-swatch {
 }
 
 .composer-chip.active {
-  border-color: rgba(16, 185, 129, 0.45);
-  color: #34d399;
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
 }
 
 .composer-chip.is-pin {
-  background: rgba(16, 185, 129, 0.08);
-  border-color: rgba(16, 185, 129, 0.28);
-  color: #a7f3d0;
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+}
+
+.composer-chip.is-pin:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.16);
+  border-color: rgba(148, 163, 184, 0.42);
+  color: #f1f5f9;
 }
 
 .composer-chip.is-urgent {
@@ -1640,6 +1647,74 @@ input[type="color"]::-moz-color-swatch {
 
 .composer-queue-add-btn:hover:not(:disabled) {
   background: rgba(16, 185, 129, 0.24);
+}
+
+.composer-chip-icon {
+  width: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.composer-quick-config-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 390px;
+  max-width: calc(100vw - 32px);
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 75;
+}
+
+.composer-quick-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.composer-quick-config-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.composer-quick-config-sec-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.composer-quick-config-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.composer-quick-config-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .composer-shell {

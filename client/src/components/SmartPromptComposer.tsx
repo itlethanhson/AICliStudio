@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
 import { FilePickerPopover } from './FilePickerPopover';
-import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SparklesIcon, SquareIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SettingsIcon, SparklesIcon, SquareIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -36,18 +36,60 @@ const PROMPT_HISTORY_KEY = 'aiclistudio_prompt_history';
 const PINNED_PROMPTS_KEY = 'aiclistudio_pinned_prompts';
 const VOICE_LANG_KEY = 'aiclistudio_voice_lang';
 const NOTIFY_SOUND_KEY = 'aiclistudio_notify_sound';
+const QUICK_BAR_CONFIG_KEY = 'aiclistudio_quick_bar_config';
+
+interface QuickReplyItem {
+  id: string;
+  label: string;
+  raw: string;
+  enabled: boolean;
+}
+
+interface QuickBarConfig {
+  showGrabError: boolean;
+  showClearChat: boolean;
+  showPinnedPrompts: boolean;
+  showAiStatus: boolean;
+  showBellToggle: boolean;
+  quickReplies: QuickReplyItem[];
+}
+
+const DEFAULT_QUICK_BAR_CONFIG: QuickBarConfig = {
+  showGrabError: true,
+  showClearChat: true,
+  showPinnedPrompts: true,
+  showAiStatus: true,
+  showBellToggle: true,
+  quickReplies: [
+    { id: 'qr-y', label: 'Đồng ý (y)', raw: 'y\r', enabled: true },
+    { id: 'qr-n', label: 'Từ chối (n)', raw: 'n\r', enabled: true },
+    { id: 'qr-1', label: '1', raw: '1\r', enabled: true },
+    { id: 'qr-2', label: '2', raw: '2\r', enabled: true },
+    { id: 'qr-3', label: '3', raw: '3\r', enabled: true },
+    { id: 'qr-enter', label: 'Enter', raw: '\r', enabled: true },
+  ],
+};
+
+function formatRawForInput(raw: string): string {
+  return raw.replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\x03/g, '\\x03');
+}
+
+function parseRawFromInput(text: string): string {
+  return text.replace(/\\r/g, '\r').replace(/\\n/g, '\n').replace(/\\x03/g, '\x03');
+}
 
 interface PinnedPromptChip {
   id: string;
   title: string;
   content: string;
+  enabled?: boolean;
 }
 
 const DEFAULT_PINNED_PROMPTS: PinnedPromptChip[] = [
-  { id: 'pin-fix', title: 'Fix lỗi', content: 'Kiểm tra nguyên nhân gốc rễ và sửa lỗi này giúp tôi.' },
-  { id: 'pin-review', title: 'Review diff', content: 'Kiểm tra lại toàn bộ thay đổi hiện tại xem có lỗi logic hoặc edge-case nào không.' },
-  { id: 'pin-short', title: 'Trả lời ngắn', content: 'Trả lời ngắn gọn, đi thẳng vào giải pháp.' },
-  { id: 'pin-plan', title: 'Lên kế hoạch', content: 'Lên kế hoạch chi tiết từng bước trước khi sửa code.' },
+  { id: 'pin-fix', title: 'Fix lỗi', content: 'Kiểm tra nguyên nhân gốc rễ và sửa lỗi này giúp tôi.', enabled: true },
+  { id: 'pin-review', title: 'Review diff', content: 'Kiểm tra lại toàn bộ thay đổi hiện tại xem có lỗi logic hoặc edge-case nào không.', enabled: true },
+  { id: 'pin-short', title: 'Trả lời ngắn', content: 'Trả lời ngắn gọn, đi thẳng vào giải pháp.', enabled: true },
+  { id: 'pin-plan', title: 'Lên kế hoạch', content: 'Lên kế hoạch chi tiết từng bước trước khi sửa code.', enabled: true },
 ];
 
 function playCompletionChime() {
@@ -346,6 +388,62 @@ export function SmartPromptComposer({
   });
   const streamStartedAtRef = useRef<number | null>(null);
   const prevStreamingRef = useRef<boolean>(false);
+  const [quickBarConfig, setQuickBarConfig] = useState<QuickBarConfig>(() => {
+    try {
+      const raw = localStorage.getItem(QUICK_BAR_CONFIG_KEY);
+      if (!raw) return DEFAULT_QUICK_BAR_CONFIG;
+      const parsed = JSON.parse(raw) as Partial<QuickBarConfig>;
+      return {
+        showGrabError: parsed.showGrabError !== false,
+        showClearChat: parsed.showClearChat !== false,
+        showPinnedPrompts: parsed.showPinnedPrompts !== false,
+        showAiStatus: parsed.showAiStatus !== false,
+        showBellToggle: parsed.showBellToggle !== false,
+        quickReplies: Array.isArray(parsed.quickReplies)
+          ? parsed.quickReplies
+          : DEFAULT_QUICK_BAR_CONFIG.quickReplies,
+      };
+    } catch {
+      return DEFAULT_QUICK_BAR_CONFIG;
+    }
+  });
+  const [showQuickBarConfig, setShowQuickBarConfig] = useState(false);
+  const quickBarConfigRef = useRef<HTMLDivElement | null>(null);
+
+  const saveQuickBarConfig = (updater: (prev: QuickBarConfig) => QuickBarConfig) => {
+    setQuickBarConfig((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(QUICK_BAR_CONFIG_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const savePinnedPrompts = (updater: (prev: PinnedPromptChip[]) => PinnedPromptChip[]) => {
+    setPinnedPrompts((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(PINNED_PROMPTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!showQuickBarConfig) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (quickBarConfigRef.current && !quickBarConfigRef.current.contains(e.target as Node)) {
+        setShowQuickBarConfig(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [showQuickBarConfig]);
   const [promptQueue, setPromptQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [autoRunQueue, setAutoRunQueue] = useState(true);
   const queueDispatchTimerRef = useRef<number | null>(null);
@@ -1814,50 +1912,22 @@ export function SmartPromptComposer({
 
       <div className="composer-quick-bar">
         <div className="composer-quick-group">
-          {onSendRawToTerminal && (
-            <>
-              <button
-                type="button"
-                className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
-                disabled={disabled}
-                title="Gửi đồng ý (y + Enter) xuống CLI"
-                onClick={() => onSendRawToTerminal('y\r')}
-              >
-                Đồng ý (y)
-              </button>
-              <button
-                type="button"
-                className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
-                disabled={disabled}
-                title="Gửi từ chối (n + Enter) xuống CLI"
-                onClick={() => onSendRawToTerminal('n\r')}
-              >
-                Từ chối (n)
-              </button>
-              {(['1', '2', '3'] as const).map((n) => (
+          {onSendRawToTerminal &&
+            quickBarConfig.quickReplies
+              .filter((qr) => qr.enabled && qr.label.trim())
+              .map((qr) => (
                 <button
-                  key={n}
+                  key={qr.id}
                   type="button"
                   className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
                   disabled={disabled}
-                  title={`Chọn mục ${n} (${n} + Enter)`}
-                  onClick={() => onSendRawToTerminal(`${n}\r`)}
+                  title={`Gửi "${formatRawForInput(qr.raw)}" xuống CLI`}
+                  onClick={() => onSendRawToTerminal(qr.raw)}
                 >
-                  {n}
+                  {qr.label}
                 </button>
               ))}
-              <button
-                type="button"
-                className="composer-chip"
-                disabled={disabled}
-                title="Gửi phím Enter xuống CLI"
-                onClick={() => onSendRawToTerminal('\r')}
-              >
-                Enter
-              </button>
-            </>
-          )}
-          {onGrabTerminalError && (
+          {onGrabTerminalError && quickBarConfig.showGrabError && (
             <button
               type="button"
               className="composer-chip"
@@ -1878,44 +1948,314 @@ export function SmartPromptComposer({
               Lấy lỗi TUI
             </button>
           )}
-          {pinnedPrompts.map((pin) => (
+          {quickBarConfig.showClearChat && (
             <button
-              key={pin.id}
               type="button"
-              className="composer-chip is-pin"
+              className="composer-chip"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               disabled={disabled}
-              title={pin.content}
+              title="Xóa nhanh toàn bộ nội dung đang nhập trong ô chat AI (Ctrl+U) và ô prompt ở dưới"
               onClick={() => {
-                setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${pin.content}` : pin.content));
+                onSendRawToTerminal?.('\x15');
+                setText('');
+                setImages([]);
+                setFileQuery(null);
+                setSlashQuery(null);
                 textareaRef.current?.focus();
               }}
             >
-              {pin.title}
+              <TrashIcon size={11} />
+              <span>Prompt</span>
             </button>
-          ))}
+          )}
+          {quickBarConfig.showPinnedPrompts &&
+            pinnedPrompts
+              .filter((pin) => pin.enabled !== false)
+              .map((pin) => (
+                <button
+                  key={pin.id}
+                  type="button"
+                  className="composer-chip is-pin"
+                  disabled={disabled}
+                  title={pin.content}
+                  onClick={() => {
+                    setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${pin.content}` : pin.content));
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  {pin.title}
+                </button>
+              ))}
         </div>
 
-        <div className="composer-quick-status">
-          <span className={`composer-ai-state ${isAiStreaming ? 'streaming' : ''}`}>
-            <span className={`status-dot ${isAiStreaming ? 'pulse green' : ''}`} />
-            {isAiStreaming ? 'AI đang chạy' : 'Sẵn sàng'}
-          </span>
+        <div className="composer-quick-status" ref={quickBarConfigRef} style={{ position: 'relative' }}>
+          {quickBarConfig.showAiStatus && (
+            <span className={`composer-ai-state ${isAiStreaming ? 'streaming' : ''}`}>
+              <span className={`status-dot ${isAiStreaming ? 'pulse green' : ''}`} />
+              {isAiStreaming ? 'AI đang chạy' : 'Sẵn sàng'}
+            </span>
+          )}
+          {quickBarConfig.showBellToggle && (
+            <button
+              type="button"
+              className={`composer-chip composer-chip-icon ${notifySound ? 'active' : ''}`}
+              title={notifySound ? 'Âm báo khi AI chạy xong: ĐANG BẬT' : 'Âm báo khi AI chạy xong: ĐANG TẮT'}
+              aria-label={notifySound ? 'Tắt âm báo' : 'Bật âm báo'}
+              onClick={() => {
+                const next = !notifySound;
+                setNotifySound(next);
+                try {
+                  localStorage.setItem(NOTIFY_SOUND_KEY, next ? '1' : '0');
+                } catch {
+                  // ignore
+                }
+              }}
+            >
+              {notifySound ? (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                </svg>
+              ) : (
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5" />
+                  <path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7" />
+                  <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+                  <path d="m2 2 20 20" />
+                </svg>
+              )}
+            </button>
+          )}
           <button
             type="button"
-            className={`composer-chip ${notifySound ? 'active' : ''}`}
-            title={notifySound ? 'Âm báo khi AI chạy xong: ĐANG BẬT' : 'Âm báo khi AI chạy xong: ĐANG TẮT'}
-            onClick={() => {
-              const next = !notifySound;
-              setNotifySound(next);
-              try {
-                localStorage.setItem(NOTIFY_SOUND_KEY, next ? '1' : '0');
-              } catch {
-                // ignore
-              }
-            }}
+            className={`composer-chip composer-chip-icon ${showQuickBarConfig ? 'active' : ''}`}
+            title="Tùy chỉnh các nút trên thanh nhanh (Đồng ý, Từ chối, Fix lỗi...)"
+            aria-label="Tùy chỉnh thanh nhanh"
+            onClick={() => setShowQuickBarConfig((v) => !v)}
           >
-            {notifySound ? 'Chuông: Bật' : 'Chuông: Tắt'}
+            <SettingsIcon size={11} />
           </button>
+
+          {showQuickBarConfig && (
+            <div className="composer-quick-config-popover" onClick={(e) => e.stopPropagation()}>
+              <div className="composer-quick-config-head">
+                <span>Tùy chỉnh thanh nhanh</span>
+                <button type="button" className="btn btn-icon-mini" onClick={() => setShowQuickBarConfig(false)}>
+                  <XIcon size={12} />
+                </button>
+              </div>
+
+              <div className="composer-quick-config-sec">
+                <div className="composer-quick-config-sec-title">
+                  <span>Nút trả lời nhanh CLI</span>
+                  <button
+                    type="button"
+                    className="composer-chip"
+                    onClick={() =>
+                      saveQuickBarConfig((prev) => ({
+                        ...prev,
+                        quickReplies: [
+                          ...prev.quickReplies,
+                          { id: `qr-${Date.now()}`, label: 'Mới', raw: '\r', enabled: true },
+                        ],
+                      }))
+                    }
+                  >
+                    + Thêm nút
+                  </button>
+                </div>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showGrabError}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showGrabError: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện nút "Lấy lỗi TUI"</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showClearChat}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showClearChat: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện nút xóa nhanh "Prompt"</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showPinnedPrompts}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showPinnedPrompts: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện nhóm chip mẫu Prompt</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showAiStatus}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showAiStatus: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện chữ trạng thái (AI đang chạy / Sẵn sàng)</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showBellToggle}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showBellToggle: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện nút chuông thông báo</span>
+                </label>
+                {quickBarConfig.quickReplies.map((qr) => (
+                  <div key={qr.id} className="composer-quick-config-row">
+                    <input
+                      type="checkbox"
+                      checked={qr.enabled}
+                      onChange={(e) =>
+                        saveQuickBarConfig((prev) => ({
+                          ...prev,
+                          quickReplies: prev.quickReplies.map((item) =>
+                            item.id === qr.id ? { ...item, enabled: e.target.checked } : item
+                          ),
+                        }))
+                      }
+                    />
+                    <input
+                      className="input"
+                      style={{ height: 24, fontSize: 11, flex: 1, minWidth: 0 }}
+                      value={qr.label}
+                      placeholder="Tên nút"
+                      onChange={(e) =>
+                        saveQuickBarConfig((prev) => ({
+                          ...prev,
+                          quickReplies: prev.quickReplies.map((item) =>
+                            item.id === qr.id ? { ...item, label: e.target.value } : item
+                          ),
+                        }))
+                      }
+                    />
+                    <input
+                      className="input"
+                      style={{ height: 24, fontSize: 11, width: 64, fontFamily: 'var(--font-mono)' }}
+                      value={formatRawForInput(qr.raw)}
+                      placeholder="y\\r"
+                      title="Chuỗi gửi (\r là Enter)"
+                      onChange={(e) =>
+                        saveQuickBarConfig((prev) => ({
+                          ...prev,
+                          quickReplies: prev.quickReplies.map((item) =>
+                            item.id === qr.id ? { ...item, raw: parseRawFromInput(e.target.value) } : item
+                          ),
+                        }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      style={{ height: 24, width: 24, padding: 0 }}
+                      title="Xóa nút"
+                      onClick={() =>
+                        saveQuickBarConfig((prev) => ({
+                          ...prev,
+                          quickReplies: prev.quickReplies.filter((item) => item.id !== qr.id),
+                        }))
+                      }
+                    >
+                      <TrashIcon size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="composer-quick-config-sec">
+                <div className="composer-quick-config-sec-title">
+                  <span>Chip mẫu Prompt ghim</span>
+                  <button
+                    type="button"
+                    className="composer-chip"
+                    onClick={() =>
+                      savePinnedPrompts((prev) => [
+                        ...prev,
+                        { id: `pin-${Date.now()}`, title: 'Mẫu mới', content: 'Nội dung prompt...' },
+                      ])
+                    }
+                  >
+                    + Thêm chip
+                  </button>
+                </div>
+                {pinnedPrompts.map((pin) => (
+                  <div key={pin.id} className="composer-quick-config-row">
+                    <input
+                      type="checkbox"
+                      checked={pin.enabled !== false}
+                      onChange={(e) =>
+                        savePinnedPrompts((prev) =>
+                          prev.map((p) => (p.id === pin.id ? { ...p, enabled: e.target.checked } : p))
+                        )
+                      }
+                    />
+                    <input
+                      className="input"
+                      style={{ height: 24, fontSize: 11, width: 86 }}
+                      value={pin.title}
+                      placeholder="Tên chip"
+                      onChange={(e) =>
+                        savePinnedPrompts((prev) =>
+                          prev.map((p) => (p.id === pin.id ? { ...p, title: e.target.value } : p))
+                        )
+                      }
+                    />
+                    <input
+                      className="input"
+                      style={{ height: 24, fontSize: 11, flex: 1, minWidth: 0 }}
+                      value={pin.content}
+                      placeholder="Nội dung chèn vào prompt"
+                      onChange={(e) =>
+                        savePinnedPrompts((prev) =>
+                          prev.map((p) => (p.id === pin.id ? { ...p, content: e.target.value } : p))
+                        )
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      style={{ height: 24, width: 24, padding: 0 }}
+                      title="Xóa chip"
+                      onClick={() =>
+                        savePinnedPrompts((prev) => prev.filter((p) => p.id !== pin.id))
+                      }
+                    >
+                      <TrashIcon size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  onClick={() => {
+                    saveQuickBarConfig(() => DEFAULT_QUICK_BAR_CONFIG);
+                    savePinnedPrompts(() => DEFAULT_PINNED_PROMPTS);
+                  }}
+                >
+                  Khôi phục mặc định
+                </button>
+                <button type="button" className="btn btn-primary btn-icon-mini" onClick={() => setShowQuickBarConfig(false)}>
+                  Xong
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1986,6 +2326,61 @@ export function SmartPromptComposer({
                   <span className="badge" style={{ fontSize: 10.5, padding: '1px 6px' }}>{checkpointStatus.count}</span>
                 )}
               </button>
+              <button
+                type="button"
+                className="composer-tools-item"
+                disabled={disabled || promptHistory.length === 0}
+                onClick={() => {
+                  setShowToolsMenu(false);
+                  setShowHistoryPopover((v) => !v);
+                }}
+              >
+                <span className="composer-tools-item-left">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                    <path d="M3 3v5h5" />
+                    <path d="M12 7v5l4 2" />
+                  </svg>
+                  <span>Lịch sử Prompt</span>
+                </span>
+                {promptHistory.length > 0 && (
+                  <span className="badge" style={{ fontSize: 10.5, padding: '1px 6px' }}>{promptHistory.length}</span>
+                )}
+              </button>
+              <div
+                className="composer-tools-item"
+                style={{ cursor: 'default', justifyContent: 'space-between' }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span className="composer-tools-item-left">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" x2="12" y1="19" y2="22" />
+                  </svg>
+                  <span>Voice (VI / EN)</span>
+                </span>
+                <div style={{ display: 'inline-flex', gap: 3 }}>
+                  {(['vi', 'en'] as const).map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      className={`composer-chip ${voiceLang === lang ? 'active' : ''}`}
+                      style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+                      onClick={() => {
+                        setVoiceLang(lang);
+                        try {
+                          localStorage.setItem(VOICE_LANG_KEY, lang);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    >
+                      {lang.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {onOpenTimeline && (
                 <button
                   type="button"
@@ -2074,6 +2469,31 @@ export function SmartPromptComposer({
               e.target.value = '';
             }}
           />
+          {showHistoryPopover && promptHistory.length > 0 && (
+            <div
+              ref={historyMenuRef}
+              className="composer-config-popover"
+              style={{ left: 0, right: 'auto', minWidth: 320, maxHeight: 240, overflowY: 'auto' }}
+            >
+              <div className="popover-group-label" style={{ padding: '2px 4px 4px' }}>Lịch sử Prompt</div>
+              {promptHistory.slice(0, 15).map((item, i) => (
+                <button
+                  key={`${i}-${item.slice(0, 16)}`}
+                  type="button"
+                  className="popover-item"
+                  onClick={() => {
+                    setText(item);
+                    setShowHistoryPopover(false);
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  <span style={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%', display: 'block' }}>
+                    {item}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <textarea
@@ -2201,43 +2621,24 @@ export function SmartPromptComposer({
             </button>
           )}
 
-          <div className="composer-config-wrap" ref={historyMenuRef}>
+          {(text.length > 0 || images.length > 0) && (
             <button
               type="button"
-              className={`composer-icon-pill ${showHistoryPopover ? 'active' : ''}`}
-              disabled={disabled || promptHistory.length === 0}
-              title={promptHistory.length > 0 ? 'Lịch sử prompt đã gửi (hoặc bấm ↑ khi ô trống)' : 'Chưa có lịch sử prompt'}
-              aria-label="Lịch sử prompt"
-              onClick={() => setShowHistoryPopover((v) => !v)}
+              className="composer-icon-pill"
+              disabled={disabled}
+              title="Xóa nhanh toàn bộ nội dung ô prompt"
+              aria-label="Xóa nhanh ô prompt"
+              onClick={() => {
+                setText('');
+                setImages([]);
+                setFileQuery(null);
+                setSlashQuery(null);
+                textareaRef.current?.focus();
+              }}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                <path d="M3 3v5h5" />
-                <path d="M12 7v5l4 2" />
-              </svg>
+              <TrashIcon size={13} />
             </button>
-            {showHistoryPopover && promptHistory.length > 0 && (
-              <div className="composer-config-popover" style={{ minWidth: 300, maxHeight: 240, overflowY: 'auto' }}>
-                <div className="popover-group-label" style={{ padding: '2px 4px 4px' }}>Lịch sử Prompt gần nhất</div>
-                {promptHistory.slice(0, 15).map((item, i) => (
-                  <button
-                    key={`${i}-${item.slice(0, 16)}`}
-                    type="button"
-                    className="popover-item"
-                    onClick={() => {
-                      setText(item);
-                      setShowHistoryPopover(false);
-                      textareaRef.current?.focus();
-                    }}
-                  >
-                    <span style={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%', display: 'block' }}>
-                      {item}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          )}
 
           {text.trim().length > 0 && (
             <button
@@ -2273,23 +2674,6 @@ export function SmartPromptComposer({
               )}
             </div>
           )}
-
-          <button
-            type="button"
-            className="composer-voice-lang-btn"
-            title={`Ngôn ngữ Voice hiện tại: ${voiceLang === 'vi' ? 'Tiếng Việt (vi-VN)' : 'English (en-US)'} — Bấm để đổi`}
-            onClick={() => {
-              const next = voiceLang === 'vi' ? 'en' : 'vi';
-              setVoiceLang(next);
-              try {
-                localStorage.setItem(VOICE_LANG_KEY, next);
-              } catch {
-                // ignore
-              }
-            }}
-          >
-            {voiceLang.toUpperCase()}
-          </button>
 
           <button
             type="button"

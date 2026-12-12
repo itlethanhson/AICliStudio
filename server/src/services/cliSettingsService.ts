@@ -978,7 +978,12 @@ export async function getAgyAccountStatus(
   return agyAccountInflight;
 }
 
-export async function logoutAgyAccount(): Promise<{ ok: boolean; status: AgyAccountStatus; message?: string }> {
+export async function logoutAgyAccount(): Promise<{
+  ok: boolean;
+  status: AgyAccountStatus;
+  accountsCache: AgyAccountsCacheStore;
+  message?: string;
+}> {
   const exe = resolveAgyEntry();
   if (!exe) {
     throw new Error('Agy CLI chưa được cài đặt');
@@ -989,9 +994,81 @@ export async function logoutAgyAccount(): Promise<{ ok: boolean; status: AgyAcco
   });
   agyAccountCache = null;
   agyModelsCache = null;
+  markAgyAccountsLoggedOut();
+  const accountsCache = loadAgyAccountsCache();
   const status = await getAgyAccountStatus(true);
   const message = (stdout || stderr || 'Đã đăng xuất tài khoản Google của Agy.').trim();
-  return { ok: true, status, message };
+  return { ok: true, status, accountsCache, message };
+}
+
+export async function loginAgyAccount(options?: { switchAccount?: boolean }): Promise<{
+  ok: boolean;
+  status: AgyAccountStatus;
+  accountsCache: AgyAccountsCacheStore;
+  message?: string;
+}> {
+  const exe = resolveAgyEntry();
+  if (!exe) {
+    throw new Error('Agy CLI chưa được cài đặt');
+  }
+  if (options?.switchAccount) {
+    await execFileAsync(exe, ['logout'], { timeout: 10_000, windowsHide: true }).catch(() => {});
+    markAgyAccountsLoggedOut();
+  }
+  const { stdout, stderr } = await execFileAsync(exe, ['login'], {
+    timeout: 120_000,
+    windowsHide: true,
+  });
+  agyAccountCache = null;
+  agyModelsCache = null;
+  const status = await getAgyAccountStatus(true);
+  const accountsCache = loadAgyAccountsCache();
+  const emailNote = status.accountEmail ? ` (${status.accountEmail})` : '';
+  const message = (stdout || stderr || '').trim() || `Đăng nhập Google thành công${emailNote}.`;
+  return { ok: true, status, accountsCache, message };
+}
+
+export async function redetectAgyAccount(): Promise<{
+  ok: boolean;
+  status: AgyAccountStatus;
+  accountsCache: AgyAccountsCacheStore;
+}> {
+  const exe = resolveAgyEntry();
+  if (!exe) {
+    throw new Error('Agy CLI chưa được cài đặt');
+  }
+  let cliSignedIn = true;
+  try {
+    await execFileAsync(exe, ['login', '--status'], {
+      timeout: 6_000,
+      windowsHide: true,
+    });
+  } catch {
+    cliSignedIn = false;
+  }
+
+  agyAccountCache = null;
+  if (!cliSignedIn) {
+    markAgyAccountsLoggedOut();
+    const accountsCache = loadAgyAccountsCache();
+    const status: AgyAccountStatus = {
+      accountState: 'logged_out',
+      accountEmail: null,
+      installed: true,
+      loggedIn: false,
+      checkedAt: new Date().toISOString(),
+      fromCache: false,
+      cooldownRemainingSec: 0,
+      useG1Credits: getAgyCreditsSetting(),
+      usageLines: [],
+      quotas: [],
+    };
+    return { ok: true, status, accountsCache };
+  }
+
+  const status = await getAgyAccountStatus(true);
+  const accountsCache = loadAgyAccountsCache();
+  return { ok: true, status, accountsCache };
 }
 
 export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[]> {

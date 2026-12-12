@@ -2,7 +2,10 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   type GitBranchItem,
+  type GitDaySchedule,
   type GitHubRepoItem,
+  type GitScheduleMode,
+  type GitScheduleStatusView,
   type GitWorkspaceInfo,
   type ManagedGitRepoItem,
 } from '../api';
@@ -42,7 +45,13 @@ export function GitManagerModal({
   onSelectWorkspace,
   onClose,
 }: GitManagerModalProps) {
-  const [tab, setTab] = useState<'identity' | 'branches' | 'repos'>('identity');
+  const [tab, setTab] = useState<'identity' | 'branches' | 'repos' | 'schedule'>('identity');
+  const [scheduleStatus, setScheduleStatus] = useState<GitScheduleStatusView | null>(null);
+  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedMode, setSchedMode] = useState<GitScheduleMode>('confirm');
+  const [schedCommitMsg, setSchedCommitMsg] = useState('chore: auto sync {date} {time}');
+  const [schedDays, setSchedDays] = useState<Record<string, GitDaySchedule>>({});
+  const [schedBusy, setSchedBusy] = useState(false);
   const [info, setInfo] = useState<GitWorkspaceInfo | null>(null);
   const [branches, setBranches] = useState<GitBranchItem[]>([]);
   const [currentBranch, setCurrentBranch] = useState<string | null>(null);
@@ -430,6 +439,24 @@ export function GitManagerModal({
             onClick={() => setTab('repos')}
           >
             Dự án Git ({repos.length})
+          </button>
+          <button
+            type="button"
+            className={`btn btn-icon-mini ${tab === 'schedule' ? 'btn-primary' : ''}`}
+            onClick={() => {
+              setTab('schedule');
+              if (!scheduleStatus && workspacePath) {
+                void api.getGitSchedule(workspacePath).then((res) => {
+                  setScheduleStatus(res);
+                  setSchedEnabled(res.config.enabled);
+                  setSchedMode(res.config.mode);
+                  setSchedCommitMsg(res.config.commitMessage);
+                  setSchedDays(res.config.days);
+                }).catch(() => {});
+              }
+            }}
+          >
+            Lịch tự động {schedEnabled ? '●' : ''}
           </button>
         </div>
 
@@ -992,6 +1019,240 @@ export function GitManagerModal({
                 )}
               </div>
             </div>
+          </div>
+        )}
+
+        {tab === 'schedule' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="summary-cell" style={{ padding: '10px 12px', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={schedEnabled}
+                    onChange={(e) => setSchedEnabled(e.target.checked)}
+                  />
+                  <span>Bật lịch Git tự động (Pull đầu giờ &amp; Push cuối buổi)</span>
+                </label>
+                <span className={`badge ${scheduleStatus?.gitConnected ? 'ok' : ''}`} style={{ fontSize: 11 }}>
+                  {scheduleStatus?.gitConnected
+                    ? `Đã kết nối (${scheduleStatus.branch || 'main'})`
+                    : 'Chưa kết nối remote origin'}
+                </span>
+              </div>
+              {!scheduleStatus?.gitConnected && (
+                <div style={{ fontSize: 11.5, color: '#fca5a5' }}>
+                  Workspace hiện tại chưa có Git hoặc chưa gắn remote <code>origin</code>. Lịch chỉ kích hoạt khi đã kết nối Git.
+                </div>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 8, marginTop: 2 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Chế độ thực thi</span>
+                  <select
+                    className="input"
+                    style={{ height: 30, fontSize: 12 }}
+                    value={schedMode}
+                    onChange={(e) => setSchedMode(e.target.value as GitScheduleMode)}
+                  >
+                    <option value="confirm">Hỏi xác nhận trước khi chạy (Khuyên dùng)</option>
+                    <option value="auto">Tự động chạy ngầm không hỏi</option>
+                  </select>
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5 }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Mẫu Commit Message (khi Push)</span>
+                  <input
+                    className="input"
+                    style={{ height: 30, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                    value={schedCommitMsg}
+                    onChange={(e) => setSchedCommitMsg(e.target.value)}
+                    placeholder="chore: auto sync {date} {time}"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="summary-cell" style={{ padding: '10px 12px', gap: 6 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 2 }}>
+                Lịch theo ngày trong tuần (T2–T6: Pull 08:15 · Push 16:30 | T7: Push 11:30)
+              </div>
+              {[
+                { key: '1', label: 'Thứ 2' },
+                { key: '2', label: 'Thứ 3' },
+                { key: '3', label: 'Thứ 4' },
+                { key: '4', label: 'Thứ 5' },
+                { key: '5', label: 'Thứ 6' },
+                { key: '6', label: 'Thứ 7' },
+                { key: '0', label: 'Chủ Nhật' },
+              ].map(({ key, label }) => {
+                const day = schedDays[key] || {
+                  enabled: false,
+                  pullEnabled: false,
+                  pullTime: '08:15',
+                  pushEnabled: false,
+                  pushTime: key === '6' ? '11:30' : '16:30',
+                };
+                const patchDay = (p: Partial<GitDaySchedule>) =>
+                  setSchedDays((prev) => ({ ...prev, [key]: { ...day, ...p } }));
+                return (
+                  <div
+                    key={key}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '95px 1fr 1fr',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '4px 6px',
+                      borderRadius: 6,
+                      background: 'var(--bg-canvas)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={day.enabled}
+                        onChange={(e) => patchDay({ enabled: e.target.checked })}
+                      />
+                      <span>{label}</span>
+                    </label>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, opacity: day.enabled ? 1 : 0.45 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          disabled={!day.enabled}
+                          checked={day.pullEnabled}
+                          onChange={(e) => patchDay({ pullEnabled: e.target.checked })}
+                        />
+                        <span>Pull</span>
+                      </label>
+                      <input
+                        type="time"
+                        className="input"
+                        style={{ height: 24, padding: '0 5px', fontSize: 11, width: 92 }}
+                        disabled={!day.enabled || !day.pullEnabled}
+                        value={day.pullTime}
+                        onChange={(e) => patchDay({ pullTime: e.target.value })}
+                      />
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, opacity: day.enabled ? 1 : 0.45 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          disabled={!day.enabled}
+                          checked={day.pushEnabled}
+                          onChange={(e) => patchDay({ pushEnabled: e.target.checked })}
+                        />
+                        <span>Push</span>
+                      </label>
+                      <input
+                        type="time"
+                        className="input"
+                        style={{ height: 24, padding: '0 5px', fontSize: 11, width: 92 }}
+                        disabled={!day.enabled || !day.pushEnabled}
+                        value={day.pushTime}
+                        onChange={(e) => patchDay({ pushTime: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'inline-flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={schedBusy || !scheduleStatus?.gitConnected}
+                  onClick={async () => {
+                    setSchedBusy(true);
+                    setErr(null);
+                    setStatusMsg(null);
+                    try {
+                      const res = await api.runGitSchedule({ workspace: workspacePath, kind: 'pull' });
+                      setScheduleStatus((prev) => (prev ? { ...prev, config: res.config } : prev));
+                      if (res.ok) setStatusMsg(`Pull xong: ${res.message}`);
+                      else setErr(res.message);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setSchedBusy(false);
+                    }
+                  }}
+                >
+                  Chạy thử Pull
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={schedBusy || !scheduleStatus?.gitConnected}
+                  onClick={async () => {
+                    setSchedBusy(true);
+                    setErr(null);
+                    setStatusMsg(null);
+                    try {
+                      const res = await api.runGitSchedule({
+                        workspace: workspacePath,
+                        kind: 'push',
+                        commitMessage: schedCommitMsg,
+                      });
+                      setScheduleStatus((prev) => (prev ? { ...prev, config: res.config } : prev));
+                      if (res.ok) setStatusMsg(`Push xong: ${res.message}`);
+                      else setErr(res.message);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setSchedBusy(false);
+                    }
+                  }}
+                >
+                  Chạy thử Push
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={schedBusy}
+                onClick={async () => {
+                  setSchedBusy(true);
+                  setErr(null);
+                  setStatusMsg(null);
+                  try {
+                    const res = await api.saveGitSchedule({
+                      workspace: workspacePath,
+                      enabled: schedEnabled,
+                      mode: schedMode,
+                      commitMessage: schedCommitMsg,
+                      days: schedDays,
+                    });
+                    setScheduleStatus(res);
+                    setStatusMsg('Đã lưu cài đặt lịch Git tự động.');
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setSchedBusy(false);
+                  }
+                }}
+              >
+                {schedBusy ? 'Đang lưu...' : 'Lưu lịch tự động'}
+              </button>
+            </div>
+
+            {scheduleStatus?.config.history && scheduleStatus.config.history.length > 0 && (
+              <div className="summary-cell" style={{ padding: '8px 10px', gap: 4, maxHeight: 130, overflowY: 'auto' }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-dim)' }}>Nhật ký chạy gần đây</span>
+                {scheduleStatus.config.history.slice(0, 8).map((h) => (
+                  <div key={h.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11 }}>
+                    <span style={{ color: h.ok ? '#34d399' : '#fca5a5', fontWeight: 600 }}>
+                      {h.kind.toUpperCase()} {h.ok ? 'OK' : 'ERR'} · {new Date(h.at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                    <span style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {h.message}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -528,7 +528,17 @@ export const api = {
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
   logoutAgyAccount: () =>
-    apiFetch<{ ok: boolean; status: AgyAccountStatus; message?: string }>('/api/cli/agy/logout', {
+    apiFetch<{ ok: boolean; status: AgyAccountStatus; accountsCache: AgyAccountsCacheStore; message?: string }>('/api/cli/agy/logout', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  loginAgyAccount: (options?: { switchAccount?: boolean }) =>
+    apiFetch<{ ok: boolean; status: AgyAccountStatus; accountsCache: AgyAccountsCacheStore; message?: string }>('/api/cli/agy/login', {
+      method: 'POST',
+      body: JSON.stringify({ switchAccount: Boolean(options?.switchAccount) }),
+    }),
+  redetectAgyAccount: () =>
+    apiFetch<{ ok: boolean; status: AgyAccountStatus; accountsCache: AgyAccountsCacheStore }>('/api/cli/agy/redetect', {
       method: 'POST',
       body: JSON.stringify({}),
     }),
@@ -924,7 +934,82 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getGitSchedule: (workspace: string) =>
+    apiFetch<GitScheduleStatusView>(`/api/git/schedule?workspace=${encodeURIComponent(workspace)}`),
+  saveGitSchedule: (payload: {
+    workspace: string;
+    enabled?: boolean;
+    mode?: GitScheduleMode;
+    commitMessage?: string;
+    days?: Record<string, GitDaySchedule>;
+  }) =>
+    apiFetch<GitScheduleStatusView>('/api/git/schedule', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  runGitSchedule: (payload: {
+    workspace: string;
+    kind: GitScheduleActionKind;
+    commitMessage?: string;
+    slotKey?: string;
+  }) =>
+    apiFetch<{ ok: boolean; message: string; config: WorkspaceGitScheduleConfig }>('/api/git/schedule/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  dismissGitSchedule: (payload: { workspace: string; slotKey: string; snoozeMinutes?: number }) =>
+    apiFetch<{ config: WorkspaceGitScheduleConfig }>('/api/git/schedule/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export type GitScheduleMode = 'confirm' | 'auto';
+export type GitScheduleActionKind = 'pull' | 'push';
+
+export interface GitDaySchedule {
+  enabled: boolean;
+  pullEnabled: boolean;
+  pullTime: string;
+  pushEnabled: boolean;
+  pushTime: string;
+}
+
+export interface GitScheduleRunLog {
+  id: string;
+  at: string;
+  kind: GitScheduleActionKind;
+  ok: boolean;
+  message: string;
+  branch?: string;
+}
+
+export interface WorkspaceGitScheduleConfig {
+  workspacePath: string;
+  enabled: boolean;
+  mode: GitScheduleMode;
+  commitMessage: string;
+  days: Record<string, GitDaySchedule>;
+  lastRunBySlot: Record<string, string>;
+  snoozedUntilBySlot: Record<string, number>;
+  history: GitScheduleRunLog[];
+}
+
+export interface GitDueAction {
+  kind: GitScheduleActionKind;
+  slotKey: string;
+  scheduledTime: string;
+  dateKey: string;
+}
+
+export interface GitScheduleStatusView {
+  config: WorkspaceGitScheduleConfig;
+  gitConnected: boolean;
+  branch: string | null;
+  remoteUrl: string | null;
+  changedFiles: string[];
+  dueAction: GitDueAction | null;
+}
 
 export type McpScope = 'agy' | 'claude' | 'codex';
 export type McpTransport = 'stdio' | 'http' | 'sse';
