@@ -441,8 +441,11 @@ export class TelegramBridgeService {
     const clean = prefix.trim().toLowerCase();
     if (!clean) return null;
     const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
-    const found = active.find((s) => s.sessionId.toLowerCase().startsWith(clean));
-    return found ? this.sessions.getSession(found.sessionId) ?? null : null;
+    const exact = active.find((s) => s.sessionId.toLowerCase() === clean);
+    if (exact) return this.sessions.getSession(exact.sessionId) ?? null;
+    const matches = active.filter((s) => s.sessionId.toLowerCase().startsWith(clean));
+    if (matches.length !== 1) return null;
+    return this.sessions.getSession(matches[0].sessionId) ?? null;
   }
 
   private async handleUpdate(upd: TelegramUpdate): Promise<void> {
@@ -572,7 +575,12 @@ export class TelegramBridgeService {
       }
 
       if (action === 'sig' && arg1 === 'int') {
-        const sent = this.sendInputToTargetSession(undefined, '\x03');
+        const target = arg2 ? this.resolveSessionByPrefix(arg2) : this.resolveTargetSession(undefined, false);
+        if (!target) {
+          await this.answerCallback(cb.id, arg2 ? 'Phiên đã kết thúc' : 'Hãy chọn tab (/tabs) trước khi gửi Ctrl+C');
+          return;
+        }
+        const sent = this.sendInputToTargetSession(target.sessionId, '\x03');
         await this.answerCallback(cb.id, sent ? 'Đã gửi Ctrl+C' : 'Không có phiên đang chạy');
         return;
       }
@@ -668,8 +676,15 @@ export class TelegramBridgeService {
               : action === 'ay' || action === 'approve'
                 ? 'y'
                 : 'n';
-        const target = this.resolveSessionByPrefix(arg1);
-        const sent = this.sendInputToTargetSession(target?.sessionId, `${answer}\r`);
+        const target = arg1 ? this.resolveSessionByPrefix(arg1) : this.resolveTargetSession(undefined, false);
+        if (!target) {
+          await this.answerCallback(
+            cb.id,
+            arg1 ? 'Phiên này đã kết thúc hoặc mã không hợp lệ' : 'Hãy chọn tab (/tabs) trước khi xác nhận'
+          );
+          return;
+        }
+        const sent = this.sendInputToTargetSession(target.sessionId, `${answer}\r`);
         await this.answerCallback(
           cb.id,
           sent ? `Đã gửi "${answer}" vào terminal` : 'Không tìm thấy phiên đang chạy'
@@ -806,9 +821,16 @@ export class TelegramBridgeService {
       text === '✅ Chọn 1' ||
       text === '❌ Chọn 2'
     ) {
-      const target = this.resolveTargetSession();
+      const target = this.resolveTargetSession(undefined, false);
       if (!target) {
-        await this.sendTelegramMessage('⚠️ Không có phiên CLI nào đang chạy để nhận lệnh.');
+        const activeCount = this.sessions
+          .listSessions()
+          .filter((s) => s.state === 'running' || s.state === 'detached').length;
+        await this.sendTelegramMessage(
+          activeCount > 1
+            ? '⚠️ Đang có nhiều phiên CLI chạy cùng lúc. Hãy gõ <code>/tabs</code> và chọn phiên đích trước khi gửi lệnh xác nhận.'
+            : '⚠️ Không có phiên CLI nào đang chạy để nhận lệnh.'
+        );
         return;
       }
       let replyChar = 'y';
@@ -989,7 +1011,7 @@ export class TelegramBridgeService {
     );
   }
 
-  private resolveTargetSession(preferredSessionId?: string) {
+  private resolveTargetSession(preferredSessionId?: string, allowAmbiguousFallback = true) {
     const candidates = [preferredSessionId, this.selectedSessionId, this.lastPromptedSessionId].filter(
       (id): id is string => Boolean(id)
     );
@@ -999,9 +1021,9 @@ export class TelegramBridgeService {
         return candidate;
       }
     }
-    const active = this.sessions.listSessions().find((s) => s.state === 'running' || s.state === 'detached');
-    if (active) {
-      const fallback = this.sessions.getSession(active.sessionId);
+    const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
+    if (active.length === 1 || (allowAmbiguousFallback && active.length > 0)) {
+      const fallback = this.sessions.getSession(active[0].sessionId);
       if (fallback && (fallback.state === 'running' || fallback.state === 'detached')) {
         return fallback;
       }

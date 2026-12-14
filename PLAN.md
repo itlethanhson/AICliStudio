@@ -474,7 +474,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | **Lịch sử Phiên & `AGENTS.md`** | Thêm checkbox từng dòng + **Chọn tất cả** + **Xóa đã chọn** + **Xóa tất cả** (`DELETE /api/context/history`); gộp **Project Memory** sang đọc/ghi trực tiếp `AGENTS.md`; lọc Bridge Agy trong tab Handoff theo workspace (hiển thị `Tên thư mục · Tiêu đề`). |
 
 ### 11.2. Kế hoạch mở rộng tiếp theo (Backlog)
-- [ ] **Đổi nóng Model/CLI trong Terminal:** Hiển thị bộ chọn Model/CLI trên topbar ngay cả khi `isSessionActive` (gửi `/model` trong cùng CLI hoặc Auto-Handoff sang `.agents/context_handoff.md` khi đổi chéo CLI).
-- [ ] **Phím tắt điều hướng nhanh:** `Ctrl+Shift+G` bật/tắt tab Git Diff trong `CodeWorkspaceDrawer`; `Ctrl+1..4` / `Alt+1..9` chuyển Tab nhanh.
-- [ ] **Dòng thời gian Checkpoint trực quan (`/timeline`):** Tận dụng Shadow Git liệt kê từng lượt tương tác (`git log` + `diff --stat`), xem trước Diff bằng Monaco và tua ngược / tạo nhánh thử nghiệm từ mốc bất kỳ.
-- [ ] **Telegram Bridge Toggle (Remote Mode):** Nút bật/tắt trên Status Bar để đẩy hộp thoại xin quyền / thông báo hoàn thành qua Telegram Bot và nhận `y`/`n` từ xa.
+- [x] **Đổi nóng Model/CLI trong Terminal:** Hiển thị bộ chọn Model/CLI trên topbar ngay cả khi `isSessionActive` (gửi `/model` trong cùng CLI hoặc Auto-Handoff sang `.agents/context_handoff.md` khi đổi chéo CLI).
+- [x] **Phím tắt điều hướng nhanh:** `Ctrl+Shift+G` bật/tắt tab Git Diff trong `CodeWorkspaceDrawer`; `Ctrl+1..4` / `Alt+1..9` chuyển Tab nhanh.
+- [x] **Dòng thời gian Checkpoint trực quan (`/timeline`):** Tận dụng Shadow Git liệt kê từng lượt tương tác (`git log` + `diff --stat`), xem trước Diff bằng Monaco và tua ngược / tạo nhánh thử nghiệm từ mốc bất kỳ.
+- [x] **Telegram Bridge Toggle (Remote Mode):** Nút bật/tắt trên Status Bar để đẩy hộp thoại xin quyền / thông báo hoàn thành qua Telegram Bot và nhận `y`/`n` từ xa.

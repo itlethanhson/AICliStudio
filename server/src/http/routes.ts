@@ -136,7 +136,7 @@ import {
 } from '../services/snippetService.js';
 
 const execFileAsync = promisify(execFile);
-const CLI_STATUS_TTL_MS = 10 * 60_000;
+const CLI_STATUS_TTL_MS = 30_000;
 
 export function createApiRouter(deps: {
   auth: AuthService;
@@ -234,6 +234,28 @@ export function createApiRouter(deps: {
       defaultReasoningEffort: next.defaultReasoningEffort,
       defaultAgyModel: next.defaultAgyModel,
     });
+  });
+
+  router.get('/cli/metadata', (_req, res) => {
+    const customMap = new Map(listCustomClis().map((c) => [c.id, c]));
+    const items = deps.sessions.listAdapters().map((ad) => {
+      const custom = customMap.get(ad.id);
+      return {
+        id: ad.id,
+        name: custom ? custom.name : ad.id.toUpperCase(),
+        kind: custom ? ('custom' as const) : ('builtin' as const),
+        enabled: custom ? custom.enabled : true,
+        defaultModel: custom?.defaultModel || '',
+        models: custom?.models || [],
+        capabilities: {
+          modelSelection: ad.supportsModelFlag,
+          resume: ad.supportsResume,
+          fastTest: true,
+          deepTest: true,
+        },
+      };
+    });
+    res.json({ items });
   });
 
   router.get('/cli/status', async (req, res) => {
@@ -691,11 +713,15 @@ export function createApiRouter(deps: {
 
   router.post('/cli/profiles/:id/apply', (req, res) => {
     try {
-      const result = applyModelProfile(req.params.id);
-      const custom = getCustomCli(result.appliedTo);
-      if (custom && custom.enabled) {
-        deps.sessions.registerAdapter(new CustomCliAdapter(custom, loadConfig()));
-        cliStatusCache = null;
+      const rawScope = (req.body as { scope?: string } | undefined)?.scope;
+      const scope: 'session' | 'persistent' = rawScope === 'session' ? 'session' : 'persistent';
+      const result = applyModelProfile(req.params.id, undefined, undefined, scope);
+      if (scope === 'persistent') {
+        const custom = getCustomCli(result.appliedTo);
+        if (custom && custom.enabled) {
+          deps.sessions.registerAdapter(new CustomCliAdapter(custom, loadConfig()));
+          cliStatusCache = null;
+        }
       }
       res.json(result);
     } catch (err) {
@@ -722,7 +748,16 @@ export function createApiRouter(deps: {
       });
       res.json({ branch: stdout.trim() || null });
     } catch {
-      res.json({ branch: null });
+      try {
+        const { stdout } = await execFileAsync('git', ['symbolic-ref', '--short', 'HEAD'], {
+          cwd: validation.realPath,
+          timeout: 1500,
+          windowsHide: true,
+        });
+        res.json({ branch: stdout.trim() || null });
+      } catch {
+        res.json({ branch: null });
+      }
     }
   });
 

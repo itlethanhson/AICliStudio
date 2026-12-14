@@ -88,8 +88,8 @@ export const TERMINAL_PRESETS: Record<string, { label: string; background: strin
 };
 
 export const FONT_OPTIONS = [
+  "'Cascadia Mono', 'JetBrains Mono', Consolas, monospace",
   "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
-  "'Cascadia Mono', Consolas, monospace",
   "'JetBrains Mono', Consolas, monospace",
   "'Fira Code', Consolas, monospace",
   "'Source Code Pro', Consolas, monospace",

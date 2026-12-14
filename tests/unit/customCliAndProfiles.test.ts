@@ -103,5 +103,9 @@ describe('customCliService & modelProfileService', () => {
 
     const invalidProbe = await probeModelsEndpoint({ baseUrl: 'not-a-url' });
     expect(invalidProbe.ok).toBe(false);
+
+    const ssrfProbe = await probeModelsEndpoint({ baseUrl: 'http://169.254.169.254/latest/meta-data' });
+    expect(ssrfProbe.ok).toBe(false);
+    expect(ssrfProbe.error).toMatch(/bảo mật/i);
   });
 });

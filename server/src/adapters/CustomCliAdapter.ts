@@ -51,36 +51,11 @@ export class CustomCliAdapter implements PtyCliAdapter {
       };
     }
 
-    const testArgs = this.definition.testArgs.length > 0 ? this.definition.testArgs : ['--version'];
-    try {
-      const lower = resolved.toLowerCase();
-      let execBin = resolved;
-      let execArgs = testArgs;
-      if (process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
-        execBin = process.env.ComSpec || 'cmd.exe';
-        execArgs = ['/d', '/c', resolved, ...testArgs];
-      } else if (process.platform === 'win32' && lower.endsWith('.ps1')) {
-        execBin = 'powershell.exe';
-        execArgs = ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved, ...testArgs];
-      }
-      const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
-        timeout: 4000,
-        windowsHide: true,
-      });
-      const version = (stdout || stderr || '').split(/\r?\n/)[0]?.trim() || this.definition.name;
-      return {
-        available: true,
-        version: version.slice(0, 64),
-        path: resolved,
-      };
-    } catch {
-      // Executable exists on disk even if --version isn't supported
-      return {
-        available: true,
-        version: this.definition.name,
-        path: resolved,
-      };
-    }
+    return {
+      available: true,
+      version: this.definition.name,
+      path: resolved,
+    };
   }
 
   buildPtyLaunchConfig(options: {
@@ -107,7 +82,7 @@ export class CustomCliAdapter implements PtyCliAdapter {
     if (process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
       return {
         command: process.env.ComSpec || 'cmd.exe',
-        args: ['/c', resolved, ...args],
+        args: ['/d', '/c', resolved, ...args],
         cwd: options.cwd,
         env: mergedEnv,
       };

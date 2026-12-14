@@ -125,6 +125,7 @@ export function CliSettingsModal({
   const [creditsSaving, setCreditsSaving] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const agyLoadedRef = useRef(false);
+  const mountedRef = useRef(true);
   const [exportConvId, setExportConvId] = useState('');
   const [portBusy, setPortBusy] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -190,6 +191,7 @@ export function CliSettingsModal({
     api
       .getCliSettings()
       .then((settingsRes) => {
+        if (!mountedRef.current) return;
         setClaude(settingsRes.claude);
         setCBaseUrl(settingsRes.claude.baseUrl);
         setCModel(settingsRes.claude.model);
@@ -199,27 +201,31 @@ export function CliSettingsModal({
         setXBaseUrl(settingsRes.codex.providerBaseUrl);
         setXEnvPass(settingsRes.codex.envPassthrough.join(', '));
       })
-      .catch((e) => setErr(e instanceof Error ? e.message : String(e)));
+      .catch((e) => {
+        if (mountedRef.current) setErr(e instanceof Error ? e.message : String(e));
+      });
 
-    api.listCustomClis().then((r) => setCustomClis(Array.isArray(r?.clis) ? r.clis : [])).catch(() => {});
-    api.listModelProfiles().then((r) => setProfiles(Array.isArray(r?.profiles) ? r.profiles : [])).catch(() => {});
+    api.listCustomClis().then((r) => { if (mountedRef.current) setCustomClis(Array.isArray(r?.clis) ? r.clis : []); }).catch(() => {});
+    api.listModelProfiles().then((r) => { if (mountedRef.current) setProfiles(Array.isArray(r?.profiles) ? r.profiles : []); }).catch(() => {});
   };
 
   useEffect(() => {
     if (tab !== 'agy' || agyLoadedRef.current) return;
     agyLoadedRef.current = true;
     api.getAgyAccount().then((acc) => {
+      if (!mountedRef.current) return;
       if (acc && typeof acc.loggedIn === 'boolean') {
         setAgyAccount(acc);
         onAgyAccountUpdated?.(acc);
       }
-      api.getAgyAccountsCache().then((store) => { if (store && Array.isArray(store.accounts)) setAgyAccountsCache(store); }).catch(() => {});
+      api.getAgyAccountsCache().then((store) => { if (mountedRef.current && store && Array.isArray(store.accounts)) setAgyAccountsCache(store); }).catch(() => {});
     }).catch(() => {});
-    api.getAgyUsageHistory().then((r) => setAgyHistory(Array.isArray(r?.entries) ? r.entries : [])).catch(() => {});
-    api.listAgyModels().then((r) => setAgyModels(Array.isArray(r?.models) ? r.models : [])).catch(() => {});
+    api.getAgyUsageHistory().then((r) => { if (mountedRef.current) setAgyHistory(Array.isArray(r?.entries) ? r.entries : []); }).catch(() => {});
+    api.listAgyModels().then((r) => { if (mountedRef.current) setAgyModels(Array.isArray(r?.models) ? r.models : []); }).catch(() => {});
     api
       .listAgyConversations()
       .then((r) => {
+        if (!mountedRef.current) return;
         const list = Array.isArray(r?.conversations) ? r.conversations : [];
         setAgyConvs(list);
         if (!exportConvId && list[0]) {
@@ -257,12 +263,16 @@ export function CliSettingsModal({
   }, [tab, mcpLoaded]);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadAll();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   useEffect(() => {
@@ -940,7 +950,7 @@ export function CliSettingsModal({
                   ) : (
                     agyConvs.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.pinned ? '★ ' : ''}
+                        {c.pinned ? '[Ghim] ' : ''}
                         [Agy] {c.title || c.id.slice(0, 8)}
                         {c.workspace ? ` (${c.workspace})` : ''}
                       </option>

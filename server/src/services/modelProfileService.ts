@@ -123,10 +123,45 @@ export function deleteModelProfile(id: string, filePath = MODEL_PROFILES_FILE): 
 export function applyModelProfile(
   id: string,
   filePath = MODEL_PROFILES_FILE,
-  customClisFile?: string
-): { ok: true; appliedTo: string; model: string } {
+  customClisFile?: string,
+  scope: 'session' | 'persistent' = 'persistent'
+): {
+  ok: true;
+  appliedTo: string;
+  model: string;
+  scope: 'session' | 'persistent';
+  envOverrides?: Record<string, string>;
+} {
   const prof = getModelProfileSecret(id, filePath);
   if (!prof) throw new Error('PROFILE_NOT_FOUND');
+
+  if (scope === 'session') {
+    const envOverrides: Record<string, string> = {};
+    if (prof.targetCli === 'claude') {
+      if (prof.baseUrl) envOverrides.ANTHROPIC_BASE_URL = prof.baseUrl;
+      if (prof.apiKey) envOverrides.ANTHROPIC_AUTH_TOKEN = prof.apiKey;
+    } else if (prof.targetCli === 'codex') {
+      if (prof.baseUrl) envOverrides.OPENAI_BASE_URL = prof.baseUrl;
+      if (prof.apiKey) envOverrides.OPENAI_API_KEY = prof.apiKey;
+    } else {
+      const custom = getCustomCli(prof.targetCli, customClisFile);
+      if (!custom) throw new Error(`CUSTOM_CLI_NOT_FOUND:${prof.targetCli}`);
+      if (prof.authHeader === 'x-api-key') {
+        if (prof.baseUrl) envOverrides.ANTHROPIC_BASE_URL = prof.baseUrl;
+        if (prof.apiKey) envOverrides.ANTHROPIC_API_KEY = prof.apiKey;
+      } else {
+        if (prof.baseUrl) envOverrides.OPENAI_BASE_URL = prof.baseUrl;
+        if (prof.apiKey) envOverrides.OPENAI_API_KEY = prof.apiKey;
+      }
+    }
+    return {
+      ok: true,
+      appliedTo: prof.targetCli,
+      model: prof.model,
+      scope: 'session',
+      envOverrides,
+    };
+  }
 
   if (prof.targetCli === 'claude') {
     saveClaudeSettings({
@@ -134,7 +169,7 @@ export function applyModelProfile(
       authToken: prof.apiKey || undefined,
       model: prof.model,
     });
-    return { ok: true, appliedTo: 'claude', model: prof.model };
+    return { ok: true, appliedTo: 'claude', model: prof.model, scope: 'persistent' };
   }
 
   if (prof.targetCli === 'codex') {
@@ -142,21 +177,20 @@ export function applyModelProfile(
       model: prof.model,
       modelProvider: prof.provider || 'custom',
       providerBaseUrl: prof.baseUrl,
+      providerApiKey: prof.apiKey || undefined,
     });
-    return { ok: true, appliedTo: 'codex', model: prof.model };
+    return { ok: true, appliedTo: 'codex', model: prof.model, scope: 'persistent' };
   }
 
   const custom = getCustomCli(prof.targetCli, customClisFile);
   if (!custom) throw new Error(`CUSTOM_CLI_NOT_FOUND:${prof.targetCli}`);
   const nextEnvVars = { ...custom.envVars };
-  if (prof.apiKey) {
-    if (prof.authHeader === 'x-api-key') {
-      nextEnvVars.ANTHROPIC_API_KEY = prof.apiKey;
-      nextEnvVars.ANTHROPIC_BASE_URL = prof.baseUrl;
-    } else {
-      nextEnvVars.OPENAI_API_KEY = prof.apiKey;
-      nextEnvVars.OPENAI_BASE_URL = prof.baseUrl;
-    }
+  if (prof.authHeader === 'x-api-key') {
+    if (prof.baseUrl) nextEnvVars.ANTHROPIC_BASE_URL = prof.baseUrl;
+    if (prof.apiKey) nextEnvVars.ANTHROPIC_API_KEY = prof.apiKey;
+  } else {
+    if (prof.baseUrl) nextEnvVars.OPENAI_BASE_URL = prof.baseUrl;
+    if (prof.apiKey) nextEnvVars.OPENAI_API_KEY = prof.apiKey;
   }
   saveCustomCli(
     {
@@ -167,5 +201,5 @@ export function applyModelProfile(
     },
     customClisFile
   );
-  return { ok: true, appliedTo: custom.id, model: prof.model };
+  return { ok: true, appliedTo: custom.id, model: prof.model, scope: 'persistent' };
 }

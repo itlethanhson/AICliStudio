@@ -1,5 +1,6 @@
 import xtermHeadless from '@xterm/headless';
 import { SerializeAddon } from '@xterm/addon-serialize';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 
 const { Terminal: HeadlessTerminal } = xtermHeadless;
 
@@ -16,7 +17,10 @@ export class HeadlessScreenBuffer {
       allowProposedApi: true,
     });
     this.serializeAddon = new SerializeAddon();
+    const unicode11Addon = new Unicode11Addon();
     this.term.loadAddon(this.serializeAddon as unknown as Parameters<typeof this.term.loadAddon>[0]);
+    this.term.loadAddon(unicode11Addon as unknown as Parameters<typeof this.term.loadAddon>[0]);
+    this.term.unicode.activeVersion = '11';
   }
 
   write(data: string | Uint8Array): void {

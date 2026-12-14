@@ -283,6 +283,7 @@ export function saveCodexSettings(patch: {
   model?: string;
   modelProvider?: string;
   providerBaseUrl?: string;
+  providerApiKey?: string;
   envPassthrough?: string[];
 }): CodexSettingsView {
   const codexPath = getCodexConfigPath();
@@ -302,8 +303,20 @@ export function saveCodexSettings(patch: {
       lines = upsertTomlKeyInSection(lines, `model_providers.${prov}`, 'base_url', patch.providerBaseUrl.trim());
     }
   }
+  if (patch.providerApiKey !== undefined && patch.providerApiKey.trim()) {
+    const view = getCliSettingsView().codex;
+    const prov = patch.modelProvider?.trim() || view.modelProvider;
+    if (prov) {
+      lines = upsertTomlKeyInSection(lines, `model_providers.${prov}`, 'experimental_bearer_token', patch.providerApiKey.trim());
+    }
+  }
 
-  if (patch.model !== undefined || patch.modelProvider !== undefined || patch.providerBaseUrl !== undefined) {
+  if (
+    patch.model !== undefined ||
+    patch.modelProvider !== undefined ||
+    patch.providerBaseUrl !== undefined ||
+    patch.providerApiKey !== undefined
+  ) {
     fs.writeFileSync(codexPath, lines.join('\n'), 'utf8');
   }
 
@@ -1905,15 +1918,46 @@ export interface ProbeModelsResult {
   error?: string;
 }
 
+const MAX_PROBE_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
+
+function validateProbeBaseUrl(rawUrl: string): { ok: true; cleanBase: string } | { ok: false; error: string } {
+  const cleanBase = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) {
+    return { ok: false, error: 'Base URL không hợp lệ (cần http:// hoặc https://)' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanBase);
+  } catch {
+    return { ok: false, error: 'Base URL không hợp lệ (cần http:// hoặc https://)' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Base URL không hợp lệ (cần http:// hoặc https://)' };
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === '0.0.0.0' ||
+    host === 'metadata.google.internal' ||
+    host === '169.254.169.254' ||
+    host === '100.100.100.200' ||
+    host.startsWith('169.254.') ||
+    host.startsWith('fe80:')
+  ) {
+    return { ok: false, error: 'URL bị chặn vì lý do bảo mật (link-local/metadata endpoint)' };
+  }
+  return { ok: true, cleanBase };
+}
+
 export async function probeModelsEndpoint(options: {
   baseUrl: string;
   apiKey?: string;
   authHeader?: 'bearer' | 'x-api-key' | 'none';
 }): Promise<ProbeModelsResult> {
-  const cleanBase = (options.baseUrl || '').trim().replace(/\/+$/, '');
-  if (!cleanBase || !/^https?:\/\//i.test(cleanBase)) {
-    return { ok: false, latencyMs: 0, models: [], error: 'Base URL không hợp lệ (cần http:// hoặc https://)' };
+  const check = validateProbeBaseUrl(options.baseUrl);
+  if (!check.ok) {
+    return { ok: false, latencyMs: 0, models: [], error: check.error };
   }
+  const cleanBase = check.cleanBase;
 
   const headers: Record<string, string> = { Accept: 'application/json' };
   const key = options.apiKey?.trim();
@@ -1938,6 +1982,7 @@ export async function probeModelsEndpoint(options: {
       const res = await fetch(url, {
         method: 'GET',
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(5000),
       });
       const latencyMs = Math.round(performance.now() - t0);
@@ -1948,7 +1993,15 @@ export async function probeModelsEndpoint(options: {
         }
         continue;
       }
-      const json = (await res.json()) as {
+      const contentLen = Number(res.headers.get('content-length') || 0);
+      if (Number.isFinite(contentLen) && contentLen > MAX_PROBE_RESPONSE_BYTES) {
+        return { ok: false, latencyMs, models: [], endpointUsed: url, error: 'Phản hồi endpoint vượt quá giới hạn 2 MB' };
+      }
+      const rawText = await res.text();
+      if (Buffer.byteLength(rawText, 'utf8') > MAX_PROBE_RESPONSE_BYTES) {
+        return { ok: false, latencyMs, models: [], endpointUsed: url, error: 'Phản hồi endpoint vượt quá giới hạn 2 MB' };
+      }
+      const json = JSON.parse(rawText) as {
         data?: Array<{ id?: string; name?: string }>;
         models?: Array<{ id?: string; name?: string }>;
       };

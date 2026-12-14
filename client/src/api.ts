@@ -413,6 +413,23 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
+  getCliMetadata: () =>
+    apiFetch<{
+      items: Array<{
+        id: string;
+        name: string;
+        kind: 'builtin' | 'custom';
+        enabled: boolean;
+        defaultModel: string;
+        models: string[];
+        capabilities: {
+          modelSelection: boolean;
+          resume: boolean;
+          fastTest: boolean;
+          deepTest: boolean;
+        };
+      }>;
+    }>('/api/cli/metadata'),
   getCliStatus: (forceRefresh = false) =>
     apiFetch<CliStatusResponse>(`/api/cli/status${forceRefresh ? '?refresh=1' : ''}`),
   getGitBranch: (workspacePath: string) =>
@@ -692,10 +709,16 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/cli/profiles/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  applyModelProfile: (id: string) =>
-    apiFetch<{ ok: true; appliedTo: string; model: string }>(
+  applyModelProfile: (id: string, scope: 'session' | 'persistent' = 'persistent') =>
+    apiFetch<{
+      ok: true;
+      appliedTo: string;
+      model: string;
+      scope: 'session' | 'persistent';
+      envOverrides?: Record<string, string>;
+    }>(
       `/api/cli/profiles/${encodeURIComponent(id)}/apply`,
-      { method: 'POST', body: JSON.stringify({}) }
+      { method: 'POST', body: JSON.stringify({ scope }) }
     ),
   getProjectContext: (workspace: string) =>
     apiFetch<ProjectContextData>(`/api/context?workspace=${encodeURIComponent(workspace)}`),

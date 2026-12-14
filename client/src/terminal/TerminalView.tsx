@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
+import { CanvasAddon } from '@xterm/addon-canvas';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { PROTOCOL_LIMITS, WS_CLOSE_CODES, type ServerMsg, type SessionState } from '@aiclistudio/shared';
@@ -101,6 +103,8 @@ export function TerminalView({
     if (!container) return;
 
     const term = new Terminal({
+      allowProposedApi: true,
+      rescaleOverlappingGlyphs: true,
       cursorBlink: appearance.cursorBlink,
       cursorStyle: appearance.cursorStyle,
       fontSize: appearance.fontSize,
@@ -118,25 +122,44 @@ export function TerminalView({
     fitRef.current = fitAddon;
     const searchAddon = new SearchAddon();
     searchRef.current = searchAddon;
+    const unicode11Addon = new Unicode11Addon();
     const webLinksAddon = new WebLinksAddon((_event, uri) => {
       window.open(uri, '_blank', 'noopener,noreferrer');
     });
 
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
+    term.loadAddon(unicode11Addon);
+    term.unicode.activeVersion = '11';
     term.loadAddon(webLinksAddon);
     term.open(container);
 
     let webglAddon: WebglAddon | null = null;
+    let canvasAddon: CanvasAddon | null = null;
+    const loadCanvasFallback = () => {
+      if (canvasAddon) return;
+      try {
+        canvasAddon = new CanvasAddon();
+        term.loadAddon(canvasAddon);
+      } catch {
+        canvasAddon = null;
+      }
+    };
     try {
       webglAddon = new WebglAddon();
       webglAddon.onContextLoss(() => {
-        webglAddon?.dispose();
+        try {
+          webglAddon?.dispose();
+        } catch {
+          // Ignore
+        }
         webglAddon = null;
+        loadCanvasFallback();
       });
       term.loadAddon(webglAddon);
     } catch {
       webglAddon = null;
+      loadCanvasFallback();
     }
 
     fitAddon.fit();
@@ -346,6 +369,14 @@ export function TerminalView({
     });
     resizeObserver.observe(container);
 
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (disposed) return;
+        term.clearTextureAtlas();
+        sendResize();
+      });
+    }
+
     const connect = async () => {
       try {
         const { ticket } = await api.issueWsTicket(sessionId);
@@ -358,7 +389,7 @@ export function TerminalView({
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
-          fitAddon.fit();
+          sendResize();
         };
 
         ws.onmessage = (ev) => {
@@ -469,6 +500,11 @@ export function TerminalView({
       termRef.current = null;
       try {
         webglAddon?.dispose();
+      } catch {
+        // Ignore if already disposed
+      }
+      try {
+        canvasAddon?.dispose();
       } catch {
         // Ignore if already disposed
       }
