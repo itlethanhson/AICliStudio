@@ -308,23 +308,25 @@ npm install
 npm run build
 npm start
 ```
-*(Những lần sau chỉ cần `git pull --rebase origin main && npm run build && npm start`).*
+*(Những lần sau chỉ cần `git pull --rebase --autostash origin main && npm install && npm run build && npm start`).*
 
 ### Bước 4: Kết nối Tài khoản & API Key (không nằm trong Git repo)
 Mở trình duyệt tại `http://127.0.0.1:3456` → vào **Setting API & Tài khoản CLI** (hoặc cấu hình trực tiếp các file bên dưới):
 
 | Dịch vụ / CLI | Cách kết nối / Nơi nhập | File lưu trữ cục bộ trên máy |
 | :--- | :--- | :--- |
-| **Agy (Google Account)** | Đăng nhập trên Antigravity IDE hoặc chạy `agy` trong terminal để login | `~/.gemini/antigravity-cli/` & cache hạn mức `~/.aiclistudio/agy_accounts_cache.json` |
+| **Agy (Google Account)** | Đăng nhập/đăng xuất qua tab **Agy** (hoặc Antigravity IDE / `agy login`); lịch sử tài khoản hiển thị gọn quota **Gemini (Tuần & 5h)**, mục **Claude/GPT** thu gọn (click để xổ ra) | `~/.gemini/antigravity-cli/` & cache hạn mức `~/.aiclistudio/agy_accounts_cache.json` |
 | **Claude CLI** | Tab **Claude CLI**: nhập `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`, `Model` (hoặc chạy `claude login`) | `~/.claude/settings.json` |
 | **Codex CLI** | Tab **Codex CLI**: nhập `OPENAI_API_KEY` / `env_key`, `base_url`, `Model` (hoặc chạy `codex login`) | `~/.codex/auth.json`, `~/.codex/config.toml`, `~/.codex/.env` |
 | **Custom CLI & Profiles** | Tab **+ Custom CLI & Models**: thêm endpoint/provider riêng nếu dùng | `~/.aiclistudio/custom_clis.json`, `~/.aiclistudio/model_profiles.json` |
 | **Telegram Bridge** *(tùy chọn)* | Nút **Telegram** trên Topbar: nhập `Bot Token` (`@BotFather`) & `Chat ID` | `~/.aiclistudio/telegram_bridge.json` |
 
 ### Bước 5: Đồng bộ Skills, MCP & Hội thoại (tùy chọn khi đổi máy)
-Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên **không tự đẩy lên Git**:
-- **Skills:** Copy hoặc đồng bộ các thư mục `~/.agents/skills`, `~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills` rồi quản lý bật/tắt chéo trong tab **Skills**.
-- **MCP Servers:** Import hoặc quản lý tập trung tại tab **MCP** (`~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml`).
+Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên **không tự đẩy lên Git repo mã nguồn**:
+- **Cloud Sync (GitHub Private Repo) — Khuyên dùng:** Vào **Setting API & Tài khoản CLI → Cloud Sync**, dán URL một **GitHub Private Repo** riêng (ví dụ `aicli-sync-vault.git`), cấu hình lưu tại `~/.aiclistudio/sync_config.json` & vault `~/.aiclistudio/sync-vault/`:
+  - **Đẩy lên GitHub (Push):** Gom toàn bộ **Skills** (`~/.agents/skills`, `~/.gemini/config/skills`, `~/.claude/skills`, `~/.codex/skills`) và **MCP Servers** (`Agy`, `Claude`, `Codex`) lên repo private. Mặc định bật chế độ **ẩn secret (`${KEY}`)** để không lộ API Key/Token (hoặc chọn `include` nếu muốn đồng bộ cả key trên repo private).
+  - **Kéo về máy (Pull):** Kéo từ repo về máy mới/máy nhà, tự động sao lưu `.bak` trước khi ghi đè MCP và giữ nguyên key thật đang có trên máy nếu vault dùng `${KEY}`.
+- **Quản lý cục bộ:** Xem/bật/tắt chéo trong tab **Skills** và quản lý từng server tại tab **MCP** (`~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml`).
 - **Hội thoại Agy đã ghim:** Dùng nút **Export Pinned** trong tab **Agy** ở máy cũ (xuất file `.aicli-conv.gz`) rồi **Import** ở máy mới.
 
 ### Biến môi trường tùy chọn của `AICliStudio`
