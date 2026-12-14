@@ -1,13 +1,13 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-12 11:59 (via `/save-agent`)
+> **Last updated:** 2026-12-14 17:04 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
 - **Language & Runtime:** TypeScript (`^5.7.2`, ESM `"type": "module"`), Node.js `>=22.0.0` (v24.22.3), npm workspaces (`shared`, `server`, `client`), Vitest (`^2.1.8`).
-- **Frontend & Terminal Emulator (TUI Display):** React `^19.0.0` (`react-dom`), Vite `^6.0.3`, pure CSS (`client/src/index.css`), `@xterm/xterm` `^5.5.0` (`@xterm/addon-fit`, `search`, `web-links`, `webgl`), `@monaco-editor/react` `^4.7.0` + `monaco-editor` `^0.58.0`.
-- **Backend PTY & Server:** Express `^4.21.2`, `ws` `^8.18.0`, `node-pty` `^1.0.0` (Windows ConPTY, max 4 concurrent PTYs, max 8 WS), `@xterm/headless` `^6.0.0` + `@xterm/addon-serialize` (`scrollback: 20000`), `tsx` `^4.19.2`, `node:sqlite`, `node:zlib`, `node:string_decoder`.
+- **Frontend & Terminal Emulator (TUI Display):** React `^19.0.0` (`react-dom`), Vite `^6.0.3`, pure CSS (`client/src/index.css`), `@xterm/xterm` `^5.5.0` (`@xterm/addon-fit`, `search`, `web-links`, `webgl`, `canvas`, `unicode11`), `@monaco-editor/react` `^4.7.0` + `monaco-editor` `^0.58.0`.
+- **Backend PTY & Server:** Express `^4.21.2`, `ws` `^8.18.0`, `node-pty` `^1.0.0` (Windows ConPTY, max 4 concurrent PTYs, max 8 WS), `@xterm/headless` `^6.0.0` + `@xterm/addon-serialize` + `@xterm/addon-unicode11` (`scrollback: 20000`), `tsx` `^4.19.2`, `node:sqlite`, `node:zlib`, `node:string_decoder`.
 - **Commands:** Build: `npm run build` | Test: `npm test` (`vitest run`) | Dev: `npm run dev:server` & `npm run dev:client` | Start: `npm start`
 
 ## 2. Rules & Gotchas (Bắt buộc tuân thủ)
@@ -24,18 +24,17 @@
 - **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Danger `#ef4444`, 100% inline SVG, `outline: none`, `appearance: none` checkbox xanh lá `#047857`, `.modal-backdrop` + `.modal-card` sticky header). Giữ `TerminalView` mounted trong DOM. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành toàn bộ Milestones 1–5 + UX/Git Schedule/MCP/Skills/Voice/Prompt Queue/Google Login (`npm run build` PASS, `npm test` **24/24 test files / 75/75 tests PASS**).
+- **Status:** Hoàn thành toàn bộ Milestones 1–5 + UX/Git Schedule/MCP/Skills/Voice/Prompt Queue/Google Login + TUI Unicode11/Canvas Upgrade + Security/Perf Audit (`npm run build` PASS, `npm test` **24/24 test files / 75/75 tests PASS**).
 - **Recently completed:**
-  - **Git Auto-Schedule & Quick Clear (`gitScheduleService.ts`, `routes.ts`, `GitManagerModal.tsx`, `App.tsx`, `SmartPromptComposer.tsx`):** Lịch Pull/Push theo tuần (T2–T6 `08:15` Pull / `16:30` Push, T7 `11:30` Push) cho workspace đã kết nối remote `origin`, chế độ Hỏi xác nhận (modal chi tiết `git status -s` + Hoãn 15p/Bỏ qua) hoặc Tự động, kèm `gitScheduleService.test.ts`; thêm nút xóa nhanh `[Trash] Prompt` (`\x15` Ctrl+U xóa ô chat AI + xóa ô prompt dưới) & ẩn/hiện mọi mục trên thanh nhanh.
-  - **TUI & Composer Interaction Upgrade (`SmartPromptComposer.tsx`, `TerminalView.tsx`, `MonacoCodeEditor.tsx`, `CodeWorkspaceDrawer.tsx`, `index.css`):** Thanh trả lời nhanh 1-click (`y`, `n`, `1`, `2`, `3`, `Enter`, `Lấy lỗi TUI`), nút Dừng icon vuông (`\x03`), trạng thái AI chạy + icon Chuông âm báo, `Hỏi AI đoạn này` từ Monaco Editor, Lịch sử Prompt (`↑`/`↓` + menu `+`), chip mẫu ghim, Voice (`VI`/`EN` trong menu `+`), Chuẩn hóa prompt, Hàng đợi Prompt (`+ Hàng đợi`), `.composer-dock` rộng `820px`.
-  - **Google Login, Auto-Detect & Quota UI (`cliSettingsService.ts`, `routes.ts`, `CliSettingsModal.tsx`, `TerminalSettingsModal.tsx`):** Thêm `POST /api/cli/agy/login`, `logout`, `redetect` (`agy login` / `agy logout` / `agy login --status`); thanh usage progress cho Gemini Tuần/5h trong danh sách tài khoản Google; bỏ màu vàng gắt sang xanh trời/ngọc; Live Preview Terminal trong `TerminalSettingsModal`.
-  - **MCP Management (`mcpService.ts`, `routes.ts`, `CliSettingsModal.tsx`, `mcpService.test.ts`):** Quản lý tập trung MCP cho `Agy`, `Claude`, `Codex` (Form & dán JSON, bật/tắt từng CLI, `Sync All`, `Test`, `.bak` + giữ nguyên secret).
-  - **Pre-Launch Card, Draggable Tabs & Model Picker (`App.tsx`, `PillSelect.tsx`, `Icons.tsx`, `cliSettingsService.ts`, `README.md`):** Đưa 4 bộ chọn (Phiên chat + sửa tên/xem chi tiết/xóa, CLI, Model, Quyền) vào khung `Sẵn sàng khởi chạy` (ẩn trên Topbar khi chưa chạy, dời CLI/Model/Quyền vào 1 nút gọn cạnh ô prompt khi đang chạy), kéo thả sắp xếp tab CLI, khóa `.banner-stack`, icon Google 4 màu + hover submenu Effort kiểu Antigravity IDE, bổ sung mục 8 `Checklist thiết lập máy mới` trong `README.md`.
-- **Key files:** `server/src/services/{gitScheduleService,mcpService,skillsService,cliSettingsService,customCliService,gitManagerService,shadowGitService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,CliSettingsModal,GitManagerModal,TerminalSettingsModal,PillSelect}.tsx`, `client/src/App.tsx`, `README.md`.
+  - **TUI Render & Unicode 11 Upgrade (`TerminalView.tsx`, `HeadlessScreenBuffer.ts`, `terminalSettings.ts`):** Cài `@xterm/addon-unicode11` (client + server) và `@xterm/addon-canvas` (fallback khi WebGL `contextloss`); bật `rescaleOverlappingGlyphs: true`, sync `document.fonts.ready` (`clearTextureAtlas()` + `sendResize()`), gọi `sendResize()` tại `ws.onopen`, đổi font mặc định sang `Cascadia Mono`.
+  - **Security, Logic & Perf Audit Fixes (`telegramBridgeService.ts`, `modelProfileService.ts`, `cliSettingsService.ts`, `CustomCliAdapter.ts`, `routes.ts`, `CliSettingsModal.tsx`, `PLAN.md`):** Chặn Telegram bridge fallback nhầm sang session khác (`resolveSessionByPrefix` chặt, yêu cầu chọn tab nếu đa phiên); `applyModelProfile` hỗ trợ `scope: 'session' | 'persistent'`, truyền Codex `providerApiKey` & Custom CLI `baseUrl` không cần key; chặn SSRF metadata + giới hạn 2 MB trong `probeModelsEndpoint()`; `CustomCliAdapter` thêm `/d` cho `.cmd`/`.bat` & bỏ auto-spawn `testArgs` trong `detectAvailability()`; thêm `GET /api/cli/metadata`, rút `CLI_STATUS_TTL_MS` xuống `30_000`, fallback `git symbolic-ref --short HEAD` ở `/api/fs/git-branch`, tick `[x]` `PLAN.md` §11.2.
+  - **Git Auto-Schedule & Quick Clear (`gitScheduleService.ts`, `routes.ts`, `GitManagerModal.tsx`, `App.tsx`, `SmartPromptComposer.tsx`):** Lịch Pull/Push theo tuần (T2–T6 `08:15` Pull / `16:30` Push, T7 `11:30` Push) cho workspace đã kết nối remote `origin`, chế độ Hỏi xác nhận hoặc Tự động, nút xóa nhanh `[Trash] Prompt` (`\x15`) & ẩn/hiện thanh nhanh.
+  - **TUI & Composer / Google Login / MCP (`SmartPromptComposer.tsx`, `CliSettingsModal.tsx`, `mcpService.ts`, `cliSettingsService.ts`):** Thanh trả lời nhanh 1-click, Voice (`VI`/`EN`), Hàng đợi Prompt, `agy login/logout/redetect`, thanh usage Gemini Tuần/5h, quản lý tập trung MCP cho `Agy`/`Claude`/`Codex`.
+- **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `server/src/pty/HeadlessScreenBuffer.ts`, `server/src/adapters/CustomCliAdapter.ts`, `server/src/services/{telegramBridgeService,modelProfileService,cliSettingsService,gitScheduleService,mcpService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,CliSettingsModal,GitManagerModal}.tsx`, `PLAN.md`.
 
 ## 4. Next Steps
-- [ ] Khởi động lại server `AICliStudio` (tắt rồi bật lại trong `LocalServerControl` hoặc `npm start`) để nạp đầy đủ các route mới (`/api/git/schedule*`, `/api/mcp*`, `/api/cli/agy/login`, `/api/cli/agy/logout`, `/api/cli/agy/redetect`).
-- [ ] Commit & push toàn bộ thay đổi lên `main` (`https://github.com/itlethanhson/AICliStudio`).
+- [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (TUI Unicode11/Canvas, `/api/cli/metadata`, và các bản vá bảo mật/logic).
+- [ ] Commit & push các thay đổi mới nhất lên `origin/main` (`https://github.com/itlethanhson/AICliStudio.git`).
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)
