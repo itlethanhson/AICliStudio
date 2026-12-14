@@ -49,6 +49,13 @@ import {
   saveModelProfile,
 } from '../services/modelProfileService.js';
 import {
+  getSyncStatus,
+  pullSyncVault,
+  pushSyncVault,
+  saveSyncConfig,
+  type SyncSecretMode,
+} from '../services/syncService.js';
+import {
   exportConversationBundle,
   exportPinnedConversationsBatch,
   importConversationBundle,
@@ -462,6 +469,46 @@ export function createApiRouter(deps: {
     };
     try {
       res.json(await testMcpServer(body));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/sync/status', async (_req, res) => {
+    try {
+      res.json(await getSyncStatus());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sync/config', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      repoUrl?: string;
+      branch?: string;
+      secretMode?: SyncSecretMode;
+      includeSkills?: boolean;
+      includeMcp?: boolean;
+    };
+    try {
+      saveSyncConfig(body);
+      res.json(await getSyncStatus());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sync/push', async (_req, res) => {
+    try {
+      res.json(await pushSyncVault());
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sync/pull', async (_req, res) => {
+    try {
+      res.json(await pullSyncVault());
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

@@ -23,6 +23,7 @@ const ALLOWED_GIT_SUBCOMMANDS = new Set([
   'remote',
   'push',
   'pull',
+  'rebase',
   'fetch',
   'diff',
   'log',

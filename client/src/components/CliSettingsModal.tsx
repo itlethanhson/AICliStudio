@@ -18,6 +18,7 @@ import {
   type ModelProfileView,
   type SkillInventoryItem,
   type SkillScope,
+  type SyncStatusView,
 } from '../api';
 import { FileTextIcon, PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -34,7 +35,7 @@ const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; auth
 ];
 
 interface CliSettingsModalProps {
-  initialTab?: 'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp';
+  initialTab?: 'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | 'sync';
   agyModel: string;
   onAgyModelChange: (modelId: string) => void;
   canLaunchAgy: boolean;
@@ -82,7 +83,7 @@ export function CliSettingsModal({
   onCliRegistryChanged,
   onClose,
 }: CliSettingsModalProps) {
-  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp'>(initialTab);
+  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | 'sync'>(initialTab);
   const [skills, setSkills] = useState<SkillInventoryItem[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsLoaded, setSkillsLoaded] = useState(false);
@@ -109,10 +110,19 @@ export function CliSettingsModal({
   const [mcpJsonText, setMcpJsonText] = useState('');
   const [mcpScopes, setMcpScopes] = useState<McpScope[]>(['agy', 'claude', 'codex']);
   const [mcpSaving, setMcpSaving] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusView | null>(null);
+  const [syncLoaded, setSyncLoaded] = useState(false);
+  const [syncRepoUrl, setSyncRepoUrl] = useState('');
+  const [syncBranch, setSyncBranch] = useState('main');
+  const [syncSecretMode, setSyncSecretMode] = useState<'mask' | 'include'>('mask');
+  const [syncIncludeSkills, setSyncIncludeSkills] = useState(true);
+  const [syncIncludeMcp, setSyncIncludeMcp] = useState(true);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [claude, setClaude] = useState<ClaudeSettingsView | null>(null);
   const [codex, setCodex] = useState<CodexSettingsView | null>(null);
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
   const [agyAccountsCache, setAgyAccountsCache] = useState<AgyAccountsCacheStore | null>(null);
+  const [expandedClaudeAccounts, setExpandedClaudeAccounts] = useState<Record<string, boolean>>({});
   const [accountLabelInput, setAccountLabelInput] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
   const [agyModels, setAgyModels] = useState<AgyModelItem[]>([]);
@@ -262,6 +272,27 @@ export function CliSettingsModal({
     reloadMcpServers();
   }, [tab, mcpLoaded]);
 
+  const reloadSyncStatus = async () => {
+    try {
+      const st = await api.getSyncStatus();
+      if (!mountedRef.current) return;
+      setSyncStatus(st);
+      setSyncRepoUrl(st.config.repoUrl);
+      setSyncBranch(st.config.branch || 'main');
+      setSyncSecretMode(st.config.secretMode);
+      setSyncIncludeSkills(st.config.includeSkills);
+      setSyncIncludeMcp(st.config.includeMcp);
+    } catch (e) {
+      if (mountedRef.current) setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  useEffect(() => {
+    if (tab !== 'sync' || syncLoaded) return;
+    setSyncLoaded(true);
+    reloadSyncStatus();
+  }, [tab, syncLoaded]);
+
   useEffect(() => {
     mountedRef.current = true;
     loadAll();
@@ -365,6 +396,9 @@ export function CliSettingsModal({
           </button>
           <button className={`git-mgr-tab ${tab === 'mcp' ? 'active' : ''}`} onClick={() => { setTab('mcp'); setTestResult(null); }}>
             MCP ({mcpServers.length || '...'})
+          </button>
+          <button className={`git-mgr-tab ${tab === 'sync' ? 'active' : ''}`} onClick={() => { setTab('sync'); setTestResult(null); }}>
+            Cloud Sync
           </button>
         </div>
 
@@ -885,46 +919,107 @@ export function CliSettingsModal({
                               : '—'}
                           </span>
                         </div>
-                        {accItem.quotas.length > 0 ? (
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                            {accItem.quotas.map((q, qIdx) => {
-                              const pctColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#38bdf8' : '#ef4444';
-                              const liveReset =
-                                q.remainingPct >= 100
-                                  ? 'Đầy 100%'
-                                  : formatResetTime(q.resetAt, q.resetState, nowMs);
-                              return (
-                                <div
-                                  key={q.quotaKey || qIdx}
-                                  style={{
-                                    padding: '6px 8px',
-                                    borderRadius: 6,
-                                    background: 'var(--bg-canvas)',
-                                    border: '1px solid var(--border-subtle)',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: 4,
-                                    fontSize: 10.8,
-                                    fontVariantNumeric: 'tabular-nums',
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                                    <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>
-                                      {shortPoolName(q.quotaKey, q.label)}
-                                    </span>
-                                    <span style={{ color: pctColor, fontWeight: 600 }}>{q.remainingPct}%</span>
-                                  </div>
-                                  <div className="quota-track" style={{ height: 4 }}>
-                                    <div className="quota-fill" style={{ width: `${q.remainingPct}%`, background: pctColor }} />
-                                  </div>
-                                  <div style={{ color: q.remainingPct < 100 ? '#7dd3fc' : 'var(--text-dim)', fontSize: 10.5 }}>
-                                    {liveReset}
-                                  </div>
+                        {accItem.quotas.length > 0 ? (() => {
+                          const geminiQuotas = accItem.quotas.filter(
+                            (q) => q.quotaKey.startsWith('gemini') || q.label.toLowerCase().includes('gemini')
+                          );
+                          const claudeQuotas = accItem.quotas.filter((q) => !geminiQuotas.includes(q));
+                          const isClaudeOpen = Boolean(expandedClaudeAccounts[accItem.accountId]);
+                          const renderQuotaMini = (q: (typeof accItem.quotas)[number], qIdx: number) => {
+                            const pctColor = q.remainingPct > 40 ? '#10b981' : q.remainingPct > 15 ? '#38bdf8' : '#ef4444';
+                            const liveReset =
+                              q.remainingPct >= 100
+                                ? 'Đầy 100%'
+                                : formatResetTime(q.resetAt, q.resetState, nowMs);
+                            return (
+                              <div
+                                key={q.quotaKey || qIdx}
+                                style={{
+                                  padding: '6px 8px',
+                                  borderRadius: 6,
+                                  background: 'var(--bg-canvas)',
+                                  border: '1px solid var(--border-subtle)',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 4,
+                                  fontSize: 10.8,
+                                  fontVariantNumeric: 'tabular-nums',
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                                  <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                                    {shortPoolName(q.quotaKey, q.label)}
+                                  </span>
+                                  <span style={{ color: pctColor, fontWeight: 600 }}>{q.remainingPct}%</span>
                                 </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
+                                <div className="quota-track" style={{ height: 4 }}>
+                                  <div className="quota-fill" style={{ width: `${q.remainingPct}%`, background: pctColor }} />
+                                </div>
+                                <div style={{ color: q.remainingPct < 100 ? '#7dd3fc' : 'var(--text-dim)', fontSize: 10.5 }}>
+                                  {liveReset}
+                                </div>
+                              </div>
+                            );
+                          };
+
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {geminiQuotas.length > 0 && (
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                                  {geminiQuotas.map(renderQuotaMini)}
+                                </div>
+                              )}
+                              {claudeQuotas.length > 0 && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    aria-expanded={isClaudeOpen}
+                                    onClick={() =>
+                                      setExpandedClaudeAccounts((prev) => ({
+                                        ...prev,
+                                        [accItem.accountId]: !prev[accItem.accountId],
+                                      }))
+                                    }
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      width: '100%',
+                                      padding: '4px 8px',
+                                      borderRadius: 5,
+                                      background: 'rgba(255, 255, 255, 0.03)',
+                                      border: '1px solid var(--border-subtle)',
+                                      color: 'var(--text-muted)',
+                                      fontSize: 11,
+                                      fontVariantNumeric: 'tabular-nums',
+                                      cursor: 'pointer',
+                                      textAlign: 'left',
+                                    }}
+                                  >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 500 }}>
+                                      <span>{isClaudeOpen ? '▾' : '▸'}</span>
+                                      <span>Claude/GPT</span>
+                                    </span>
+                                    <span style={{ color: 'var(--text-dim)', fontSize: 10.5 }}>
+                                      {claudeQuotas
+                                        .map((q) => {
+                                          const tag = q.quotaKey.includes('weekly') || q.label.includes('Weekly') ? 'Tuần' : '5h';
+                                          return `${tag}: ${q.remainingPct}%`;
+                                        })
+                                        .join(' · ')}
+                                    </span>
+                                  </button>
+                                  {isClaudeOpen && (
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                                      {claudeQuotas.map(renderQuotaMini)}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })() : (
                           <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Chưa có dữ liệu quota</div>
                         )}
                       </div>
@@ -2111,6 +2206,197 @@ export function CliSettingsModal({
             </div>
           );
         })()}
+
+        {tab === 'sync' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              Đồng bộ toàn bộ <strong>Skills</strong> (<code>~/.agents</code>, <code>~/.gemini</code>, <code>~/.claude</code>, <code>~/.codex</code>) và cấu hình <strong>MCP</strong> giữa máy công ty &amp; máy nhà qua một <strong>GitHub Private Repo</strong> riêng.
+            </div>
+
+            {syncStatus && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                <div className="summary-cell" style={{ padding: '8px 10px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Skills trên máy</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#10b981', fontVariantNumeric: 'tabular-nums' }}>
+                    {syncStatus.localSkillsCount}
+                  </div>
+                </div>
+                <div className="summary-cell" style={{ padding: '8px 10px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>File MCP trên máy</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#38bdf8', fontVariantNumeric: 'tabular-nums' }}>
+                    {syncStatus.localMcpFilesCount}
+                  </div>
+                </div>
+                <div className="summary-cell" style={{ padding: '8px 10px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Skills trong Vault</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                    {syncStatus.vaultSkillsCount}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 10 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-muted)' }}>GitHub Private Repo URL (HTTPS hoặc SSH)</span>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="https://github.com/username/aicli-sync-vault.git"
+                  value={syncRepoUrl}
+                  onChange={(e) => setSyncRepoUrl(e.target.value)}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                <span style={{ color: 'var(--text-muted)' }}>Nhánh (Branch)</span>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="main"
+                  value={syncBranch}
+                  onChange={(e) => setSyncBranch(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <span style={{ color: 'var(--text-muted)' }}>Bảo vệ API Key / Token trong MCP</span>
+              <select
+                className="input"
+                value={syncSecretMode}
+                onChange={(e) => setSyncSecretMode(e.target.value === 'include' ? 'include' : 'mask')}
+              >
+                <option value="mask">Ẩn secret thành {'${KEY}'} khi đẩy (an toàn, giữ nguyên key có sẵn trên từng máy khi kéo)</option>
+                <option value="include">Đồng bộ cả API Key / Token (chỉ dùng cho Repo Private của riêng bạn)</option>
+              </select>
+            </label>
+
+            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={syncIncludeSkills}
+                  onChange={(e) => setSyncIncludeSkills(e.target.checked)}
+                  style={{ accentColor: '#047857' }}
+                />
+                <span>Đồng bộ Skills</span>
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={syncIncludeMcp}
+                  onChange={(e) => setSyncIncludeMcp(e.target.checked)}
+                  style={{ accentColor: '#047857' }}
+                />
+                <span>Đồng bộ MCP Servers (Agy, Claude, Codex)</span>
+              </label>
+            </div>
+
+            {syncStatus?.config && (syncStatus.config.lastPushAt || syncStatus.config.lastPullAt) && (
+              <div style={{ fontSize: 11, color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                {syncStatus.config.lastPullAt && (
+                  <span>Kéo gần nhất: {new Date(syncStatus.config.lastPullAt).toLocaleString('vi-VN')}</span>
+                )}
+                {syncStatus.config.lastPushAt && (
+                  <span>Đẩy gần nhất: {new Date(syncStatus.config.lastPushAt).toLocaleString('vi-VN')}</span>
+                )}
+                {syncStatus.config.lastHost && <span>Máy: {syncStatus.config.lastHost}</span>}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={syncBusy || !syncRepoUrl.trim()}
+                onClick={async () => {
+                  setSyncBusy(true);
+                  setErr(null);
+                  setMsg(null);
+                  try {
+                    await api.saveSyncConfig({
+                      repoUrl: syncRepoUrl,
+                      branch: syncBranch,
+                      secretMode: syncSecretMode,
+                      includeSkills: syncIncludeSkills,
+                      includeMcp: syncIncludeMcp,
+                    });
+                    const res = await api.pullSyncVault();
+                    setSyncStatus(res.status);
+                    setMsg(res.message);
+                    setSkillsLoaded(false);
+                    setMcpLoaded(false);
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setSyncBusy(false);
+                  }
+                }}
+              >
+                {syncBusy ? 'Đang xử lý...' : 'Kéo về máy (Pull)'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={syncBusy || !syncRepoUrl.trim()}
+                onClick={async () => {
+                  setSyncBusy(true);
+                  setErr(null);
+                  setMsg(null);
+                  try {
+                    await api.saveSyncConfig({
+                      repoUrl: syncRepoUrl,
+                      branch: syncBranch,
+                      secretMode: syncSecretMode,
+                      includeSkills: syncIncludeSkills,
+                      includeMcp: syncIncludeMcp,
+                    });
+                    const res = await api.pushSyncVault();
+                    setSyncStatus(res.status);
+                    setMsg(res.message);
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setSyncBusy(false);
+                  }
+                }}
+              >
+                {syncBusy ? 'Đang xử lý...' : 'Đẩy lên GitHub (Push)'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={syncBusy}
+                onClick={async () => {
+                  setSyncBusy(true);
+                  setErr(null);
+                  setMsg(null);
+                  try {
+                    const st = await api.saveSyncConfig({
+                      repoUrl: syncRepoUrl,
+                      branch: syncBranch,
+                      secretMode: syncSecretMode,
+                      includeSkills: syncIncludeSkills,
+                      includeMcp: syncIncludeMcp,
+                    });
+                    setSyncStatus(st);
+                    setMsg('Đã lưu cấu hình Cloud Sync.');
+                  } catch (e) {
+                    setErr(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setSyncBusy(false);
+                  }
+                }}
+              >
+                Lưu cấu hình
+              </button>
+            </div>
+
+            <div className="modal-actions">
+              <button className="btn" onClick={onClose}>Đóng</button>
+            </div>
+          </div>
+        )}
       </div>
 
       {skillPreview && (

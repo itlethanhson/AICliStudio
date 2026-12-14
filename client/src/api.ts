@@ -772,6 +772,20 @@ export const api = {
       `/api/ide/git/diff?workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(filePath)}`
     ),
   listSnippets: () => apiFetch<{ snippets: PromptSnippet[] }>('/api/snippets'),
+  getSyncStatus: () => apiFetch<SyncStatusView>('/api/sync/status'),
+  saveSyncConfig: (payload: {
+    repoUrl?: string;
+    branch?: string;
+    secretMode?: 'mask' | 'include';
+    includeSkills?: boolean;
+    includeMcp?: boolean;
+  }) =>
+    apiFetch<SyncStatusView>('/api/sync/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  pushSyncVault: () => apiFetch<SyncActionResult>('/api/sync/push', { method: 'POST' }),
+  pullSyncVault: () => apiFetch<SyncActionResult>('/api/sync/pull', { method: 'POST' }),
   addSnippet: (title: string, content: string) =>
     apiFetch<{ snippet: PromptSnippet }>('/api/snippets', {
       method: 'POST',
@@ -1101,4 +1115,32 @@ export interface TelegramBridgeStatus {
   shortcuts: TelegramShortcutItem[];
   botUsername: string | null;
   lastError: string | null;
+}
+
+export interface SyncConfigView {
+  repoUrl: string;
+  branch: string;
+  secretMode: 'mask' | 'include';
+  includeSkills: boolean;
+  includeMcp: boolean;
+  lastPushAt?: string;
+  lastPullAt?: string;
+  lastHost?: string;
+}
+
+export interface SyncStatusView {
+  config: SyncConfigView;
+  vaultInitialized: boolean;
+  localSkillsCount: number;
+  localMcpFilesCount: number;
+  vaultSkillsCount: number;
+  pendingChangesCount: number;
+}
+
+export interface SyncActionResult {
+  ok: boolean;
+  message: string;
+  skillsSynced: number;
+  mcpFilesSynced: number;
+  status: SyncStatusView;
 }

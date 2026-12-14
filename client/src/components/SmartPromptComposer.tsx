@@ -178,8 +178,8 @@ const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
   {
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
     step: 'B2',
-    cmd: 'git pull --rebase',
-    desc: 'Bước 2 (tùy chọn): Kéo code mới nhất từ GitHub nếu làm trên nhiều máy',
+    cmd: 'git pull --rebase --autostash',
+    desc: 'Bước 2 (khi làm nhiều máy): Tự cất tạm file đang sửa, kéo code mới từ GitHub rồi khôi phục lại — tránh lỗi chưa commit',
   },
   {
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
@@ -201,6 +201,8 @@ const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
   { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git checkout -b feat/', desc: 'Tạo và chuyển sang nhánh tính năng mới' },
   { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash push -m "wip"', desc: 'Cất tạm các thay đổi chưa commit' },
   { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash pop', desc: 'Khôi phục lại thay đổi vừa cất bằng stash' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git rebase --continue', desc: 'Khi bị conflict lúc pull/rebase: dùng sau khi đã sửa xong xung đột và git add để đi tiếp' },
+  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git rebase --abort', desc: 'Khi bị conflict lúc pull/rebase: hủy bỏ quá trình rebase để quay lại trạng thái an toàn trước đó' },
   { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất' },
 ];
 
