@@ -15,6 +15,7 @@ export class HeadlessScreenBuffer {
       rows,
       scrollback,
       allowProposedApi: true,
+      windowsPty: { backend: 'conpty' },
     });
     this.serializeAddon = new SerializeAddon();
     const unicode11Addon = new Unicode11Addon();

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Terminal, type ITheme } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import { CanvasAddon } from '@xterm/addon-canvas';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
@@ -16,7 +16,7 @@ import {
   TrashIcon,
   XIcon,
 } from '../components/Icons';
-import type { TerminalAppearance } from './terminalSettings';
+import { buildTerminalTheme, type TerminalAppearance } from './terminalSettings';
 
 interface TerminalViewProps {
   sessionId: string;
@@ -32,16 +32,6 @@ interface TerminalViewProps {
   onExit: (exitCode: number | null) => void;
   onTakenOver: () => void;
   onError: (msg: string) => void;
-}
-
-function buildTerminalTheme(appearance: TerminalAppearance): ITheme {
-  return {
-    background: appearance.background,
-    foreground: appearance.foreground,
-    cursor: appearance.cursor,
-    white: appearance.foreground,
-    brightWhite: appearance.foreground,
-  };
 }
 
 export function TerminalView({
@@ -105,6 +95,7 @@ export function TerminalView({
     const term = new Terminal({
       allowProposedApi: true,
       rescaleOverlappingGlyphs: true,
+      windowsPty: { backend: 'conpty' },
       cursorBlink: appearance.cursorBlink,
       cursorStyle: appearance.cursorStyle,
       fontSize: appearance.fontSize,
@@ -162,7 +153,9 @@ export function TerminalView({
       loadCanvasFallback();
     }
 
-    fitAddon.fit();
+    if (container.clientWidth >= 20 && container.clientHeight >= 20) {
+      fitAddon.fit();
+    }
     term.focus();
 
     // Intercept Ctrl+C (copy when selected), Ctrl+V (paste), Ctrl+F (Search), Ctrl+K (Palette), Alt+I / Ctrl+. (Composer)
@@ -430,8 +423,8 @@ export function TerminalView({
                   pendingBytes = 0;
                   clientPaused = false;
                   onStateChange(msg.state);
-                  fitAddon.fit();
-                  {
+                  if (container.clientWidth >= 20 && container.clientHeight >= 20) {
+                    fitAddon.fit();
                     const dims = fitAddon.proposeDimensions();
                     if (dims) {
                       onDimensionsChange?.(dims.cols, dims.rows);
@@ -516,16 +509,18 @@ export function TerminalView({
   useEffect(() => {
     const term = termRef.current;
     const fitAddon = fitRef.current;
+    const container = containerRef.current;
     if (!term) return;
     term.options.fontFamily = appearance.fontFamily;
     term.options.fontSize = appearance.fontSize;
     term.options.cursorStyle = appearance.cursorStyle;
     term.options.cursorBlink = appearance.cursorBlink;
     term.options.theme = buildTerminalTheme(appearance);
+    term.clearTextureAtlas();
     if (term.rows > 0) {
       term.refresh(0, term.rows - 1);
     }
-    if (fitAddon) {
+    if (fitAddon && container && container.clientWidth >= 20 && container.clientHeight >= 20) {
       fitAddon.fit();
       const ws = wsRef.current;
       const dims = fitAddon.proposeDimensions();

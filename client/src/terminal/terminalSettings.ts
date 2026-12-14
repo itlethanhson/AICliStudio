@@ -1,3 +1,5 @@
+import type { ITheme } from '@xterm/xterm';
+
 export type TerminalCursorStyle = 'block' | 'underline' | 'bar';
 
 export interface TerminalAppearance {
@@ -135,4 +137,84 @@ export function loadTerminalAppearance(): TerminalAppearance {
 
 export function saveTerminalAppearance(val: TerminalAppearance): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(val));
+}
+
+export function isLightHexColor(hex: string): boolean {
+  const raw = hex.trim().replace(/^#/, '');
+  let r: number;
+  let g: number;
+  let b: number;
+  if (raw.length === 3 && /^[0-9a-fA-F]{3}$/.test(raw)) {
+    r = parseInt(raw[0] + raw[0], 16);
+    g = parseInt(raw[1] + raw[1], 16);
+    b = parseInt(raw[2] + raw[2], 16);
+  } else if ((raw.length === 6 || raw.length === 8) && /^[0-9a-fA-F]{6,8}$/.test(raw)) {
+    r = parseInt(raw.slice(0, 2), 16);
+    g = parseInt(raw.slice(2, 4), 16);
+    b = parseInt(raw.slice(4, 6), 16);
+  } else {
+    return false;
+  }
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance >= 0.6;
+}
+
+const DARK_ANSI_PALETTE = {
+  black: '#484f58',
+  red: '#ff7b72',
+  green: '#3fb950',
+  yellow: '#d29922',
+  blue: '#58a6ff',
+  magenta: '#bc8cff',
+  cyan: '#39c5cf',
+  white: '#b1bac4',
+  brightBlack: '#6e7681',
+  brightRed: '#ffa198',
+  brightGreen: '#56d364',
+  brightYellow: '#e3b341',
+  brightBlue: '#79c0ff',
+  brightMagenta: '#d2a8ff',
+  brightCyan: '#56d4dd',
+  brightWhite: '#f0f6fc',
+} as const;
+
+const LIGHT_ANSI_PALETTE = {
+  black: '#24292f',
+  red: '#cf222e',
+  green: '#116329',
+  yellow: '#9a6700',
+  blue: '#0969da',
+  magenta: '#8250df',
+  cyan: '#1b7c83',
+  white: '#6e7781',
+  brightBlack: '#57606a',
+  brightRed: '#a40e26',
+  brightGreen: '#1a7f37',
+  brightYellow: '#bf8700',
+  brightBlue: '#218bff',
+  brightMagenta: '#a475f9',
+  brightCyan: '#3192aa',
+  brightWhite: '#8c959f',
+} as const;
+
+export function buildTerminalTheme(appearance: TerminalAppearance): ITheme {
+  const isLight = isLightHexColor(appearance.background);
+  const palette = isLight ? LIGHT_ANSI_PALETTE : DARK_ANSI_PALETTE;
+  const brightWhite =
+    palette.brightWhite.toLowerCase() === appearance.foreground.toLowerCase()
+      ? isLight
+        ? '#0a0c10'
+        : '#ffffff'
+      : palette.brightWhite;
+  return {
+    ...palette,
+    background: appearance.background,
+    foreground: appearance.foreground,
+    white: appearance.foreground,
+    brightWhite,
+    cursor: appearance.cursor,
+    cursorAccent: appearance.background,
+    selectionBackground: isLight ? 'rgba(9, 105, 218, 0.22)' : 'rgba(56, 139, 253, 0.30)',
+    selectionInactiveBackground: isLight ? 'rgba(9, 105, 218, 0.12)' : 'rgba(56, 139, 253, 0.16)',
+  };
 }

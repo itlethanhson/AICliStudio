@@ -71,6 +71,8 @@ class PtySession {
 
   private ptyProc: IPty | null = null;
   private activeWs: WebSocket | null = null;
+  private attachingWs: WebSocket | null = null;
+  private attachLiveQueue: Buffer[] = [];
   private screen: HeadlessScreenBuffer;
   private startedAtIso = new Date().toISOString();
   private graceTimer: NodeJS.Timeout | null = null;
@@ -141,6 +143,11 @@ class PtySession {
       this.screen.write(buf);
       this.onDataHook?.(this.info(), raw);
 
+      if (this.attachingWs && this.attachingWs.readyState === WebSocket.OPEN) {
+        this.attachLiveQueue.push(buf);
+        return;
+      }
+
       if (this.activeWs && this.activeWs.readyState === WebSocket.OPEN) {
         this.activeWs.send(buf, { binary: true });
         if (!this.socketPaused && this.activeWs.bufferedAmount >= PROTOCOL_LIMITS.SERVER_HIGH_WATER_BYTES) {
@@ -199,8 +206,18 @@ class PtySession {
       });
       this.activeWs.close(WS_CLOSE_CODES.TAKEN_OVER, 'TAKEN_OVER');
     }
+    if (this.attachingWs && this.attachingWs !== ws && this.attachingWs.readyState === WebSocket.OPEN) {
+      this.sendJsonTo(this.attachingWs, {
+        type: 'error',
+        code: 'TAKEN_OVER',
+        message: 'Phiên đã được mở ở tab/kết nối khác.',
+      });
+      this.attachingWs.close(WS_CLOSE_CODES.TAKEN_OVER, 'TAKEN_OVER');
+    }
 
-    this.activeWs = ws;
+    this.activeWs = null;
+    this.attachingWs = ws;
+    this.attachLiveQueue = [];
     this.clientPaused = false;
     this.socketPaused = false;
     this.syncPauseState();
@@ -210,9 +227,15 @@ class PtySession {
     }
 
     const replay = await this.screen.snapshotAsync();
-    if (this.activeWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+    if (this.attachingWs !== ws || ws.readyState !== WebSocket.OPEN) {
+      if (this.attachingWs === ws) {
+        this.attachingWs = null;
+        this.attachLiveQueue = [];
+      }
+      return;
+    }
 
-    this.sendJson({
+    this.sendJsonTo(ws, {
       type: 'ready',
       sessionId: this.sessionId,
       state: this.state,
@@ -225,14 +248,45 @@ class PtySession {
       ws.send(replay, { binary: true });
     }
 
+    const queued = this.attachLiveQueue;
+    this.attachLiveQueue = [];
+    this.attachingWs = null;
+    this.activeWs = ws;
+
+    for (const chunk of queued) {
+      if (ws.readyState !== WebSocket.OPEN) break;
+      ws.send(chunk, { binary: true });
+    }
+
+    if (
+      this.activeWs === ws &&
+      ws.readyState === WebSocket.OPEN &&
+      !this.socketPaused &&
+      ws.bufferedAmount >= PROTOCOL_LIMITS.SERVER_HIGH_WATER_BYTES
+    ) {
+      this.socketPaused = true;
+      this.syncPauseState();
+      this.startBufferPoll();
+    }
+
     if (this.state === 'exited') {
       this.sendJson({ type: 'exit', exitCode: this.exitCode });
     }
   }
 
   detach(ws: WebSocket): void {
-    if (this.activeWs !== ws) return;
-    this.activeWs = null;
+    const wasAttaching = this.attachingWs === ws;
+    const wasActive = this.activeWs === ws;
+    if (!wasAttaching && !wasActive) return;
+
+    if (wasAttaching) {
+      this.attachingWs = null;
+      this.attachLiveQueue = [];
+    }
+    if (wasActive) {
+      this.activeWs = null;
+    }
+
     this.clientPaused = false;
     this.socketPaused = false;
     this.syncPauseState();

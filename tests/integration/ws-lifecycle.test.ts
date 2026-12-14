@@ -95,4 +95,144 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     ws2.close();
     sessions.killSession(info.sessionId);
   });
+
+  it('delivers ready before any binary replay or live PTY output during concurrent streaming', async () => {
+    const noisyAdapter: PtyCliAdapter = {
+      id: 'claude',
+      supportsModelFlag: false,
+      supportsResume: false,
+      detectAvailability: async () => ({ available: true, version: 'mock' }),
+      buildPtyLaunchConfig: ({ cwd }) => ({
+        command: process.execPath,
+        args: [
+          '-e',
+          'let i = 0; const t = setInterval(() => { process.stdout.write("LINE_" + (++i) + "\\r\\n"); if (i >= 20) { clearInterval(t); setTimeout(() => process.exit(0), 200); } }, 5);',
+        ],
+        cwd,
+        env: { ...process.env } as Record<string, string>,
+      }),
+    };
+    sessions.registerAdapter(noisyAdapter);
+    const info = sessions.createSession('claude', process.cwd(), 80, 24);
+    const ticket = auth.issueWsTicket(info.sessionId);
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?sessionId=${info.sessionId}&ticket=${ticket}`, {
+      origin: `http://127.0.0.1:${port}`,
+    });
+
+    const events: Array<{ kind: 'json'; type: string } | { kind: 'binary'; text: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out waiting for PTY output')), 5000);
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) {
+          const text = Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data as ArrayBuffer).toString('utf8');
+          events.push({ kind: 'binary', text });
+          const combined = events
+            .filter((e): e is { kind: 'binary'; text: string } => e.kind === 'binary')
+            .map((e) => e.text)
+            .join('');
+          if (combined.includes('LINE_20')) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        } else {
+          const msg = JSON.parse(data.toString()) as { type: string };
+          events.push({ kind: 'json', type: msg.type });
+        }
+      });
+    });
+
+    const firstReadyIdx = events.findIndex((e) => e.kind === 'json' && e.type === 'ready');
+    const firstBinaryIdx = events.findIndex((e) => e.kind === 'binary');
+    expect(firstReadyIdx).toBe(0);
+    expect(firstBinaryIdx).toBeGreaterThan(firstReadyIdx);
+
+    const combinedText = events
+      .filter((e): e is { kind: 'binary'; text: string } => e.kind === 'binary')
+      .map((e) => e.text)
+      .join('');
+    expect(combinedText).toContain('LINE_1');
+    expect(combinedText).toContain('LINE_20');
+
+    ws.close();
+    sessions.killSession(info.sessionId);
+  });
+
+  it('handles ws2 takeover cleanly while ws1 is mid-attach (snapshotAsync)', async () => {
+    const streamingAdapter: PtyCliAdapter = {
+      id: 'claude',
+      supportsModelFlag: false,
+      supportsResume: false,
+      detectAvailability: async () => ({ available: true, version: 'mock' }),
+      buildPtyLaunchConfig: ({ cwd }) => ({
+        command: process.execPath,
+        args: [
+          '-e',
+          'let i = 0; const t = setInterval(() => { process.stdout.write("TAKEOVER_LINE_" + (++i) + "\\r\\n"); if (i >= 15) { clearInterval(t); setTimeout(() => process.exit(0), 300); } }, 10);',
+        ],
+        cwd,
+        env: { ...process.env } as Record<string, string>,
+      }),
+    };
+    sessions.registerAdapter(streamingAdapter);
+    const info = sessions.createSession('claude', process.cwd(), 80, 24);
+
+    const ticket1 = auth.issueWsTicket(info.sessionId);
+    const ticket2 = auth.issueWsTicket(info.sessionId);
+
+    // Open ws1 and immediately open ws2 as soon as ws1 upgrades (mid-snapshotAsync)
+    const ws1 = new WebSocket(`ws://127.0.0.1:${port}/ws?sessionId=${info.sessionId}&ticket=${ticket1}`, {
+      origin: `http://127.0.0.1:${port}`,
+    });
+
+    const ws1Closed = new Promise<number>((resolve) => {
+      ws1.on('close', (code) => resolve(code));
+    });
+
+    const ws2 = await new Promise<WebSocket>((resolve) => {
+      ws1.once('open', () => {
+        const second = new WebSocket(`ws://127.0.0.1:${port}/ws?sessionId=${info.sessionId}&ticket=${ticket2}`, {
+          origin: `http://127.0.0.1:${port}`,
+        });
+        resolve(second);
+      });
+    });
+
+    const ws2Events: Array<{ kind: 'json'; type: string } | { kind: 'binary'; text: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Timed out waiting for ws2 output')), 5000);
+      ws2.on('message', (data, isBinary) => {
+        if (isBinary) {
+          const text = Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data as ArrayBuffer).toString('utf8');
+          ws2Events.push({ kind: 'binary', text });
+          const combined = ws2Events
+            .filter((e): e is { kind: 'binary'; text: string } => e.kind === 'binary')
+            .map((e) => e.text)
+            .join('');
+          if (combined.includes('TAKEOVER_LINE_15')) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        } else {
+          const msg = JSON.parse(data.toString()) as { type: string };
+          ws2Events.push({ kind: 'json', type: msg.type });
+        }
+      });
+    });
+
+    expect(await ws1Closed).toBe(WS_CLOSE_CODES.TAKEN_OVER);
+    const readyIdx = ws2Events.findIndex((e) => e.kind === 'json' && e.type === 'ready');
+    const firstBinIdx = ws2Events.findIndex((e) => e.kind === 'binary');
+    expect(readyIdx).toBe(0);
+    expect(firstBinIdx).toBeGreaterThan(readyIdx);
+
+    const combinedText = ws2Events
+      .filter((e): e is { kind: 'binary'; text: string } => e.kind === 'binary')
+      .map((e) => e.text)
+      .join('');
+    expect(combinedText).toContain('TAKEOVER_LINE_15');
+
+    ws2.close();
+    sessions.killSession(info.sessionId);
+  });
 });
