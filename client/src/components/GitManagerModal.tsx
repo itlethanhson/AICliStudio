@@ -3,6 +3,7 @@ import {
   api,
   type GitBranchItem,
   type GitDaySchedule,
+  type GitHubPullRequestItem,
   type GitHubRepoItem,
   type GitScheduleMode,
   type GitScheduleStatusView,
@@ -45,7 +46,14 @@ export function GitManagerModal({
   onSelectWorkspace,
   onClose,
 }: GitManagerModalProps) {
-  const [tab, setTab] = useState<'identity' | 'branches' | 'repos' | 'schedule'>('identity');
+  const [tab, setTab] = useState<'identity' | 'branches' | 'prs' | 'repos' | 'schedule'>('identity');
+  const [prs, setPrs] = useState<GitHubPullRequestItem[]>([]);
+  const [prsAvailable, setPrsAvailable] = useState(true);
+  const [prsLoaded, setPrsLoaded] = useState(false);
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prBase, setPrBase] = useState('main');
+  const [prDraft, setPrDraft] = useState(false);
   const [scheduleStatus, setScheduleStatus] = useState<GitScheduleStatusView | null>(null);
   const [schedEnabled, setSchedEnabled] = useState(false);
   const [schedMode, setSchedMode] = useState<GitScheduleMode>('confirm');
@@ -435,6 +443,25 @@ export function GitManagerModal({
           </button>
           <button
             type="button"
+            className={`btn btn-icon-mini ${tab === 'prs' ? 'btn-primary' : ''}`}
+            onClick={() => {
+              setTab('prs');
+              if (!prsLoaded && workspacePath) {
+                setPrsLoaded(true);
+                void api
+                  .listGitHubPrs(workspacePath)
+                  .then((res) => {
+                    setPrsAvailable(res.available);
+                    setPrs(res.prs);
+                  })
+                  .catch(() => setPrsAvailable(false));
+              }
+            }}
+          >
+            Pull Requests {prsLoaded ? `(${prs.length})` : ''}
+          </button>
+          <button
+            type="button"
             className={`btn btn-icon-mini ${tab === 'repos' ? 'btn-primary' : ''}`}
             onClick={() => setTab('repos')}
           >
@@ -680,6 +707,204 @@ export function GitManagerModal({
                     </div>
                   </div>
                 ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'prs' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="git-mgr-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  Tạo Pull Request từ nhánh hiện tại ({currentBranch || 'HEAD'})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      const s = await api.summarizePrBranch(workspacePath, prBase || 'main');
+                      setPrTitle(s.title);
+                      setPrBody(s.body);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Tự điền từ Commits
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={prTitle}
+                  onChange={(e) => setPrTitle(e.target.value)}
+                  placeholder="Tiêu đề Pull Request..."
+                />
+                <input
+                  className="input"
+                  style={{ width: 110 }}
+                  value={prBase}
+                  onChange={(e) => setPrBase(e.target.value)}
+                  placeholder="Base (main)"
+                />
+              </div>
+              <textarea
+                className="input"
+                rows={3}
+                style={{ marginTop: 6, resize: 'vertical', fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
+                value={prBody}
+                onChange={(e) => setPrBody(e.target.value)}
+                placeholder="Mô tả thay đổi (tùy chọn)..."
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)' }}>
+                  <input type="checkbox" checked={prDraft} onChange={(e) => setPrDraft(e.target.checked)} />
+                  <span>Tạo dạng Draft PR</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon-mini"
+                  disabled={busy || !prTitle.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setStatusMsg(null);
+                    try {
+                      const res = await api.createGitHubPr(workspacePath, {
+                        title: prTitle,
+                        body: prBody,
+                        base: prBase || 'main',
+                        draft: prDraft,
+                      });
+                      setStatusMsg(res.url ? `Đã tạo PR: ${res.url}` : res.output);
+                      setPrTitle('');
+                      setPrBody('');
+                      const listRes = await api.listGitHubPrs(workspacePath);
+                      setPrsAvailable(listRes.available);
+                      setPrs(listRes.prs);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Tạo Pull Request
+                </button>
+              </div>
+            </div>
+
+            <div className="git-mgr-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>Pull Requests đang mở ({prs.length})</span>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      const res = await api.listGitHubPrs(workspacePath);
+                      setPrsAvailable(res.available);
+                      setPrs(res.prs);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <RefreshIcon size={11} />
+                  <span>Làm mới</span>
+                </button>
+              </div>
+              {!prsAvailable ? (
+                <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6 }}>
+                  Chưa kết nối GitHub CLI (`gh auth login`) hoặc repo chưa gắn remote GitHub.
+                </div>
+              ) : prs.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6 }}>
+                  Không có Pull Request nào đang mở.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, maxHeight: 230, overflowY: 'auto' }}>
+                  {prs.map((pr) => (
+                    <div key={pr.number} className="git-branch-row" style={{ alignItems: 'center' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ color: '#34d399', fontFamily: 'var(--font-mono)' }}>#{pr.number}</span>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pr.title}</span>
+                          {pr.isDraft && <span className="statusbar-pill">DRAFT</span>}
+                          {pr.mergeable === 'CONFLICTING' && <span className="statusbar-pill warn">CONFLICT</span>}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {pr.headRefName} → {pr.baseRefName}
+                          {pr.author?.login ? ` · @${pr.author.login}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setErr(null);
+                            try {
+                              const res = await api.checkoutGitHubPr(workspacePath, pr.number);
+                              setStatusMsg(res.output);
+                              await loadAll();
+                            } catch (e) {
+                              setErr(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Checkout
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-icon-mini"
+                          disabled={busy || pr.mergeable === 'CONFLICTING'}
+                          onClick={async () => {
+                            setBusy(true);
+                            setErr(null);
+                            try {
+                              const res = await api.mergeGitHubPr(workspacePath, pr.number, 'squash');
+                              setStatusMsg(res.output);
+                              const listRes = await api.listGitHubPrs(workspacePath);
+                              setPrs(listRes.prs);
+                              await loadAll();
+                            } catch (e) {
+                              setErr(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Merge
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          onClick={() => window.open(pr.url, '_blank', 'noopener,noreferrer')}
+                        >
+                          Mở
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

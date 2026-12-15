@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
 import { FilePickerPopover } from './FilePickerPopover';
-import { CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SendIcon, SettingsIcon, SparklesIcon, SquareIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
+import { CheckIcon, CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, SearchIcon, SendIcon, SettingsIcon, SparklesIcon, SquareIcon, TrashIcon, UndoIcon, XIcon } from './Icons';
 
 interface AttachedImage {
   relativePath: string;
@@ -51,6 +51,7 @@ interface QuickBarConfig {
   showPinnedPrompts: boolean;
   showAiStatus: boolean;
   showBellToggle: boolean;
+  showVoiceButton: boolean;
   quickReplies: QuickReplyItem[];
 }
 
@@ -60,6 +61,7 @@ const DEFAULT_QUICK_BAR_CONFIG: QuickBarConfig = {
   showPinnedPrompts: true,
   showAiStatus: true,
   showBellToggle: true,
+  showVoiceButton: true,
   quickReplies: [
     { id: 'qr-y', label: 'Đồng ý (y)', raw: 'y\r', enabled: true },
     { id: 'qr-n', label: 'Từ chối (n)', raw: 'n\r', enabled: true },
@@ -128,82 +130,144 @@ function enhancePromptText(raw: string): string {
   return lines.join('\n');
 }
 
+type GitPresetCategory = 'daily' | 'team' | 'tools' | 'init';
+type GitPresetRisk = 'safe' | 'sync' | 'caution';
+
 interface GitPresetCommand {
+  category: GitPresetCategory;
   group: string;
   step?: string;
+  risk: GitPresetRisk;
   cmd: string;
   desc: string;
+}
+
+const GIT_CATEGORY_TABS: Array<{ id: 'all' | GitPresetCategory; label: string }> = [
+  { id: 'daily', label: 'Hằng ngày' },
+  { id: 'team', label: 'Làm việc nhóm' },
+  { id: 'tools', label: 'Xử lý nhanh' },
+  { id: 'init', label: 'Khởi tạo' },
+  { id: 'all', label: 'Tất cả' },
+];
+
+const GIT_RISK_META: Record<GitPresetRisk, { label: string; className: string }> = {
+  safe: { label: 'Đọc', className: 'is-safe' },
+  sync: { label: 'Đồng bộ', className: 'is-sync' },
+  caution: { label: 'Cẩn trọng', className: 'is-caution' },
+};
+
+function renderCmdWithPlaceholders(cmd: string): ReactNode {
+  const parts = cmd.split(/(<[^>]+>)/g);
+  return parts.map((part, idx) =>
+    part.startsWith('<') && part.endsWith('>') ? (
+      <span key={idx} className="git-arg-chip">
+        {part}
+      </span>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
 }
 
 const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
   // Nhóm 1: Đẩy dự án lần đầu lên Git (theo đúng thứ tự 1 -> 5)
   {
+    category: 'init',
     group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
     step: 'B1',
+    risk: 'safe',
     cmd: 'git init',
     desc: 'Bước 1: Khởi tạo Git trong thư mục gốc dự án (nhớ tạo .gitignore trước)',
   },
   {
+    category: 'init',
     group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
     step: 'B2',
+    risk: 'safe',
     cmd: 'git status -s',
     desc: 'Bước 2: Kiểm tra danh sách file sẽ commit (tránh dính node_modules, .env)',
   },
   {
+    category: 'init',
     group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
     step: 'B3',
+    risk: 'sync',
     cmd: 'git add . && git commit -m "Initial commit"',
     desc: 'Bước 3: Thêm toàn bộ code sạch và tạo commit đầu tiên',
   },
   {
+    category: 'init',
     group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
     step: 'B4',
+    risk: 'sync',
     cmd: 'git branch -M main && git remote add origin <URL_REPO>',
     desc: 'Bước 4: Đổi nhánh mặc định thành main và gắn link repo GitHub/GitLab',
   },
   {
+    category: 'init',
     group: '1. Đẩy dự án lần đầu (Theo thứ tự 1 → 5)',
     step: 'B5',
+    risk: 'sync',
     cmd: 'git push -u origin main',
     desc: 'Bước 5: Đẩy toàn bộ code lên Git lần đầu và lưu tracking nhánh main',
   },
 
   // Nhóm 2: Đẩy code những lần sau (khi đã push 1 lần rồi)
   {
+    category: 'daily',
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
     step: 'B1',
+    risk: 'safe',
     cmd: 'git status -s',
     desc: 'Bước 1: Xem nhanh các file vừa chỉnh sửa hoặc mới thêm',
   },
   {
+    category: 'daily',
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
     step: 'B2',
+    risk: 'sync',
     cmd: 'git pull --rebase --autostash',
     desc: 'Bước 2 (khi làm nhiều máy): Tự cất tạm file đang sửa, kéo code mới từ GitHub rồi khôi phục lại — tránh lỗi chưa commit',
   },
   {
+    category: 'daily',
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
     step: 'B3',
+    risk: 'sync',
     cmd: 'git add . && git commit -m "chore: update"',
     desc: 'Bước 3: Đóng gói toàn bộ thay đổi mới thành commit (sửa lại mô tả nếu muốn)',
   },
   {
+    category: 'daily',
     group: '2. Cập nhật hằng ngày (Đã đẩy 1 lần rồi)',
     step: 'B4',
+    risk: 'sync',
     cmd: 'git push',
     desc: 'Bước 4: Đẩy commit mới lên GitHub/GitLab',
   },
 
   // Nhóm 3: Kiểm tra & Xử lý nhanh
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git diff --stat', desc: 'Thống kê file & số dòng đã thay đổi' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git log -10 --oneline --graph', desc: 'Xem 10 commit gần nhất dạng cây' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git remote -v', desc: 'Kiểm tra địa chỉ remote GitHub/GitLab đang gắn' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git checkout -b feat/', desc: 'Tạo và chuyển sang nhánh tính năng mới' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash push -m "wip"', desc: 'Cất tạm các thay đổi chưa commit' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git stash pop', desc: 'Khôi phục lại thay đổi vừa cất bằng stash' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git rebase --continue', desc: 'Khi bị conflict lúc pull/rebase: dùng sau khi đã sửa xong xung đột và git add để đi tiếp' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git rebase --abort', desc: 'Khi bị conflict lúc pull/rebase: hủy bỏ quá trình rebase để quay lại trạng thái an toàn trước đó' },
-  { group: '3. Kiểm tra & Xử lý nhanh', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'safe', cmd: 'git diff --stat', desc: 'Thống kê file & số dòng đã thay đổi' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'safe', cmd: 'git log -10 --oneline --graph', desc: 'Xem 10 commit gần nhất dạng cây' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'safe', cmd: 'git remote -v', desc: 'Kiểm tra địa chỉ remote GitHub/GitLab đang gắn' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git checkout -b feat/<ten-nhanh>', desc: 'Tạo và chuyển sang nhánh tính năng mới' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git stash push -m "wip"', desc: 'Cất tạm các thay đổi chưa commit' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git stash pop', desc: 'Khôi phục lại thay đổi vừa cất bằng stash' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git rebase --continue', desc: 'Khi bị conflict lúc pull/rebase: dùng sau khi đã sửa xong xung đột và git add để đi tiếp' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'caution', cmd: 'git rebase --abort', desc: 'Khi bị conflict lúc pull/rebase: hủy bỏ quá trình rebase để quay lại trạng thái an toàn trước đó' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'caution', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất' },
+
+  // Nhóm 4: Làm việc nhóm (2+ người, Branch & Merge/PR)
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git fetch --all --prune', desc: 'Cập nhật toàn bộ nhánh mới và dọn nhánh đồng đội đã xóa trên remote' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git branch -a', desc: 'Xem tất cả nhánh local và remote của cả nhóm' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git switch <ten-nhanh>', desc: 'Chuyển sang nhánh của mình hoặc nhánh đồng đội để test/review' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git push -u origin HEAD', desc: 'Đẩy nhánh hiện tại (feat/...) lên GitHub để tạo Pull Request cho nhóm review' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git merge origin/main', desc: 'Gộp code mới nhất từ main vào nhánh hiện tại (an toàn khi làm chung nhánh)' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git diff --name-only --diff-filter=U', desc: 'Liệt kê nhanh các file đang bị conflict cần sửa khi merge/rebase' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git merge --abort', desc: 'Hủy bỏ quá trình merge đang bị conflict để quay lại trạng thái trước đó' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git log --oneline origin/main..HEAD', desc: 'Xem các commit chỉ có trên nhánh mình mà chưa gộp vào main' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git revert <commit_id>', desc: 'Hoàn tác an toàn một commit đã push lên nhánh chung mà không phá lịch sử nhóm' },
+  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git branch -d <ten-nhanh>', desc: 'Xóa nhánh tính năng local sau khi đã merge xong vào main' },
 ];
 
 function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: string[]): T[] {
@@ -401,6 +465,7 @@ export function SmartPromptComposer({
         showPinnedPrompts: parsed.showPinnedPrompts !== false,
         showAiStatus: parsed.showAiStatus !== false,
         showBellToggle: parsed.showBellToggle !== false,
+        showVoiceButton: parsed.showVoiceButton !== false,
         quickReplies: Array.isArray(parsed.quickReplies)
           ? parsed.quickReplies
           : DEFAULT_QUICK_BAR_CONFIG.quickReplies,
@@ -659,6 +724,9 @@ export function SmartPromptComposer({
     durationMs: number;
   } | null>(null);
   const [gitCopied, setGitCopied] = useState(false);
+  const [gitCategory, setGitCategory] = useState<'all' | GitPresetCategory>('daily');
+  const [gitFilterQuery, setGitFilterQuery] = useState('');
+  const [copiedGitCmd, setCopiedGitCmd] = useState<string | null>(null);
   const [gitPanelWidth, setGitPanelWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('aiclistudio_git_panel_width'));
@@ -1347,6 +1415,39 @@ export function SmartPromptComposer({
 
           {popoverTab === 'git' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="git-quick-bar">
+                <button
+                  type="button"
+                  className="git-quick-btn"
+                  disabled={gitShellRunning}
+                  onClick={() => void runGitShellCommand('git status -s')}
+                  title="Kiểm tra nhanh trạng thái file (0 token)"
+                >
+                  <PlayIcon size={10} />
+                  <span>Status</span>
+                </button>
+                <button
+                  type="button"
+                  className="git-quick-btn"
+                  disabled={gitShellRunning}
+                  onClick={() => void runGitShellCommand('git pull --rebase --autostash')}
+                  title="Kéo code mới an toàn (tự stash file đang sửa)"
+                >
+                  <PlayIcon size={10} />
+                  <span>Pull an toàn</span>
+                </button>
+                <button
+                  type="button"
+                  className="git-quick-btn"
+                  disabled={gitShellRunning}
+                  onClick={() => void runGitShellCommand('git fetch --all --prune')}
+                  title="Cập nhật danh sách nhánh của cả nhóm"
+                >
+                  <PlayIcon size={10} />
+                  <span>Fetch nhóm</span>
+                </button>
+              </div>
+
               <div className="git-shell-bar">
                 <input
                   ref={gitShellInputRef}
@@ -1373,75 +1474,194 @@ export function SmartPromptComposer({
                 </button>
               </div>
 
-              {Array.from(new Set(GIT_PRESET_COMMANDS.map((g) => g.group))).map((group) => (
-                <div key={group}>
-                  <div className="snippet-section-title">{group}</div>
-                  <div className="snippet-list">
-                    {GIT_PRESET_COMMANDS.filter((g) => g.group === group).map((g) => (
-                      <div key={`${group}-${g.cmd}`} className="snippet-row">
-                        <button
-                          type="button"
-                          className="snippet-pick"
-                          onMouseEnter={(e) =>
-                            showHoverTip(
-                              e.currentTarget,
-                              g.cmd,
-                              g.desc,
-                              'Click: nạp vào ô Shell & Composer · Nút Shell: chạy ngay (0 token)'
-                            )
-                          }
-                          onMouseLeave={() => setHoveredTip(null)}
-                          onClick={() => {
-                            setHoveredTip(null);
-                            setGitShellCmd(g.cmd);
-                            setText(g.cmd);
-                            gitShellInputRef.current?.focus();
-                          }}
-                        >
-                          <span style={{ fontWeight: 600, fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>
-                            {g.step ? (
-                              <span style={{ color: 'var(--accent-emerald, #34d399)', marginRight: 6 }}>{g.step}</span>
-                            ) : null}
-                            {g.cmd}
-                          </span>
-                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{g.desc}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-icon-mini"
-                          disabled={gitShellRunning}
-                          onMouseEnter={(e) =>
-                            showHoverTip(e.currentTarget, g.cmd, `Chạy trực tiếp trên Shell (0 token AI): ${g.cmd}`)
-                          }
-                          onMouseLeave={() => setHoveredTip(null)}
-                          onClick={() => void runGitShellCommand(g.cmd)}
-                          title="Chạy Shell trực tiếp"
-                        >
-                          <PlayIcon size={10} />
-                          <span>Shell</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-icon-mini"
-                          disabled={disabled}
-                          onMouseEnter={(e) =>
-                            showHoverTip(e.currentTarget, g.cmd, `Gửi lệnh này vào Terminal AI CLI: ${g.cmd}`)
-                          }
-                          onMouseLeave={() => setHoveredTip(null)}
-                          onClick={() => {
-                            setHoveredTip(null);
-                            onSendToTerminal(g.cmd);
-                            setShowSnippets(false);
-                          }}
-                          title="Gửi cho AI CLI"
-                        >
-                          <SendIcon size={11} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+              <div className="git-filter-toolbar">
+                <div className="git-category-pills">
+                  {GIT_CATEGORY_TABS.map((cat) => {
+                    const count =
+                      cat.id === 'all'
+                        ? GIT_PRESET_COMMANDS.length
+                        : GIT_PRESET_COMMANDS.filter((g) => g.category === cat.id).length;
+                    const active = !gitFilterQuery.trim() && gitCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`git-cat-pill ${active ? 'active' : ''}`}
+                        onClick={() => {
+                          setGitCategory(cat.id);
+                          setGitFilterQuery('');
+                        }}
+                      >
+                        <span>{cat.label}</span>
+                        <span className="git-cat-count">{count}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-              ))}
+                <div className="git-search-wrap">
+                  <SearchIcon size={11} />
+                  <input
+                    className="git-search-input"
+                    value={gitFilterQuery}
+                    onChange={(e) => setGitFilterQuery(e.target.value)}
+                    placeholder="Lọc lệnh..."
+                  />
+                  {gitFilterQuery && (
+                    <button
+                      type="button"
+                      className="git-search-clear"
+                      onClick={() => setGitFilterQuery('')}
+                      title="Xóa bộ lọc"
+                    >
+                      <XIcon size={10} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const q = gitFilterQuery.trim().toLowerCase();
+                const visibleCmds = GIT_PRESET_COMMANDS.filter((g) => {
+                  if (q) {
+                    return g.cmd.toLowerCase().includes(q) || g.desc.toLowerCase().includes(q) || g.group.toLowerCase().includes(q);
+                  }
+                  return gitCategory === 'all' || g.category === gitCategory;
+                });
+
+                const loadCommand = (cmd: string, notifyPlaceholder = false) => {
+                  setHoveredTip(null);
+                  setGitShellCmd(cmd);
+                  setText(cmd);
+                  const phMatch = /<[^>]+>/.exec(cmd);
+                  window.setTimeout(() => {
+                    const inputEl = gitShellInputRef.current;
+                    if (!inputEl) return;
+                    inputEl.focus();
+                    if (phMatch) {
+                      inputEl.setSelectionRange(phMatch.index, phMatch.index + phMatch[0].length);
+                    }
+                  }, 0);
+                  if (notifyPlaceholder && phMatch) {
+                    setLocalNotice(`Hãy nhập giá trị thay cho ${phMatch[0]} rồi bấm Chạy Shell`);
+                    window.setTimeout(() => setLocalNotice(null), 3200);
+                  }
+                };
+
+                if (visibleCmds.length === 0) {
+                  return (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-dim)', padding: '10px 4px', textAlign: 'center' }}>
+                      Không tìm thấy lệnh Git nào khớp "{gitFilterQuery}".
+                    </div>
+                  );
+                }
+
+                const groups = Array.from(new Set(visibleCmds.map((g) => g.group)));
+                return groups.map((group) => (
+                  <div key={group}>
+                    <div className="snippet-section-title">{group}</div>
+                    <div className="git-cmd-list">
+                      {visibleCmds
+                        .filter((g) => g.group === group)
+                        .map((g) => {
+                          const riskMeta = GIT_RISK_META[g.risk];
+                          const hasPlaceholder = /<[^>]+>/.test(g.cmd);
+                          const isCopied = copiedGitCmd === g.cmd;
+                          return (
+                            <div key={`${group}-${g.cmd}`} className="git-cmd-card">
+                              <button
+                                type="button"
+                                className="git-cmd-main"
+                                onMouseEnter={(e) =>
+                                  showHoverTip(
+                                    e.currentTarget,
+                                    g.cmd,
+                                    g.desc,
+                                    hasPlaceholder
+                                      ? 'Click: nạp lệnh & bôi đen sẵn <tham số> để bạn gõ đè'
+                                      : 'Click: nạp vào ô Shell & Composer · Nút Shell: chạy ngay (0 token)'
+                                  )
+                                }
+                                onMouseLeave={() => setHoveredTip(null)}
+                                onClick={() => loadCommand(g.cmd)}
+                              >
+                                <div className="git-cmd-top">
+                                  <span className={`git-risk-badge ${riskMeta.className}`}>{riskMeta.label}</span>
+                                  {g.step && <span className="git-step-badge">{g.step}</span>}
+                                  <span className="git-cmd-code">{renderCmdWithPlaceholders(g.cmd)}</span>
+                                </div>
+                                <div className="git-cmd-desc">{g.desc}</div>
+                              </button>
+                              <div className="git-cmd-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-icon-mini"
+                                  disabled={gitShellRunning}
+                                  onMouseEnter={(e) =>
+                                    showHoverTip(
+                                      e.currentTarget,
+                                      g.cmd,
+                                      hasPlaceholder
+                                        ? `Lệnh có tham số: click để nạp và điền ${/<[^>]+>/.exec(g.cmd)?.[0] ?? '<...>'}`
+                                        : `Chạy trực tiếp trên Shell (0 token AI): ${g.cmd}`
+                                    )
+                                  }
+                                  onMouseLeave={() => setHoveredTip(null)}
+                                  onClick={() => {
+                                    if (hasPlaceholder) {
+                                      loadCommand(g.cmd, true);
+                                    } else {
+                                      void runGitShellCommand(g.cmd);
+                                    }
+                                  }}
+                                  title={hasPlaceholder ? 'Nạp để điền tham số trước khi chạy' : 'Chạy Shell trực tiếp'}
+                                >
+                                  <PlayIcon size={10} />
+                                  <span>{hasPlaceholder ? 'Điền' : 'Chạy'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-icon-mini"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(g.cmd).catch(() => {});
+                                    setCopiedGitCmd(g.cmd);
+                                    window.setTimeout(() => setCopiedGitCmd((prev) => (prev === g.cmd ? null : prev)), 1400);
+                                  }}
+                                  title="Copy lệnh"
+                                >
+                                  {isCopied ? (
+                                    <CheckIcon size={11} />
+                                  ) : (
+                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                    </svg>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-icon-mini"
+                                  disabled={disabled}
+                                  onMouseEnter={(e) =>
+                                    showHoverTip(e.currentTarget, g.cmd, `Gửi lệnh này vào Terminal AI CLI: ${g.cmd}`)
+                                  }
+                                  onMouseLeave={() => setHoveredTip(null)}
+                                  onClick={() => {
+                                    setHoveredTip(null);
+                                    onSendToTerminal(g.cmd);
+                                    setShowSnippets(false);
+                                  }}
+                                  title="Gửi cho AI CLI"
+                                >
+                                  <SendIcon size={11} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ));
+              })()}
             </div>
           ) : (
             <>
@@ -1970,6 +2190,41 @@ export function SmartPromptComposer({
               <span>Prompt</span>
             </button>
           )}
+          <button
+            type="button"
+            className="composer-chip composer-chip-icon"
+            disabled={disabled || !text.trim()}
+            title="Xóa xuống dòng & khoảng trắng thừa — gom thành 1 dòng"
+            aria-label="Gom 1 dòng"
+            onClick={() => {
+              setText((prev) => prev.replace(/\s+/g, ' ').trim());
+              textareaRef.current?.focus();
+            }}
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 22v-6" />
+              <path d="M12 8V2" />
+              <path d="M4 12H2" />
+              <path d="M10 12H8" />
+              <path d="M16 12h-2" />
+              <path d="M22 12h-2" />
+              <path d="m15 19-3-3-3 3" />
+              <path d="m15 5-3 3-3-3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="composer-chip composer-chip-icon"
+            disabled={disabled || !text.trim()}
+            title="Chuẩn hóa / làm gọn prompt rõ ràng hơn"
+            aria-label="Chuẩn hóa prompt"
+            onClick={() => {
+              setText((prev) => enhancePromptText(prev));
+              textareaRef.current?.focus();
+            }}
+          >
+            <SparklesIcon size={11} />
+          </button>
           {quickBarConfig.showPinnedPrompts &&
             pinnedPrompts
               .filter((pin) => pin.enabled !== false)
@@ -1994,7 +2249,7 @@ export function SmartPromptComposer({
           {quickBarConfig.showAiStatus && (
             <span className={`composer-ai-state ${isAiStreaming ? 'streaming' : ''}`}>
               <span className={`status-dot ${isAiStreaming ? 'pulse green' : ''}`} />
-              {isAiStreaming ? 'AI đang chạy' : 'Sẵn sàng'}
+              {isAiStreaming ? 'AI running' : 'Sẵn sàng'}
             </span>
           )}
           {quickBarConfig.showBellToggle && (
@@ -2104,7 +2359,7 @@ export function SmartPromptComposer({
                       saveQuickBarConfig((prev) => ({ ...prev, showAiStatus: e.target.checked }))
                     }
                   />
-                  <span>Hiện chữ trạng thái (AI đang chạy / Sẵn sàng)</span>
+                  <span>Hiện chữ trạng thái (AI running / Sẵn sàng)</span>
                 </label>
                 <label className="composer-quick-config-check">
                   <input
@@ -2115,6 +2370,16 @@ export function SmartPromptComposer({
                     }
                   />
                   <span>Hiện nút chuông thông báo</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={quickBarConfig.showVoiceButton !== false}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, showVoiceButton: e.target.checked }))
+                    }
+                  />
+                  <span>Hiện nút giọng nói (Voice)</span>
                 </label>
                 {quickBarConfig.quickReplies.map((qr) => (
                   <div key={qr.id} className="composer-quick-config-row">
@@ -2623,41 +2888,6 @@ export function SmartPromptComposer({
             </button>
           )}
 
-          {(text.length > 0 || images.length > 0) && (
-            <button
-              type="button"
-              className="composer-icon-pill"
-              disabled={disabled}
-              title="Xóa nhanh toàn bộ nội dung ô prompt"
-              aria-label="Xóa nhanh ô prompt"
-              onClick={() => {
-                setText('');
-                setImages([]);
-                setFileQuery(null);
-                setSlashQuery(null);
-                textareaRef.current?.focus();
-              }}
-            >
-              <TrashIcon size={13} />
-            </button>
-          )}
-
-          {text.trim().length > 0 && (
-            <button
-              type="button"
-              className="composer-icon-pill"
-              disabled={disabled}
-              title="Chuẩn hóa / làm gọn prompt rõ ràng hơn"
-              aria-label="Chuẩn hóa prompt"
-              onClick={() => {
-                setText((prev) => enhancePromptText(prev));
-                textareaRef.current?.focus();
-              }}
-            >
-              <SparklesIcon size={13} />
-            </button>
-          )}
-
           {sessionConfigContent && (
             <div className="composer-config-wrap" ref={configMenuRef}>
               <button
@@ -2677,20 +2907,22 @@ export function SmartPromptComposer({
             </div>
           )}
 
-          <button
-            type="button"
-            className={`composer-icon-pill ${isListening ? 'voice-active' : ''}`}
-            disabled={disabled}
-            title={isListening ? 'Đang nghe giọng nói... (Bấm để dừng)' : 'Nhập prompt bằng giọng nói (Voice)'}
-            aria-label={isListening ? 'Dừng nhận diện giọng nói' : 'Bật nhận diện giọng nói'}
-            onClick={toggleVoiceRecognition}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-              <line x1="12" x2="12" y1="19" y2="22" />
-            </svg>
-          </button>
+          {quickBarConfig.showVoiceButton !== false && (
+            <button
+              type="button"
+              className={`composer-icon-pill ${isListening ? 'voice-active' : ''}`}
+              disabled={disabled}
+              title={isListening ? 'Đang nghe giọng nói... (Bấm để dừng)' : 'Nhập prompt bằng giọng nói (Voice)'}
+              aria-label={isListening ? 'Dừng nhận diện giọng nói' : 'Bật nhận diện giọng nói'}
+              onClick={toggleVoiceRecognition}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" x2="12" y1="19" y2="22" />
+              </svg>
+            </button>
+          )}
 
           <button
             type="button"

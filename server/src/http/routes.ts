@@ -80,20 +80,27 @@ import {
 } from '../services/mcpService.js';
 import { execGitCommandInWorkspace, execSafeShellInWorkspace } from '../services/gitExecService.js';
 import {
+  checkoutGitHubPullRequest,
   cloneGitRepo,
   createGitBranch,
+  createGitHubPullRequest,
   createGitHubRepo,
   deleteGitBranch,
   deleteGitHubRepo,
   getGitIdentityAndRemote,
+  getGitSyncStatus,
   initGitRepoWithGitignore,
   listGitBranches,
+  listGitHubPullRequests,
   listGitHubRepos,
   listManagedRepos,
   mergeGitBranch,
+  mergeGitHubPullRequest,
   pushGitBranch,
+  runGitSyncAction,
   saveGitIdentity,
   saveGitRemote,
+  summarizeBranchForPr,
   switchGitBranch,
   testGitRemoteConnection,
 } from '../services/gitManagerService.js';
@@ -1715,6 +1722,111 @@ export function createApiRouter(deps: {
     }
     try {
       res.json(await pushGitBranch(workspace, deps.guard, name));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/sync-status', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace : '';
+    const doFetch = req.query.fetch === '1' || req.query.fetch === 'true';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await getGitSyncStatus(workspace, deps.guard, doFetch));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/sync-action', async (req, res) => {
+    const { workspace, action } = (req.body ?? {}) as {
+      workspace?: string;
+      action?: 'fetch' | 'pull' | 'push';
+    };
+    if (!workspace || (action !== 'fetch' && action !== 'pull' && action !== 'push')) {
+      res.status(400).json({ error: 'MISSING_OR_INVALID_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await runGitSyncAction(workspace, deps.guard, action));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/prs', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await listGitHubPullRequests(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/prs/summary', async (req, res) => {
+    const { workspace, base } = (req.body ?? {}) as { workspace?: string; base?: string };
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await summarizeBranchForPr(workspace, deps.guard, base));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/prs/create', async (req, res) => {
+    const { workspace, title, body, base, draft } = (req.body ?? {}) as {
+      workspace?: string;
+      title?: string;
+      body?: string;
+      base?: string;
+      draft?: boolean;
+    };
+    if (!workspace || !title) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await createGitHubPullRequest(workspace, deps.guard, { title, body, base, draft }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/prs/checkout', async (req, res) => {
+    const { workspace, number } = (req.body ?? {}) as { workspace?: string; number?: number };
+    if (!workspace || typeof number !== 'number') {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await checkoutGitHubPullRequest(workspace, deps.guard, number));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/prs/merge', async (req, res) => {
+    const { workspace, number, method } = (req.body ?? {}) as {
+      workspace?: string;
+      number?: number;
+      method?: 'merge' | 'squash' | 'rebase';
+    };
+    if (!workspace || typeof number !== 'number') {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await mergeGitHubPullRequest(workspace, deps.guard, number, method ?? 'squash'));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

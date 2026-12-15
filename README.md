@@ -224,6 +224,8 @@ flowchart TD
 | **Memory** | `GET /api/context`, `PUT /api/context/memory`, `PUT /api/context/settings`, `GET/DELETE /api/context/history/:sessionId` | Quản lý bộ nhớ dự án & lịch sử lệnh |
 | **IDE & Git Diff** | `GET /api/ide/tree`, `GET /api/ide/file`, `PUT /api/ide/file` | Duyệt cây thư mục, đọc & lưu file trong workspace |
 | | `GET /api/ide/git/changes`, `GET /api/ide/git/diff` | Lấy danh sách file thay đổi & nội dung so sánh Diff |
+| **Git Sync & PR** | `GET /api/git/sync-status`, `POST /api/git/sync-action` | Kiểm tra `↑ Ahead / ↓ Behind` & `fetch` / `pull` / `push` nhanh 1-click |
+| | `GET /api/git/prs`, `POST /api/git/prs/{summary,create,checkout,merge}` | Tạo PR (tự điền từ commits), xem/checkout/merge PR qua `gh` CLI |
 | **System** | `POST /api/ws-ticket`, `POST /api/shutdown` | Cấp vé kết nối WebSocket & tắt server an toàn |
 
 ---

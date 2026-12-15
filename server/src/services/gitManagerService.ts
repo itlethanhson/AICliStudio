@@ -643,3 +643,280 @@ export async function deleteGitHubRepo(nameWithOwner: string): Promise<{ ok: boo
     throw new Error(detail.trim() || `Không thể xóa repository ${target}.`);
   }
 }
+
+export interface GitSyncStatus {
+  isGitRepo: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  dirtyCount: number;
+  hasRemote: boolean;
+  conflictFiles: string[];
+}
+
+export async function getGitSyncStatus(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  doFetch = false
+): Promise<GitSyncStatus> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  if (!(await detectIsGitRepo(root))) {
+    return {
+      isGitRepo: false,
+      branch: null,
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      hasRemote: false,
+      conflictFiles: [],
+    };
+  }
+
+  const remoteUrl = await runGit(root, ['remote', 'get-url', 'origin'], 4000).catch(() => '');
+  const hasRemote = Boolean(remoteUrl.trim());
+  if (doFetch && hasRemote) {
+    await runGit(root, ['fetch', '--prune'], 12_000).catch(() => '');
+  }
+
+  let branch = await runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD'], 4000).catch(() => '');
+  if (!branch) {
+    branch = await runGit(root, ['symbolic-ref', '--short', 'HEAD'], 4000).catch(() => '');
+  }
+
+  const statusOut = await runGit(root, ['status', '--porcelain'], 5000).catch(() => '');
+  const statusLines = statusOut ? statusOut.split(/\r?\n/).filter(Boolean) : [];
+  const conflictCodes = new Set(['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD']);
+  const conflictFiles = statusLines
+    .filter((line) => conflictCodes.has(line.slice(0, 2)))
+    .map((line) => line.slice(3).trim());
+
+  let ahead = 0;
+  let behind = 0;
+  if (hasRemote) {
+    let counts = await runGit(root, ['rev-list', '--left-right', '--count', '@{u}...HEAD'], 4000).catch(() => '');
+    if (!counts && branch) {
+      counts = await runGit(root, ['rev-list', '--left-right', '--count', `origin/${branch}...HEAD`], 4000).catch(() => '');
+    }
+    const parts = counts.trim().split(/\s+/);
+    if (parts.length === 2) {
+      behind = Number.parseInt(parts[0], 10) || 0;
+      ahead = Number.parseInt(parts[1], 10) || 0;
+    }
+  }
+
+  return {
+    isGitRepo: true,
+    branch: branch || null,
+    ahead,
+    behind,
+    dirtyCount: statusLines.length,
+    hasRemote,
+    conflictFiles,
+  };
+}
+
+export async function runGitSyncAction(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  action: 'fetch' | 'pull' | 'push'
+): Promise<{ ok: boolean; output: string; status: GitSyncStatus }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  let output = '';
+  if (action === 'fetch') {
+    output = await runGit(root, ['fetch', '--all', '--prune'], 30_000);
+  } else if (action === 'pull') {
+    output = await runGit(root, ['pull', '--rebase', '--autostash'], 45_000);
+  } else {
+    try {
+      output = await runGit(root, ['push'], 45_000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/has no upstream branch/i.test(msg)) {
+        output = await runGit(root, ['push', '-u', 'origin', 'HEAD'], 45_000);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  const status = await getGitSyncStatus(root, guard, false);
+  return {
+    ok: true,
+    output: output || `Đã ${action} thành công.`,
+    status,
+  };
+}
+
+export interface GitHubPullRequestItem {
+  number: number;
+  title: string;
+  url: string;
+  headRefName: string;
+  baseRefName: string;
+  isDraft: boolean;
+  mergeable: string;
+  updatedAt: string;
+  author?: { login?: string };
+}
+
+export async function listGitHubPullRequests(
+  workspaceRoot: string,
+  guard: WorkspaceGuard
+): Promise<{ available: boolean; prs: GitHubPullRequestItem[]; error?: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  try {
+    const { stdout } = await execFileAsync(
+      resolveGhBinary(),
+      [
+        'pr',
+        'list',
+        '--limit',
+        '30',
+        '--state',
+        'open',
+        '--json',
+        'number,title,url,headRefName,baseRefName,author,isDraft,mergeable,updatedAt',
+      ],
+      { cwd: root, timeout: 15_000, windowsHide: true }
+    );
+    const parsed = JSON.parse(stdout);
+    return {
+      available: true,
+      prs: Array.isArray(parsed) ? (parsed as GitHubPullRequestItem[]) : [],
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      available: false,
+      prs: [],
+      error: msg.slice(0, 240),
+    };
+  }
+}
+
+export async function summarizeBranchForPr(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  base = 'main'
+): Promise<{ title: string; body: string; branch: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+  const cleanBase = validateBranchName(base || 'main');
+
+  const branch =
+    (await runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD'], 4000).catch(() => '')) || 'HEAD';
+  let logOut = await runGit(root, ['log', '-n', '15', '--pretty=format:- %s (%h)', `${cleanBase}..HEAD`], 5000).catch(
+    () => ''
+  );
+  if (!logOut) {
+    logOut = await runGit(
+      root,
+      ['log', '-n', '15', '--pretty=format:- %s (%h)', `origin/${cleanBase}..HEAD`],
+      5000
+    ).catch(() => '');
+  }
+  if (!logOut) {
+    logOut = await runGit(root, ['log', '-n', '5', '--pretty=format:- %s (%h)'], 5000).catch(() => '');
+  }
+
+  let statOut = await runGit(root, ['diff', '--stat', `${cleanBase}...HEAD`], 5000).catch(() => '');
+  if (!statOut) {
+    statOut = await runGit(root, ['diff', '--stat', `origin/${cleanBase}...HEAD`], 5000).catch(() => '');
+  }
+
+  const firstCommit = logOut.split(/\r?\n/)[0]?.replace(/^-\s*/, '').replace(/\s*\([a-f0-9]+\)$/i, '') || '';
+  const title = firstCommit || `Merge ${branch} into ${cleanBase}`;
+  const sections: string[] = [];
+  if (logOut) sections.push(`## Thay đổi chính\n${logOut}`);
+  if (statOut) sections.push(`## Thống kê file\n\`\`\`\n${statOut}\n\`\`\``);
+  return {
+    title: title.slice(0, 120),
+    body: sections.join('\n\n') || `Cập nhật từ nhánh \`${branch}\`.`,
+    branch,
+  };
+}
+
+export async function createGitHubPullRequest(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  options: { title: string; body?: string; base?: string; draft?: boolean }
+): Promise<{ ok: boolean; url: string; output: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  const title = (options.title || '').trim().slice(0, 160);
+  if (!title) throw new Error('MISSING_PR_TITLE: Cần nhập tiêu đề Pull Request.');
+
+  // Ensure current branch is pushed to origin before gh pr create
+  await runGit(root, ['push', '-u', 'origin', 'HEAD'], 45_000).catch(() => '');
+
+  const args = ['pr', 'create', '--title', title, '--body', (options.body || '').trim() || title];
+  if (options.base?.trim()) {
+    args.push('--base', validateBranchName(options.base.trim()));
+  }
+  if (options.draft) {
+    args.push('--draft');
+  }
+
+  const { stdout, stderr } = await execFileAsync(resolveGhBinary(), args, {
+    cwd: root,
+    timeout: 30_000,
+    windowsHide: true,
+  });
+  const combined = `${stdout}\n${stderr}`.trim();
+  const urlMatch = combined.match(/https:\/\/github\.com\/[^\s]+/i);
+  return {
+    ok: true,
+    url: urlMatch ? urlMatch[0] : '',
+    output: combined || 'Đã tạo Pull Request thành công.',
+  };
+}
+
+export async function checkoutGitHubPullRequest(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  prNumber: number
+): Promise<{ ok: boolean; output: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error('INVALID_PR_NUMBER');
+  }
+  const { stdout, stderr } = await execFileAsync(resolveGhBinary(), ['pr', 'checkout', String(prNumber)], {
+    cwd: check.realPath,
+    timeout: 30_000,
+    windowsHide: true,
+  });
+  return { ok: true, output: `${stdout}\n${stderr}`.trim() || `Đã checkout PR #${prNumber}.` };
+}
+
+export async function mergeGitHubPullRequest(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  prNumber: number,
+  method: 'merge' | 'squash' | 'rebase' = 'squash'
+): Promise<{ ok: boolean; output: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error('INVALID_PR_NUMBER');
+  }
+  const flag = method === 'merge' ? '--merge' : method === 'rebase' ? '--rebase' : '--squash';
+  const { stdout, stderr } = await execFileAsync(
+    resolveGhBinary(),
+    ['pr', 'merge', String(prNumber), flag],
+    { cwd: check.realPath, timeout: 30_000, windowsHide: true }
+  );
+  return { ok: true, output: `${stdout}\n${stderr}`.trim() || `Đã merge PR #${prNumber} (${method}).` };
+}

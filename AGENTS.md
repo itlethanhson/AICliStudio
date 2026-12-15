@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-14 17:04 (via `/save-agent`)
+> **Last updated:** 2026-12-15 10:46 (via auto-doc update)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -22,14 +22,15 @@
   - `testCliConnection` phải đóng stdin (`stdio: ['ignore', 'pipe', 'pipe']`); `agy conversations list` truyền `--limit 0 --sort age`.
   - `git rev-parse --abbrev-ref HEAD` lỗi trên repo chưa có commit đầu tiên — luôn fallback `git symbolic-ref --short HEAD` (như trong `gitScheduleService.ts`).
 - **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Danger `#ef4444`, 100% inline SVG, `outline: none`, `appearance: none` checkbox xanh lá `#047857`, `.modal-backdrop` + `.modal-card` sticky header). Giữ `TerminalView` mounted trong DOM. Mọi thay đổi cần chạy `npm run build` và `npm test`.
+- **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
 - **Status:** Hoàn thành toàn bộ Milestones 1–5 + UX/Git Schedule/MCP/Skills/Voice/Prompt Queue/Google Login + TUI Unicode11/Canvas Upgrade + Security/Perf Audit (`npm run build` PASS, `npm test` **24/24 test files / 75/75 tests PASS**).
 - **Recently completed:**
+  - **GitHub Sync Status (`↑/↓`) & Tab Pull Requests (`gitManagerService.ts`, `routes.ts`, `api.ts`, `App.tsx`, `GitManagerModal.tsx`):** Thêm `GET /api/git/sync-status` & `POST /api/git/sync-action` hiển thị pill `git:<branch> ↑ahead ↓behind •dirty` kèm menu `Fetch`/`Pull an toàn`/`Push` 1-click trên Status Bar; thêm tab **Pull Requests** trong `GitManagerModal` (`GET /api/git/prs`, `POST /api/git/prs/{summary,create,checkout,merge}`) dùng `gh` CLI + tự tóm tắt commit/diff.
+  - **Team Git Presets UI & Quick Bar Polish (`SmartPromptComposer.tsx`, `index.css`, `gitExecService.ts`):** Thiết kế lại tab `Lệnh Shell & Git` (Quick Bar 3 nút, Category Pills, ô lọc, badge mức độ, highlight & tự bôi đen `<...>`, Copy nhanh); bổ sung `merge`/`revert`/`cherry-pick` vào `ALLOWED_GIT_SUBCOMMANDS`; đổi `AI đang chạy` → `AI running`, thêm nút **Gom 1 dòng** (`FoldVertical`) & dời **Chuẩn hóa** lên thanh nhanh (bỏ Trash/Chuẩn hóa trong ô prompt), thêm toggle bật/tắt nút **Voice** (`showVoiceButton`) trong `Tùy chỉnh thanh nhanh`.
   - **TUI Render & Unicode 11 Upgrade (`TerminalView.tsx`, `HeadlessScreenBuffer.ts`, `terminalSettings.ts`):** Cài `@xterm/addon-unicode11` (client + server) và `@xterm/addon-canvas` (fallback khi WebGL `contextloss`); bật `rescaleOverlappingGlyphs: true`, sync `document.fonts.ready` (`clearTextureAtlas()` + `sendResize()`), gọi `sendResize()` tại `ws.onopen`, đổi font mặc định sang `Cascadia Mono`.
   - **Security, Logic & Perf Audit Fixes (`telegramBridgeService.ts`, `modelProfileService.ts`, `cliSettingsService.ts`, `CustomCliAdapter.ts`, `routes.ts`, `CliSettingsModal.tsx`, `PLAN.md`):** Chặn Telegram bridge fallback nhầm sang session khác (`resolveSessionByPrefix` chặt, yêu cầu chọn tab nếu đa phiên); `applyModelProfile` hỗ trợ `scope: 'session' | 'persistent'`, truyền Codex `providerApiKey` & Custom CLI `baseUrl` không cần key; chặn SSRF metadata + giới hạn 2 MB trong `probeModelsEndpoint()`; `CustomCliAdapter` thêm `/d` cho `.cmd`/`.bat` & bỏ auto-spawn `testArgs` trong `detectAvailability()`; thêm `GET /api/cli/metadata`, rút `CLI_STATUS_TTL_MS` xuống `30_000`, fallback `git symbolic-ref --short HEAD` ở `/api/fs/git-branch`, tick `[x]` `PLAN.md` §11.2.
-  - **Git Auto-Schedule & Quick Clear (`gitScheduleService.ts`, `routes.ts`, `GitManagerModal.tsx`, `App.tsx`, `SmartPromptComposer.tsx`):** Lịch Pull/Push theo tuần (T2–T6 `08:15` Pull / `16:30` Push, T7 `11:30` Push) cho workspace đã kết nối remote `origin`, chế độ Hỏi xác nhận hoặc Tự động, nút xóa nhanh `[Trash] Prompt` (`\x15`) & ẩn/hiện thanh nhanh.
-  - **TUI & Composer / Google Login / MCP (`SmartPromptComposer.tsx`, `CliSettingsModal.tsx`, `mcpService.ts`, `cliSettingsService.ts`):** Thanh trả lời nhanh 1-click, Voice (`VI`/`EN`), Hàng đợi Prompt, `agy login/logout/redetect`, thanh usage Gemini Tuần/5h, quản lý tập trung MCP cho `Agy`/`Claude`/`Codex`.
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `server/src/pty/HeadlessScreenBuffer.ts`, `server/src/adapters/CustomCliAdapter.ts`, `server/src/services/{telegramBridgeService,modelProfileService,cliSettingsService,gitScheduleService,mcpService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,CliSettingsModal,GitManagerModal}.tsx`, `PLAN.md`.
 
 ## 4. Next Steps

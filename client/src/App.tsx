@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type SessionInfo, type TelegramBridgeStatus } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliSettingsModal } from './components/CliSettingsModal';
@@ -130,6 +130,9 @@ export function App() {
   const [cliStatus, setCliStatus] = useState<CliStatusResponse | null>(null);
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
   const [gitBranch, setGitBranch] = useState<string | null>(null);
+  const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatus | null>(null);
+  const [gitSyncBusy, setGitSyncBusy] = useState(false);
+  const [gitSyncMenuOpen, setGitSyncMenuOpen] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [
@@ -529,21 +532,41 @@ export function App() {
   useEffect(() => {
     if (!tokenReady || !workspacePath) {
       setGitBranch(null);
+      setGitSyncStatus(null);
       return;
     }
     let cancelled = false;
     api
-      .getGitBranch(workspacePath)
+      .getGitSyncStatus(workspacePath, false)
       .then((res) => {
-        if (!cancelled) setGitBranch(res.branch);
+        if (cancelled) return;
+        setGitBranch(res.branch);
+        setGitSyncStatus(res);
       })
       .catch(() => {
-        if (!cancelled) setGitBranch(null);
+        if (cancelled) return;
+        setGitBranch(null);
+        setGitSyncStatus(null);
       });
     return () => {
       cancelled = true;
     };
   }, [tokenReady, workspacePath, session?.sessionId]);
+
+  const handleQuickGitSync = async (action: 'fetch' | 'pull' | 'push') => {
+    if (!workspacePath || gitSyncBusy) return;
+    setGitSyncBusy(true);
+    try {
+      const res = await api.runGitSyncAction(workspacePath, action);
+      setGitSyncStatus(res.status);
+      setGitBranch(res.status.branch);
+      setGitSyncMenuOpen(false);
+    } catch (e) {
+      setBannerMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGitSyncBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!tokenReady || selectedCli !== 'agy' || !cliStatus?.agy?.available) return;
@@ -2154,7 +2177,97 @@ export function App() {
         <div className="statusbar-group">
           <span>127.0.0.1</span>
           <span>ConPTY Binary</span>
-          {gitBranch && <span className="statusbar-pill">git:{gitBranch}</span>}
+          {gitBranch && (
+            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+              <button
+                type="button"
+                className={`statusbar-pill ${gitSyncStatus?.conflictFiles?.length ? 'warn' : ''}`}
+                style={{ cursor: 'pointer', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                onClick={() => setGitSyncMenuOpen((v) => !v)}
+                title="Trạng thái đồng bộ GitHub (Bấm để Fetch / Pull / Push nhanh)"
+              >
+                <span>git:{gitBranch}</span>
+                {gitSyncStatus?.hasRemote && (
+                  <span style={{ opacity: 0.9, fontFamily: 'var(--font-mono)', fontSize: 10.5 }}>
+                    {gitSyncStatus.ahead > 0 ? ` ↑${gitSyncStatus.ahead}` : ''}
+                    {gitSyncStatus.behind > 0 ? ` ↓${gitSyncStatus.behind}` : ''}
+                  </span>
+                )}
+                {gitSyncStatus?.dirtyCount ? (
+                  <span style={{ color: '#fbbf24', fontSize: 10 }}>•{gitSyncStatus.dirtyCount}</span>
+                ) : null}
+              </button>
+              {gitSyncMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    bottom: 'calc(100% + 6px)',
+                    left: 0,
+                    zIndex: 80,
+                    minWidth: 215,
+                    background: 'var(--bg-surface, #10151c)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: 8,
+                    padding: 8,
+                    boxShadow: '0 12px 30px rgba(0,0,0,0.55)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Nhánh: <strong style={{ color: 'var(--text-main)' }}>{gitBranch}</strong></span>
+                    <span>
+                      {gitSyncStatus?.hasRemote
+                        ? `↑${gitSyncStatus.ahead} ↓${gitSyncStatus.behind}`
+                        : 'Chưa có remote'}
+                    </span>
+                  </div>
+                  {gitSyncStatus?.conflictFiles?.length ? (
+                    <div style={{ fontSize: 11, color: '#fca5a5' }}>
+                      Đang có {gitSyncStatus.conflictFiles.length} file conflict
+                    </div>
+                  ) : null}
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      disabled={gitSyncBusy || !gitSyncStatus?.hasRemote}
+                      onClick={() => void handleQuickGitSync('fetch')}
+                    >
+                      Fetch
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      disabled={gitSyncBusy || !gitSyncStatus?.hasRemote}
+                      onClick={() => void handleQuickGitSync('pull')}
+                    >
+                      Pull an toàn
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-icon-mini"
+                      disabled={gitSyncBusy || !gitSyncStatus?.hasRemote}
+                      onClick={() => void handleQuickGitSync('push')}
+                    >
+                      Push
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      onClick={() => {
+                        setGitSyncMenuOpen(false);
+                        setShowGitManager(true);
+                      }}
+                    >
+                      Git Manager
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           {dims && <span>{dims.cols} × {dims.rows}</span>}
         </div>
         <div className="statusbar-group">

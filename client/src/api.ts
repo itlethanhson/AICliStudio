@@ -169,6 +169,28 @@ export interface GitHubRepoItem {
   updatedAt: string;
 }
 
+export interface GitSyncStatus {
+  isGitRepo: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  dirtyCount: number;
+  hasRemote: boolean;
+  conflictFiles: string[];
+}
+
+export interface GitHubPullRequestItem {
+  number: number;
+  title: string;
+  url: string;
+  headRefName: string;
+  baseRefName: string;
+  isDraft: boolean;
+  mergeable: string;
+  updatedAt: string;
+  author?: { login?: string };
+}
+
 export interface CustomSlashCommand {
   id: string;
   cli: CliId | 'all';
@@ -907,6 +929,42 @@ export const api = {
     apiFetch<{ ok: boolean; output: string }>('/api/git/github-delete', {
       method: 'POST',
       body: JSON.stringify({ nameWithOwner }),
+    }),
+  getGitSyncStatus: (workspace: string, doFetch = false) =>
+    apiFetch<GitSyncStatus>(
+      `/api/git/sync-status?workspace=${encodeURIComponent(workspace)}${doFetch ? '&fetch=1' : ''}`
+    ),
+  runGitSyncAction: (workspace: string, action: 'fetch' | 'pull' | 'push') =>
+    apiFetch<{ ok: boolean; output: string; status: GitSyncStatus }>('/api/git/sync-action', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, action }),
+    }),
+  listGitHubPrs: (workspace: string) =>
+    apiFetch<{ available: boolean; prs: GitHubPullRequestItem[]; error?: string }>(
+      `/api/git/prs?workspace=${encodeURIComponent(workspace)}`
+    ),
+  summarizePrBranch: (workspace: string, base = 'main') =>
+    apiFetch<{ title: string; body: string; branch: string }>('/api/git/prs/summary', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, base }),
+    }),
+  createGitHubPr: (
+    workspace: string,
+    options: { title: string; body?: string; base?: string; draft?: boolean }
+  ) =>
+    apiFetch<{ ok: boolean; url: string; output: string }>('/api/git/prs/create', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, ...options }),
+    }),
+  checkoutGitHubPr: (workspace: string, number: number) =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/prs/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, number }),
+    }),
+  mergeGitHubPr: (workspace: string, number: number, method: 'merge' | 'squash' | 'rebase' = 'squash') =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/prs/merge', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, number, method }),
     }),
   getTelegramStatus: () => apiFetch<TelegramBridgeStatus>('/api/telegram/status'),
   saveTelegramConfig: (patch: {
