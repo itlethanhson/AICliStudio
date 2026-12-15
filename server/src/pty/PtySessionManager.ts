@@ -56,6 +56,8 @@ export interface PtySessionInfo {
   exitCode: number | null;
   permissionMode: PermissionMode;
   reasoningEffort: ReasoningEffort;
+  tunnelId?: string;
+  tunnelName?: string;
 }
 
 class PtySession {
@@ -64,6 +66,8 @@ class PtySession {
   readonly workspaceRoot: string;
   readonly permissionMode: PermissionMode;
   readonly reasoningEffort: ReasoningEffort;
+  readonly tunnelId?: string;
+  readonly tunnelName?: string;
   state: SessionState = 'starting';
   cols: number;
   rows: number;
@@ -88,6 +92,9 @@ class PtySession {
   private readonly onDataHook?: (info: PtySessionInfo, raw: string) => void;
   private readonly onExitHook?: (info: PtySessionInfo, exitCode: number) => void;
   private readonly inputWriter: PtyInputWriter;
+  private readonly extraEnv?: Record<string, string>;
+  private readonly onTunnelCleanup?: () => void;
+  private tunnelCleaned = false;
 
   constructor(
     sessionId: string,
@@ -102,6 +109,10 @@ class PtySession {
     hooks?: {
       onData?: (info: PtySessionInfo, raw: string) => void;
       onExit?: (info: PtySessionInfo, exitCode: number) => void;
+      tunnelId?: string;
+      tunnelName?: string;
+      extraEnv?: Record<string, string>;
+      onTunnelCleanup?: () => void;
     }
   ) {
     this.sessionId = sessionId;
@@ -111,6 +122,10 @@ class PtySession {
     this.rows = rows;
     this.permissionMode = permissionMode;
     this.reasoningEffort = reasoningEffort;
+    this.tunnelId = hooks?.tunnelId;
+    this.tunnelName = hooks?.tunnelName;
+    this.extraEnv = hooks?.extraEnv;
+    this.onTunnelCleanup = hooks?.onTunnelCleanup;
     this.screen = new HeadlessScreenBuffer(cols, rows);
     this.registry = registry;
     this.onDispose = onDispose;
@@ -123,14 +138,27 @@ class PtySession {
     });
   }
 
+  private runTunnelCleanup(): void {
+    if (this.tunnelCleaned) return;
+    this.tunnelCleaned = true;
+    try {
+      this.onTunnelCleanup?.();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
   start(adapter: PtyCliAdapter, model?: string, resume?: ResumeTarget): void {
-    const launch = adapter.buildPtyLaunchConfig({
+    const baseLaunch = adapter.buildPtyLaunchConfig({
       cwd: this.workspaceRoot,
       model,
       permissionMode: this.permissionMode,
       reasoningEffort: this.reasoningEffort,
       resume,
     });
+    const launch = this.extraEnv
+      ? { ...baseLaunch, env: { ...baseLaunch.env, ...this.extraEnv } }
+      : baseLaunch;
     const proc = spawnWindowsPty(launch, this.cols, this.rows);
     this.ptyProc = proc;
     this.startedAtIso = new Date().toISOString();
@@ -160,6 +188,7 @@ class PtySession {
 
     proc.onExit(({ exitCode, signal }) => {
       this.clearTimers();
+      this.runTunnelCleanup();
       this.state = 'exited';
       this.exitCode = exitCode;
       this.registry.unregister(this.sessionId);
@@ -341,6 +370,7 @@ class PtySession {
       killWindowsProcessTree(pid);
     }
     this.registry.unregister(this.sessionId);
+    this.runTunnelCleanup();
   }
 
   info(): PtySessionInfo {
@@ -354,6 +384,8 @@ class PtySession {
       exitCode: this.exitCode,
       permissionMode: this.permissionMode,
       reasoningEffort: this.reasoningEffort,
+      ...(this.tunnelId ? { tunnelId: this.tunnelId } : {}),
+      ...(this.tunnelName ? { tunnelName: this.tunnelName } : {}),
     };
   }
 
@@ -480,6 +512,10 @@ export class PtySessionManager {
       permissionMode?: PermissionMode;
       reasoningEffort?: ReasoningEffort;
       resume?: ResumeTarget;
+      tunnelId?: string;
+      tunnelName?: string;
+      extraEnv?: Record<string, string>;
+      onTunnelCleanup?: () => void;
     }
   ): PtySessionInfo {
     if (this.activeSessionCount() >= this.maxSessions) {
@@ -510,6 +546,10 @@ export class PtySessionManager {
         onExit: (info, code) => {
           for (const fn of this.exitListeners) fn(info, code);
         },
+        tunnelId: options?.tunnelId,
+        tunnelName: options?.tunnelName,
+        extraEnv: options?.extraEnv,
+        onTunnelCleanup: options?.onTunnelCleanup,
       }
     );
     this.sessions.set(sessionId, session);

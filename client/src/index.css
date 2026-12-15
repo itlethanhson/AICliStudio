@@ -609,8 +609,12 @@ input[type="color"]::-moz-color-swatch {
 }
 
 .popover-footer {
-  margin-top: 6px;
-  padding: 7px 6px 2px;
+  position: sticky;
+  bottom: -6px;
+  z-index: 2;
+  margin: 6px -6px -6px -6px;
+  padding: 7px 9px;
+  background: var(--bg-surface);
   border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -1189,7 +1193,7 @@ input[type="color"]::-moz-color-swatch {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 50;
+  z-index: 100;
   padding: 16px;
 }
 

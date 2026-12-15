@@ -112,6 +112,41 @@ export interface SessionInfo {
   exitCode: number | null;
   permissionMode: PermissionMode;
   reasoningEffort: ReasoningEffort;
+  tunnelId?: string;
+  tunnelName?: string;
+}
+
+export type TunnelKind = 'ssh' | 'proxy';
+export type TunnelExpiringStatus = 'none' | 'ok' | 'soon' | 'expired';
+
+export interface TunnelProfileView {
+  id: string;
+  name: string;
+  kind: TunnelKind;
+  host: string;
+  port: number;
+  username: string;
+  passwordConfigured: boolean;
+  passwordMasked: string;
+  proxyUrl: string;
+  enableJavaProxy: boolean;
+  countryHint: string;
+  renewDays: number;
+  renewUrl: string;
+  updatedAt: string;
+  expiresAt: string;
+  remainingHours: number | null;
+  expiringStatus: TunnelExpiringStatus;
+}
+
+export interface TunnelTestResult {
+  ok: boolean;
+  latencyMs: number;
+  ip?: string;
+  countryCode?: string;
+  country?: string;
+  city?: string;
+  error?: string;
 }
 
 export interface DirListResponse {
@@ -189,6 +224,20 @@ export interface GitHubPullRequestItem {
   mergeable: string;
   updatedAt: string;
   author?: { login?: string };
+}
+
+export interface GitWorkingFileItem {
+  path: string;
+  code: string;
+  staged: boolean;
+  unstaged: boolean;
+  conflict: boolean;
+}
+
+export interface GitWorkingTreeState {
+  files: GitWorkingFileItem[];
+  inMerge: boolean;
+  inRebase: boolean;
 }
 
 export interface CustomSlashCommand {
@@ -392,6 +441,16 @@ export interface AgyConversationItem {
   workspacePaths?: string[];
 }
 
+export interface TrashedConversationItem {
+  id: string;
+  title: string;
+  size: string;
+  deletedAt: string;
+  expiresAt: string;
+  daysLeft: number;
+  workspace?: string;
+}
+
 export interface HistorySessionMeta {
   sessionId: string;
   cli: CliId;
@@ -469,6 +528,7 @@ export const api = {
       permissionMode?: PermissionMode;
       reasoningEffort?: ReasoningEffort;
       conversationId?: string;
+      tunnelId?: string;
     }
   ) =>
     apiFetch<{ session: SessionInfo }>('/api/sessions', {
@@ -482,7 +542,35 @@ export const api = {
         permissionMode: options?.permissionMode,
         reasoningEffort: options?.reasoningEffort,
         conversationId: options?.conversationId,
+        tunnelId: options?.tunnelId || undefined,
       }),
+    }),
+  listTunnels: () => apiFetch<{ tunnels: TunnelProfileView[] }>('/api/tunnels'),
+  saveTunnel: (payload: {
+    id?: string;
+    name: string;
+    kind: TunnelKind;
+    host?: string;
+    port?: number;
+    username?: string;
+    password?: string;
+    proxyUrl?: string;
+    enableJavaProxy?: boolean;
+    countryHint?: string;
+    renewDays?: number;
+    renewUrl?: string;
+    resetExpiry?: boolean;
+  }) =>
+    apiFetch<{ tunnel: TunnelProfileView }>('/api/tunnels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteTunnel: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/tunnels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testTunnel: (id: string) =>
+    apiFetch<TunnelTestResult>(`/api/tunnels/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
   killSession: (sessionId: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
@@ -676,6 +764,26 @@ export const api = {
   deleteAgyConversation: (id: string) =>
     apiFetch<{ id: string; deleted: boolean }>(
       `/api/cli/agy/conversations/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  deleteAgyConversationsBatch: (ids: string[]) =>
+    apiFetch<{ deletedIds: string[]; count: number }>(
+      '/api/cli/agy/conversations/batch-delete',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }
+    ),
+  listTrashedAgyConversations: () =>
+    apiFetch<{ items: TrashedConversationItem[] }>('/api/cli/agy/conversations/trash'),
+  restoreTrashedAgyConversation: (id: string) =>
+    apiFetch<{ id: string; restored: boolean }>(
+      `/api/cli/agy/conversations/trash/${encodeURIComponent(id)}/restore`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  emptyAgyConversationTrash: (id?: string) =>
+    apiFetch<{ removedCount: number }>(
+      `/api/cli/agy/conversations/trash${id ? `?id=${encodeURIComponent(id)}` : ''}`,
       { method: 'DELETE' }
     ),
   testCliConnection: (
@@ -965,6 +1073,33 @@ export const api = {
     apiFetch<{ ok: boolean; output: string }>('/api/git/prs/merge', {
       method: 'POST',
       body: JSON.stringify({ workspace, number, method }),
+    }),
+  getGitWorkingTree: (workspace: string) =>
+    apiFetch<GitWorkingTreeState>(`/api/git/working-tree?workspace=${encodeURIComponent(workspace)}`),
+  stageGitFiles: (workspace: string, files: string[], stage: boolean) =>
+    apiFetch<GitWorkingTreeState>('/api/git/stage', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, files, stage }),
+    }),
+  suggestCommitMessage: (workspace: string) =>
+    apiFetch<{ message: string; stagedCount: number }>('/api/git/suggest-commit', {
+      method: 'POST',
+      body: JSON.stringify({ workspace }),
+    }),
+  commitGitChanges: (workspace: string, message: string, files?: string[], pushAfter = false) =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/commit', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, message, files, pushAfter }),
+    }),
+  runConflictAction: (workspace: string, action: 'continue' | 'abort') =>
+    apiFetch<{ ok: boolean; output: string }>('/api/git/conflict/action', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, action }),
+    }),
+  readConflictSnippet: (workspace: string, filePath: string) =>
+    apiFetch<{ path: string; snippet: string }>('/api/git/conflict/snippet', {
+      method: 'POST',
+      body: JSON.stringify({ workspace, filePath }),
     }),
   getTelegramStatus: () => apiFetch<TelegramBridgeStatus>('/api/telegram/status'),
   saveTelegramConfig: (patch: {

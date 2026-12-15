@@ -15,7 +15,7 @@ import { APP_DATA_DIR, CONFIG_FILE, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { redactTranscriptSecrets } from './persistentContextService.js';
-import { readImportedConversationMeta, getAntigravityBaseDir } from './conversationPortabilityService.js';
+import { readImportedConversationMeta, getAntigravityBaseDir, getImportedMetaPath } from './conversationPortabilityService.js';
 import { saveHandoffFile } from './sharedContextService.js';
 
 const execFileAsync = promisify(execFile);
@@ -1347,6 +1347,24 @@ function readPinnedConversationIds(baseDir: string): Set<string> {
   return pinned;
 }
 
+function getDirSizeBytes(dirPath: string): number {
+  let total = 0;
+  try {
+    if (!fs.existsSync(dirPath)) return 0;
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      const full = path.join(dirPath, entry.name);
+      if (entry.isFile()) {
+        total += fs.statSync(full).size;
+      } else if (entry.isDirectory()) {
+        total += getDirSizeBytes(full);
+      }
+    }
+  } catch {
+    // ignore stat errors
+  }
+  return total;
+}
+
 function readIdeConversations(
   baseDir: string,
   existingIds: Set<string>,
@@ -1362,15 +1380,22 @@ function readIdeConversations(
   for (const [idLower, summary] of summaryMap.entries()) {
     if (!/^[0-9a-f-]{36}$/i.test(idLower) || added.has(idLower)) continue;
     added.add(idLower);
-    let size = summary.stepCount ? `${summary.stepCount} steps` : 'IDE';
+    let totalBytes = 0;
     const pbPath = path.join(convDir, `${idLower}.pb`);
+    const dbPath = path.join(convDir, `${idLower}.db`);
     try {
-      if (fs.existsSync(pbPath)) {
-        size = formatBytesShort(fs.statSync(pbPath).size);
-      }
+      if (fs.existsSync(pbPath)) totalBytes += fs.statSync(pbPath).size;
+      if (fs.existsSync(dbPath)) totalBytes += fs.statSync(dbPath).size;
     } catch {
       // ignore stat error
     }
+    totalBytes += getDirSizeBytes(path.join(brainDir, idLower));
+    const size =
+      totalBytes > 0
+        ? formatBytesShort(totalBytes)
+        : summary.stepCount
+          ? `${summary.stepCount} steps`
+          : '0 B';
     items.push({
       id: idLower,
       size,
@@ -1394,9 +1419,10 @@ function readIdeConversations(
         added.add(idLower);
         try {
           const st = fs.statSync(path.join(convDir, dirent.name));
+          const totalBytes = st.size + getDirSizeBytes(path.join(brainDir, id));
           items.push({
             id,
-            size: formatBytesShort(st.size),
+            size: formatBytesShort(totalBytes),
             modified: formatDateMinute(st.mtime),
             status: 'ide',
             title: extractBrainTitle(brainDir, id),
@@ -1419,6 +1445,8 @@ export interface ListAgyConversationsOptions {
   includeAll?: boolean;
   baseDir?: string;
   skipCli?: boolean;
+  trashDir?: string;
+  deletedFile?: string;
 }
 
 export async function listAgyConversations(
@@ -1507,7 +1535,13 @@ export async function listAgyConversations(
     }
   }
 
-  let merged = Array.from(byId.values());
+  const trashedIds = readTrashedConversationIds(options.trashDir || CONVERSATION_TRASH_DIR);
+  const deletedIds = loadDeletedConversationIds(options.deletedFile || DELETED_CONVERSATIONS_FILE);
+
+  let merged = Array.from(byId.values()).filter((item) => {
+    const idLower = item.id.toLowerCase();
+    return !trashedIds.has(idLower) && !deletedIds.has(idLower);
+  });
 
   if (options.workspace && !options.includeAll) {
     const normTarget = normalizeWorkspacePath(options.workspace);
@@ -1600,33 +1634,484 @@ export async function getAgyConversationDetail(rawId: string): Promise<{
   };
 }
 
-export function deleteAgyConversation(rawId: string): { id: string; deleted: boolean } {
+export const CONVERSATION_TRASH_DIR = path.join(APP_DATA_DIR, 'trash', 'conversations');
+export const DELETED_CONVERSATIONS_FILE = path.join(APP_DATA_DIR, 'deleted_agy_conversations.json');
+const CONVERSATION_TRASH_RETENTION_MS = 30 * 86_400_000;
+
+function readTrashedConversationIds(trashRoot = CONVERSATION_TRASH_DIR): Set<string> {
+  const ids = new Set<string>();
+  try {
+    if (!fs.existsSync(trashRoot)) return ids;
+    for (const dirent of fs.readdirSync(trashRoot, { withFileTypes: true })) {
+      if (dirent.isDirectory()) {
+        ids.add(dirent.name.toLowerCase());
+      }
+    }
+  } catch {
+    // ignore readdir errors
+  }
+  return ids;
+}
+
+function loadDeletedConversationIds(filePath = DELETED_CONVERSATIONS_FILE): Set<string> {
+  try {
+    if (!fs.existsSync(filePath)) return new Set();
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    }
+  } catch {
+    // ignore parse error
+  }
+  return new Set();
+}
+
+function saveDeletedConversationIds(ids: Set<string>, filePath = DELETED_CONVERSATIONS_FILE): void {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(Array.from(ids), null, 2), 'utf8');
+  } catch {
+    // ignore write error
+  }
+}
+
+function addDeletedConversationIds(newIds: string[], filePath = DELETED_CONVERSATIONS_FILE): void {
+  if (newIds.length === 0) return;
+  const current = loadDeletedConversationIds(filePath);
+  let changed = false;
+  for (const raw of newIds) {
+    const id = raw.trim().toLowerCase();
+    if (id && !current.has(id)) {
+      current.add(id);
+      changed = true;
+    }
+  }
+  if (changed) saveDeletedConversationIds(current, filePath);
+}
+
+function removeDeletedConversationId(rawId: string, filePath = DELETED_CONVERSATIONS_FILE): void {
+  const id = rawId.trim().toLowerCase();
+  if (!id) return;
+  const current = loadDeletedConversationIds(filePath);
+  if (current.delete(id)) {
+    saveDeletedConversationIds(current, filePath);
+  }
+}
+
+export interface TrashedConversationItem {
+  id: string;
+  title: string;
+  size: string;
+  deletedAt: string;
+  expiresAt: string;
+  daysLeft: number;
+  workspace?: string;
+}
+
+function movePathSafe(src: string, dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV' || code === 'EPERM' || code === 'EBUSY') {
+      fs.cpSync(src, dest, { recursive: true, force: true });
+      try {
+        fs.rmSync(src, { recursive: true, force: true });
+      } catch {
+        // Ignore locked file removal error on Windows
+      }
+    } else {
+      throw err;
+    }
+  }
+}
+
+export function purgeExpiredConversationTrash(
+  trashRoot = CONVERSATION_TRASH_DIR,
+  nowMs = Date.now(),
+  deletedFile = DELETED_CONVERSATIONS_FILE
+): number {
+  let purged = 0;
+  const purgedIds: string[] = [];
+  try {
+    if (!fs.existsSync(trashRoot)) return 0;
+    for (const dirent of fs.readdirSync(trashRoot, { withFileTypes: true })) {
+      if (!dirent.isDirectory()) continue;
+      const itemDir = path.join(trashRoot, dirent.name);
+      const metaPath = path.join(itemDir, 'meta.json');
+      let expired = false;
+      try {
+        if (fs.existsSync(metaPath)) {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { expiresAt?: string; deletedAt?: string };
+          const expMs = meta.expiresAt ? Date.parse(meta.expiresAt) : Date.parse(meta.deletedAt || '') + CONVERSATION_TRASH_RETENTION_MS;
+          if (Number.isFinite(expMs) && nowMs >= expMs) {
+            expired = true;
+          }
+        } else {
+          const st = fs.statSync(itemDir);
+          if (nowMs - st.mtimeMs >= CONVERSATION_TRASH_RETENTION_MS) {
+            expired = true;
+          }
+        }
+      } catch {
+        // ignore stat/parse errors
+      }
+      if (expired) {
+        fs.rmSync(itemDir, { recursive: true, force: true });
+        purgedIds.push(dirent.name.toLowerCase());
+        purged++;
+      }
+    }
+    if (purgedIds.length > 0) {
+      addDeletedConversationIds(purgedIds, deletedFile);
+    }
+  } catch {
+    // ignore readdir errors
+  }
+  return purged;
+}
+
+function getAntigravityCliBaseDir(): string {
+  return path.join(os.homedir(), '.gemini', 'antigravity-cli');
+}
+
+function moveConversationToTrash(
+  id: string,
+  base = getAntigravityBaseDir(),
+  trashRoot = CONVERSATION_TRASH_DIR,
+  aliases = loadConversationAliases(),
+  summaryMap?: Map<string, IdeSummaryEntry>,
+  importedMap?: Record<string, AgyConversationItem>,
+  cliBase?: string
+): { moved: boolean; aliasRemoved: boolean; importedRemoved: boolean } {
+  const pbFile = path.join(base, 'conversations', `${id}.pb`);
+  const dbFile = path.join(base, 'conversations', `${id}.db`);
+  const brainDir = path.join(base, 'brain', id);
+  const hasPb = fs.existsSync(pbFile);
+  const hasDb = fs.existsSync(dbFile);
+  const hasBrain = fs.existsSync(brainDir);
+
+  const cliPbFile = cliBase ? path.join(cliBase, 'conversations', `${id}.pb`) : '';
+  const cliDbFile = cliBase ? path.join(cliBase, 'conversations', `${id}.db`) : '';
+  const cliBrainDir = cliBase ? path.join(cliBase, 'brain', id) : '';
+  const hasCliPb = Boolean(cliPbFile && fs.existsSync(cliPbFile));
+  const hasCliDb = Boolean(cliDbFile && fs.existsSync(cliDbFile));
+  const hasCliBrain = Boolean(cliBrainDir && fs.existsSync(cliBrainDir));
+
+  const aliasTitle = aliases[id];
+  const resolvedSummaryMap = summaryMap ?? readIdeSummaryMap(base);
+  const summary = resolvedSummaryMap.get(id);
+  const importedItem = importedMap?.[id];
+  let aliasRemoved = false;
+  let importedRemoved = false;
+
+  if (!hasPb && !hasDb && !hasBrain && !hasCliPb && !hasCliDb && !hasCliBrain && !aliasTitle && !summary && !importedItem) {
+    return { moved: false, aliasRemoved: false, importedRemoved: false };
+  }
+
+  const title =
+    aliasTitle ||
+    summary?.title ||
+    importedItem?.title ||
+    extractBrainTitle(path.join(base, 'brain'), id) ||
+    (cliBase ? extractBrainTitle(path.join(cliBase, 'brain'), id) : '') ||
+    id.slice(0, 8);
+  const nowMs = Date.now();
+  const deletedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + CONVERSATION_TRASH_RETENTION_MS).toISOString();
+
+  const trashItemDir = path.join(trashRoot, id);
+  if (fs.existsSync(trashItemDir)) {
+    fs.rmSync(trashItemDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(trashItemDir, { recursive: true });
+
+  if (hasPb) movePathSafe(pbFile, path.join(trashItemDir, `${id}.pb`));
+  if (hasDb) movePathSafe(dbFile, path.join(trashItemDir, `${id}.db`));
+  if (hasBrain) movePathSafe(brainDir, path.join(trashItemDir, 'brain'));
+  if (hasCliPb) movePathSafe(cliPbFile, path.join(trashItemDir, `cli_${id}.pb`));
+  if (hasCliDb) movePathSafe(cliDbFile, path.join(trashItemDir, `cli_${id}.db`));
+  if (hasCliBrain) movePathSafe(cliBrainDir, path.join(trashItemDir, 'cli_brain'));
+  if (aliasTitle) {
+    delete aliases[id];
+    aliasRemoved = true;
+  }
+  if (importedItem && importedMap) {
+    delete importedMap[id];
+    importedRemoved = true;
+  }
+
+  fs.writeFileSync(
+    path.join(trashItemDir, 'meta.json'),
+    JSON.stringify(
+      {
+        id,
+        title,
+        workspace: summary?.workspace || importedItem?.workspace || '',
+        aliasTitle: aliasTitle || '',
+        importedItem: importedItem || undefined,
+        deletedAt,
+        expiresAt,
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  return { moved: true, aliasRemoved, importedRemoved };
+}
+
+export function deleteAgyConversation(
+  rawId: string,
+  options?: { baseDir?: string; trashDir?: string; deletedFile?: string }
+): { id: string; deleted: boolean } {
   const id = rawId.trim().toLowerCase();
   if (!/^[0-9a-f-]{8,64}$/.test(id)) {
     throw new Error('INVALID_CONVERSATION_ID');
   }
-  const aliases = loadConversationAliases();
-  let changed = false;
-  if (aliases[id]) {
-    delete aliases[id];
-    saveConversationAliases(aliases);
-    changed = true;
-  }
+  const base = options?.baseDir || getAntigravityBaseDir();
+  const cliBase = options?.baseDir ? undefined : getAntigravityCliBaseDir();
+  const trashDir = options?.trashDir || CONVERSATION_TRASH_DIR;
+  const deletedFile = options?.deletedFile || DELETED_CONVERSATIONS_FILE;
+  purgeExpiredConversationTrash(trashDir, Date.now(), deletedFile);
 
-  const base = getAntigravityBaseDir();
-  const pbFile = path.join(base, 'conversations', `${id}.pb`);
-  if (fs.existsSync(pbFile)) {
-    fs.rmSync(pbFile, { force: true });
-    changed = true;
+  const aliases = loadConversationAliases();
+  const summaryMap = readIdeSummaryMap(base);
+  const importedMap = readImportedConversationMeta();
+  const { moved, aliasRemoved, importedRemoved } = moveConversationToTrash(
+    id,
+    base,
+    trashDir,
+    aliases,
+    summaryMap,
+    importedMap,
+    cliBase
+  );
+  if (aliasRemoved) {
+    saveConversationAliases(aliases);
   }
-  const brainDir = path.join(base, 'brain', id);
-  if (fs.existsSync(brainDir)) {
-    fs.rmSync(brainDir, { recursive: true, force: true });
-    changed = true;
+  if (importedRemoved) {
+    const impPath = getImportedMetaPath();
+    fs.mkdirSync(path.dirname(impPath), { recursive: true });
+    fs.writeFileSync(impPath, JSON.stringify(importedMap, null, 2), 'utf8');
   }
 
   agyConvsCliCache = null;
-  return { id, deleted: changed };
+  return { id, deleted: moved };
+}
+
+export function deleteAgyConversationsBatch(
+  rawIds: string[],
+  options?: { baseDir?: string; trashDir?: string; deletedFile?: string }
+): { deletedIds: string[]; count: number } {
+  const uniqueIds = Array.from(
+    new Set(rawIds.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean))
+  ).slice(0, 500);
+
+  const base = options?.baseDir || getAntigravityBaseDir();
+  const cliBase = options?.baseDir ? undefined : getAntigravityCliBaseDir();
+  const trashDir = options?.trashDir || CONVERSATION_TRASH_DIR;
+  const deletedFile = options?.deletedFile || DELETED_CONVERSATIONS_FILE;
+  purgeExpiredConversationTrash(trashDir, Date.now(), deletedFile);
+
+  const aliases = loadConversationAliases();
+  const summaryMap = readIdeSummaryMap(base);
+  const importedMap = readImportedConversationMeta();
+  let aliasesChanged = false;
+  let importedChanged = false;
+  const deletedIds: string[] = [];
+
+  for (const id of uniqueIds) {
+    if (!/^[0-9a-f-]{8,64}$/.test(id)) continue;
+    try {
+      const { moved, aliasRemoved, importedRemoved } = moveConversationToTrash(
+        id,
+        base,
+        trashDir,
+        aliases,
+        summaryMap,
+        importedMap,
+        cliBase
+      );
+      if (aliasRemoved) aliasesChanged = true;
+      if (importedRemoved) importedChanged = true;
+      if (moved) deletedIds.push(id);
+    } catch {
+      // Skip locked item and continue batch
+    }
+  }
+
+  if (aliasesChanged) {
+    saveConversationAliases(aliases);
+  }
+  if (importedChanged) {
+    const impPath = getImportedMetaPath();
+    fs.mkdirSync(path.dirname(impPath), { recursive: true });
+    fs.writeFileSync(impPath, JSON.stringify(importedMap, null, 2), 'utf8');
+  }
+  agyConvsCliCache = null;
+  return { deletedIds, count: deletedIds.length };
+}
+
+export function listTrashedAgyConversations(trashRoot = CONVERSATION_TRASH_DIR): TrashedConversationItem[] {
+  purgeExpiredConversationTrash(trashRoot);
+  if (!fs.existsSync(trashRoot)) return [];
+  const nowMs = Date.now();
+  const items: TrashedConversationItem[] = [];
+  for (const dirent of fs.readdirSync(trashRoot, { withFileTypes: true })) {
+    if (!dirent.isDirectory()) continue;
+    const id = dirent.name.toLowerCase();
+    const itemDir = path.join(trashRoot, dirent.name);
+    const metaPath = path.join(itemDir, 'meta.json');
+    let title = id.slice(0, 8);
+    let workspace = '';
+    let deletedAt = '';
+    let expiresAt = '';
+    try {
+      if (fs.existsSync(metaPath)) {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+          title?: string;
+          workspace?: string;
+          deletedAt?: string;
+          expiresAt?: string;
+        };
+        if (meta.title) title = meta.title;
+        if (meta.workspace) workspace = meta.workspace;
+        if (meta.deletedAt) deletedAt = meta.deletedAt;
+        if (meta.expiresAt) expiresAt = meta.expiresAt;
+      }
+    } catch {
+      // ignore
+    }
+    const expMs = expiresAt ? Date.parse(expiresAt) : nowMs + CONVERSATION_TRASH_RETENTION_MS;
+    const daysLeft = Math.max(0, Math.ceil((expMs - nowMs) / 86_400_000));
+    const bytes = getDirSizeBytes(itemDir);
+    items.push({
+      id,
+      title,
+      size: formatBytesShort(bytes),
+      deletedAt,
+      expiresAt,
+      daysLeft,
+      workspace: workspace || undefined,
+    });
+  }
+  items.sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
+  return items;
+}
+
+export function restoreTrashedAgyConversation(
+  rawId: string,
+  options?: { baseDir?: string; trashDir?: string; deletedFile?: string }
+): { id: string; restored: boolean } {
+  const id = rawId.trim().toLowerCase();
+  if (!/^[0-9a-f-]{8,64}$/.test(id)) {
+    throw new Error('INVALID_CONVERSATION_ID');
+  }
+  const base = options?.baseDir || getAntigravityBaseDir();
+  const cliBase = options?.baseDir ? undefined : getAntigravityCliBaseDir();
+  const trashDir = options?.trashDir || CONVERSATION_TRASH_DIR;
+  const deletedFile = options?.deletedFile || DELETED_CONVERSATIONS_FILE;
+  const itemDir = path.join(trashDir, id);
+  if (!fs.existsSync(itemDir)) {
+    return { id, restored: false };
+  }
+
+  const pbSrc = path.join(itemDir, `${id}.pb`);
+  const dbSrc = path.join(itemDir, `${id}.db`);
+  const brainSrc = path.join(itemDir, 'brain');
+  const cliPbSrc = path.join(itemDir, `cli_${id}.pb`);
+  const cliDbSrc = path.join(itemDir, `cli_${id}.db`);
+  const cliBrainSrc = path.join(itemDir, 'cli_brain');
+  let restored = false;
+
+  if (fs.existsSync(pbSrc)) {
+    movePathSafe(pbSrc, path.join(base, 'conversations', `${id}.pb`));
+    restored = true;
+  }
+  if (fs.existsSync(dbSrc)) {
+    movePathSafe(dbSrc, path.join(base, 'conversations', `${id}.db`));
+    restored = true;
+  }
+  if (fs.existsSync(brainSrc)) {
+    movePathSafe(brainSrc, path.join(base, 'brain', id));
+    restored = true;
+  }
+  if (cliBase && fs.existsSync(cliPbSrc)) {
+    movePathSafe(cliPbSrc, path.join(cliBase, 'conversations', `${id}.pb`));
+    restored = true;
+  }
+  if (cliBase && fs.existsSync(cliDbSrc)) {
+    movePathSafe(cliDbSrc, path.join(cliBase, 'conversations', `${id}.db`));
+    restored = true;
+  }
+  if (cliBase && fs.existsSync(cliBrainSrc)) {
+    movePathSafe(cliBrainSrc, path.join(cliBase, 'brain', id));
+    restored = true;
+  }
+
+  const metaPath = path.join(itemDir, 'meta.json');
+  try {
+    if (fs.existsSync(metaPath)) {
+      restored = true;
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+        aliasTitle?: string;
+        importedItem?: AgyConversationItem;
+      };
+      if (meta.aliasTitle) {
+        const aliases = loadConversationAliases();
+        aliases[id] = meta.aliasTitle;
+        saveConversationAliases(aliases);
+      }
+      if (meta.importedItem) {
+        const importedMap = readImportedConversationMeta();
+        importedMap[id] = meta.importedItem;
+        const impPath = getImportedMetaPath();
+        fs.mkdirSync(path.dirname(impPath), { recursive: true });
+        fs.writeFileSync(impPath, JSON.stringify(importedMap, null, 2), 'utf8');
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  removeDeletedConversationId(id, deletedFile);
+  fs.rmSync(itemDir, { recursive: true, force: true });
+  agyConvsCliCache = null;
+  return { id, restored };
+}
+
+export function emptyAgyConversationTrash(
+  rawId?: string,
+  trashDir = CONVERSATION_TRASH_DIR,
+  deletedFile = DELETED_CONVERSATIONS_FILE
+): { removedCount: number } {
+  if (!fs.existsSync(trashDir)) return { removedCount: 0 };
+  if (rawId) {
+    const id = rawId.trim().toLowerCase();
+    if (!/^[0-9a-f-]{8,64}$/.test(id)) throw new Error('INVALID_CONVERSATION_ID');
+    const itemDir = path.join(trashDir, id);
+    if (!fs.existsSync(itemDir)) return { removedCount: 0 };
+    fs.rmSync(itemDir, { recursive: true, force: true });
+    addDeletedConversationIds([id], deletedFile);
+    agyConvsCliCache = null;
+    return { removedCount: 1 };
+  }
+  let removedCount = 0;
+  const removedIds: string[] = [];
+  for (const dirent of fs.readdirSync(trashDir, { withFileTypes: true })) {
+    if (!dirent.isDirectory()) continue;
+    fs.rmSync(path.join(trashDir, dirent.name), { recursive: true, force: true });
+    removedIds.push(dirent.name.toLowerCase());
+    removedCount++;
+  }
+  if (removedIds.length > 0) {
+    addDeletedConversationIds(removedIds, deletedFile);
+  }
+  agyConvsCliCache = null;
+  return { removedCount };
 }
 
 export type AgyHandoffErrorCode =

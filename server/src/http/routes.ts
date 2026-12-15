@@ -12,16 +12,27 @@ import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { saveImageAttachment } from '../services/attachmentService.js';
 import {
+  deleteTunnelProfile,
+  listTunnelProfilesView,
+  saveTunnelProfile,
+  startSessionTunnel,
+  testTunnelProfile,
+  type ActiveSessionTunnel,
+} from '../services/tunnelService.js';
+import {
   AgyHandoffError,
   clearAgyUsageHistory,
   deleteAgyCachedAccount,
   deleteAgyConversation,
+  deleteAgyConversationsBatch,
+  emptyAgyConversationTrash,
   exportAgyConversationToHandoff,
   getAgyAccountStatus,
   getAgyConversationDetail,
   getCliSettingsView,
   listAgyConversations,
   listAgyModels,
+  listTrashedAgyConversations,
   loadAgyAccountsCache,
   loadAgyUsageHistory,
   loginAgyAccount,
@@ -29,6 +40,7 @@ import {
   probeModelsEndpoint,
   redetectAgyAccount,
   renameAgyConversation,
+  restoreTrashedAgyConversation,
   saveAgyCreditsSetting,
   saveClaudeSettings,
   saveCodexSettings,
@@ -82,6 +94,7 @@ import { execGitCommandInWorkspace, execSafeShellInWorkspace } from '../services
 import {
   checkoutGitHubPullRequest,
   cloneGitRepo,
+  commitGitChanges,
   createGitBranch,
   createGitHubPullRequest,
   createGitHubRepo,
@@ -89,6 +102,7 @@ import {
   deleteGitHubRepo,
   getGitIdentityAndRemote,
   getGitSyncStatus,
+  getGitWorkingTree,
   initGitRepoWithGitignore,
   listGitBranches,
   listGitHubPullRequests,
@@ -97,9 +111,13 @@ import {
   mergeGitBranch,
   mergeGitHubPullRequest,
   pushGitBranch,
+  readConflictSnippet,
+  runConflictAction,
   runGitSyncAction,
   saveGitIdentity,
   saveGitRemote,
+  stageGitFiles,
+  suggestCommitMessage,
   summarizeBranchForPr,
   switchGitBranch,
   testGitRemoteConnection,
@@ -624,6 +642,43 @@ export function createApiRouter(deps: {
     }
   });
 
+  router.post('/cli/agy/conversations/batch-delete', (req, res) => {
+    const { ids } = (req.body ?? {}) as { ids?: string[] };
+    if (!Array.isArray(ids) || ids.length === 0) {
+      res.status(400).json({ error: 'MISSING_IDS' });
+      return;
+    }
+    try {
+      res.json(deleteAgyConversationsBatch(ids));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.get('/cli/agy/conversations/trash', (_req, res) => {
+    res.json({ items: listTrashedAgyConversations() });
+  });
+
+  router.post('/cli/agy/conversations/trash/:id/restore', (req, res) => {
+    try {
+      res.json(restoreTrashedAgyConversation(req.params.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  router.delete('/cli/agy/conversations/trash', (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id : undefined;
+    try {
+      res.json(emptyAgyConversationTrash(id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ error: msg });
+    }
+  });
+
   router.delete('/cli/agy/conversations/:id', (req, res) => {
     try {
       res.json(deleteAgyConversation(req.params.id));
@@ -871,6 +926,7 @@ export function createApiRouter(deps: {
       permissionMode?: PermissionMode;
       reasoningEffort?: ReasoningEffort;
       conversationId?: string;
+      tunnelId?: string;
     };
     const cfg = loadConfig();
     const cli: CliId = isRegisteredCli(body.cli) ? body.cli : cfg.defaultCli;
@@ -893,13 +949,22 @@ export function createApiRouter(deps: {
       return;
     }
     const resume = cli === 'agy' && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
+    const tunnelId = typeof body.tunnelId === 'string' && body.tunnelId.trim() ? body.tunnelId.trim() : undefined;
 
+    let activeTunnel: ActiveSessionTunnel | null = null;
     try {
+      if (tunnelId) {
+        activeTunnel = await startSessionTunnel(tunnelId);
+      }
       const info = deps.sessions.createSession(cli, validation.realPath, cols, rows, {
         model,
         permissionMode,
         reasoningEffort,
         resume,
+        tunnelId: activeTunnel?.tunnelId,
+        tunnelName: activeTunnel?.tunnelName,
+        extraEnv: activeTunnel?.env,
+        onTunnelCleanup: activeTunnel?.cleanup,
       });
       saveRecentWorkspace(validation.realPath);
       saveCliPreferences({
@@ -909,6 +974,7 @@ export function createApiRouter(deps: {
       });
       res.status(201).json({ session: info });
     } catch (err) {
+      activeTunnel?.cleanup();
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'MAX_SESSIONS_REACHED') {
         res.status(409).json({ error: 'MAX_SESSIONS_REACHED' });
@@ -916,6 +982,26 @@ export function createApiRouter(deps: {
       }
       res.status(500).json({ error: msg });
     }
+  });
+
+  router.get('/tunnels', (_req, res) => {
+    res.json({ tunnels: listTunnelProfilesView() });
+  });
+
+  router.post('/tunnels', (req, res) => {
+    try {
+      res.json({ tunnel: saveTunnelProfile(req.body ?? {}) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.delete('/tunnels/:id', (req, res) => {
+    res.json({ ok: deleteTunnelProfile(req.params.id) });
+  });
+
+  router.post('/tunnels/:id/test', async (req, res) => {
+    res.json(await testTunnelProfile(req.params.id));
   });
 
   router.delete('/sessions/:id', (req, res) => {
@@ -1827,6 +1913,93 @@ export function createApiRouter(deps: {
     }
     try {
       res.json(await mergeGitHubPullRequest(workspace, deps.guard, number, method ?? 'squash'));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/git/working-tree', async (req, res) => {
+    const workspace = typeof req.query.workspace === 'string' ? req.query.workspace : '';
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await getGitWorkingTree(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/stage', async (req, res) => {
+    const { workspace, files, stage } = (req.body ?? {}) as {
+      workspace?: string;
+      files?: string[];
+      stage?: boolean;
+    };
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await stageGitFiles(workspace, deps.guard, Array.isArray(files) ? files : [], stage !== false));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/suggest-commit', async (req, res) => {
+    const { workspace } = (req.body ?? {}) as { workspace?: string };
+    if (!workspace) {
+      res.status(400).json({ error: 'MISSING_WORKSPACE' });
+      return;
+    }
+    try {
+      res.json(await suggestCommitMessage(workspace, deps.guard));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/commit', async (req, res) => {
+    const { workspace, message, files, pushAfter } = (req.body ?? {}) as {
+      workspace?: string;
+      message?: string;
+      files?: string[];
+      pushAfter?: boolean;
+    };
+    if (!workspace || !message) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await commitGitChanges(workspace, deps.guard, { message, files, pushAfter: Boolean(pushAfter) }));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/conflict/action', async (req, res) => {
+    const { workspace, action } = (req.body ?? {}) as { workspace?: string; action?: 'continue' | 'abort' };
+    if (!workspace || (action !== 'continue' && action !== 'abort')) {
+      res.status(400).json({ error: 'MISSING_OR_INVALID_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await runConflictAction(workspace, deps.guard, action));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/git/conflict/snippet', async (req, res) => {
+    const { workspace, filePath } = (req.body ?? {}) as { workspace?: string; filePath?: string };
+    if (!workspace || !filePath) {
+      res.status(400).json({ error: 'MISSING_PARAMS' });
+      return;
+    }
+    try {
+      res.json(await readConflictSnippet(workspace, deps.guard, filePath));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

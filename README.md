@@ -226,6 +226,10 @@ flowchart TD
 | | `GET /api/ide/git/changes`, `GET /api/ide/git/diff` | Lấy danh sách file thay đổi & nội dung so sánh Diff |
 | **Git Sync & PR** | `GET /api/git/sync-status`, `POST /api/git/sync-action` | Kiểm tra `↑ Ahead / ↓ Behind` & `fetch` / `pull` / `push` nhanh 1-click |
 | | `GET /api/git/prs`, `POST /api/git/prs/{summary,create,checkout,merge}` | Tạo PR (tự điền từ commits), xem/checkout/merge PR qua `gh` CLI |
+| | `GET /api/git/working-tree`, `POST /api/git/{stage,suggest-commit,commit}` | Stage chọn lọc từng file, gợi ý Commit Message, Commit & Push |
+| | `POST /api/git/conflict/{action,snippet}` | Đọc đoạn conflict gửi AI sửa & chạy Continue / Abort Merge/Rebase |
+| **Per-Tab Tunnel** | `GET/POST /api/tunnels`, `DELETE /api/tunnels/:id`, `POST /api/tunnels/:id/test` | Quản lý SSH Dynamic Tunnel (`ssh -D` + HTTP→SOCKS5 bridge) & Proxy riêng theo từng Tab, Test Geo-IP (`CN`) |
+| **Agy Conversations** | `POST /api/cli/agy/conversations/batch-delete`, `GET/DELETE /.../trash`, `POST /.../trash/:id/restore` | Xóa chọn lọc/hàng loạt phiên chat vào Thùng rác 30 ngày, tự động dọn quá hạn, khôi phục hoặc dọn sạch |
 | **System** | `POST /api/ws-ticket`, `POST /api/shutdown` | Cấp vé kết nối WebSocket & tắt server an toàn |
 
 ---

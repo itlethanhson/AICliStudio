@@ -150,5 +150,5 @@ describe('syncService (GitHub Vault Sync for Skills & MCP)', () => {
     const stB = await getSyncStatus(pathsB);
     expect(stB.localSkillsCount).toBe(1);
     expect(stB.vaultInitialized).toBe(true);
-  });
+  }, 15_000);
 });

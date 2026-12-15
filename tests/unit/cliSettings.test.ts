@@ -1,22 +1,33 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgyAdapter } from '../../server/src/adapters/AgyAdapter.js';
 import { buildWhitelistedPtyEnv } from '../../server/src/adapters/envBuilder.js';
 import { DEFAULT_CONFIG } from '../../server/src/config/config.js';
+import { createApiRouter } from '../../server/src/http/routes.js';
 import {
   classifyResetState,
   clearAgyCliCaches,
   computeFullRecoveryAt,
   deleteAgyCachedAccount,
+  deleteAgyConversation,
+  deleteAgyConversationsBatch,
+  emptyAgyConversationTrash,
   getAgyAccountStatus,
   getAgyCreditsSetting,
   getCliSettingsView,
+  listAgyConversations,
+  listTrashedAgyConversations,
   loadAgyAccountsCache,
   loadAgyUsageHistory,
   maskSecret,
   parseAgyUsageLines,
+  purgeExpiredConversationTrash,
+  restoreTrashedAgyConversation,
   saveAgyCreditsSetting,
   saveClaudeSettings,
   saveCodexSettings,
@@ -336,5 +347,147 @@ describe('CliSettingsService & AgyAdapter', () => {
     expect(cache.accounts).toHaveLength(2);
     expect(cache.activeAccountId).toBe('thanhson.nsnqn@gmail.com');
     expect(cache.accounts.find((a) => a.accountId === 'thanhson.nsnqn@gmail.com')?.fullRecoveryAt).toBeNull();
+  });
+
+  it('moves deleted conversations to 30-day trash, restores them, and purges expired items', () => {
+    const baseDir = path.join(tmpDir, 'agy_trash_base');
+    const trashDir = path.join(tmpDir, 'agy_trash_store');
+    const convId = '11111111-2222-3333-4444-555555555555';
+    const pbPath = path.join(baseDir, 'conversations', `${convId}.pb`);
+    const brainPath = path.join(baseDir, 'brain', convId);
+    fs.mkdirSync(path.dirname(pbPath), { recursive: true });
+    fs.mkdirSync(brainPath, { recursive: true });
+    fs.writeFileSync(pbPath, 'pb-binary-content', 'utf8');
+    fs.writeFileSync(path.join(brainPath, 'task.md'), '# Test task', 'utf8');
+
+    const del = deleteAgyConversation(convId, { baseDir, trashDir });
+    expect(del.deleted).toBe(true);
+    expect(fs.existsSync(pbPath)).toBe(false);
+    expect(fs.existsSync(brainPath)).toBe(false);
+
+    const trashed = listTrashedAgyConversations(trashDir);
+    expect(trashed).toHaveLength(1);
+    expect(trashed[0].id).toBe(convId);
+    expect(trashed[0].daysLeft).toBeGreaterThanOrEqual(29);
+
+    const restored = restoreTrashedAgyConversation(convId, { baseDir, trashDir });
+    expect(restored.restored).toBe(true);
+    expect(fs.existsSync(pbPath)).toBe(true);
+    expect(fs.existsSync(path.join(brainPath, 'task.md'))).toBe(true);
+    expect(listTrashedAgyConversations(trashDir)).toHaveLength(0);
+
+    // Move to trash again, then purge with future timestamp (> 30 days)
+    deleteAgyConversation(convId, { baseDir, trashDir });
+    const purged = purgeExpiredConversationTrash(trashDir, Date.now() + 31 * 86_400_000);
+    expect(purged).toBe(1);
+    expect(listTrashedAgyConversations(trashDir)).toHaveLength(0);
+    expect(emptyAgyConversationTrash(undefined, trashDir).removedCount).toBe(0);
+  });
+
+  it('batch-deletes multiple conversations and routes DELETE /cli/agy/conversations/trash before /:id', async () => {
+    const baseDir = path.join(tmpDir, 'agy_batch_base');
+    const trashDir = path.join(tmpDir, 'agy_batch_trash');
+    const id1 = 'aaaaaaaa-1111-2222-3333-444444444444';
+    const id2 = 'bbbbbbbb-1111-2222-3333-444444444444';
+    const missingId = 'cccccccc-1111-2222-3333-444444444444';
+
+    for (const id of [id1, id2]) {
+      const pbPath = path.join(baseDir, 'conversations', `${id}.pb`);
+      fs.mkdirSync(path.dirname(pbPath), { recursive: true });
+      fs.writeFileSync(pbPath, `pb-${id}`, 'utf8');
+    }
+
+    const batchRes = deleteAgyConversationsBatch([id1, id2, missingId, 'invalid-id'], {
+      baseDir,
+      trashDir,
+    });
+    expect(batchRes.count).toBe(2);
+    expect(batchRes.deletedIds).toEqual([id1, id2]);
+    expect(listTrashedAgyConversations(trashDir)).toHaveLength(2);
+
+    // Verify Express router does not shadow DELETE /cli/agy/conversations/trash with /:id
+    const app = express();
+    const router = createApiRouter({
+      auth: {
+        requireHttpAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
+      } as never,
+      guard: {} as never,
+      sessions: { getAdapter: () => undefined } as never,
+      onShutdownRequested: () => {},
+    });
+    app.use('/api', router);
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/cli/agy/conversations/trash`, {
+        method: 'DELETE',
+      });
+      const body = (await res.json()) as { removedCount?: number; error?: string };
+      expect(res.status).toBe(200);
+      expect(typeof body.removedCount).toBe('number');
+      expect(body.error).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('hides trashed and permanently-deleted conversations from listAgyConversations even when still in conversation_summaries.db', async () => {
+    const baseDir = path.join(tmpDir, 'agy_db_trash_base');
+    const trashDir = path.join(tmpDir, 'agy_db_trash_store');
+    const deletedFile = path.join(tmpDir, 'agy_db_deleted.json');
+    const idWithPb = 'dddddddd-1111-2222-3333-444444444444';
+    const idDbOnly = 'eeeeeeee-1111-2222-3333-444444444444';
+
+    const pbPath = path.join(baseDir, 'conversations', `${idWithPb}.pb`);
+    fs.mkdirSync(path.dirname(pbPath), { recursive: true });
+    fs.writeFileSync(pbPath, 'pb-content', 'utf8');
+
+    const req = createRequire(import.meta.url);
+    const sqlite = req('node:sqlite') as {
+      DatabaseSync: new (p: string) => { exec: (s: string) => void; prepare: (s: string) => { run: (...a: unknown[]) => void }; close: () => void };
+    };
+    const db = new sqlite.DatabaseSync(path.join(baseDir, 'conversation_summaries.db'));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT "",
+        preview TEXT NOT NULL DEFAULT "",
+        step_count INTEGER NOT NULL DEFAULT 0,
+        last_modified_time DATETIME NOT NULL,
+        workspace_uris TEXT NOT NULL
+      );
+    `);
+    const ins = db.prepare(
+      'INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, last_modified_time, workspace_uris) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    ins.run(idWithPb, 'With PB', '', 2, '2026-12-03 08:00:00+00:00', JSON.stringify(['file:///D:/work/Proj']));
+    ins.run(idDbOnly, 'DB Only', '', 1, '2026-12-03 09:00:00+00:00', JSON.stringify(['file:///D:/work/Proj']));
+    db.close();
+
+    // Initially both appear
+    let active = await listAgyConversations({ baseDir, skipCli: true, includeAll: true, trashDir, deletedFile });
+    expect(active.map((c) => c.id)).toEqual([idDbOnly, idWithPb]);
+
+    // Batch-delete both -> both move to trash and disappear from listAgyConversations
+    const batchRes = deleteAgyConversationsBatch([idWithPb, idDbOnly], { baseDir, trashDir, deletedFile });
+    expect(batchRes.count).toBe(2);
+    expect(listTrashedAgyConversations(trashDir)).toHaveLength(2);
+
+    active = await listAgyConversations({ baseDir, skipCli: true, includeAll: true, trashDir, deletedFile });
+    expect(active).toEqual([]);
+
+    // Restore idWithPb -> reappears in active list
+    const restored = restoreTrashedAgyConversation(idWithPb, { baseDir, trashDir, deletedFile });
+    expect(restored.restored).toBe(true);
+    active = await listAgyConversations({ baseDir, skipCli: true, includeAll: true, trashDir, deletedFile });
+    expect(active.map((c) => c.id)).toEqual([idWithPb]);
+
+    // Permanently delete idDbOnly from trash -> stays hidden even though still in conversation_summaries.db
+    const emptied = emptyAgyConversationTrash(idDbOnly, trashDir, deletedFile);
+    expect(emptied.removedCount).toBe(1);
+    active = await listAgyConversations({ baseDir, skipCli: true, includeAll: true, trashDir, deletedFile });
+    expect(active.map((c) => c.id)).toEqual([idWithPb]);
   });
 });

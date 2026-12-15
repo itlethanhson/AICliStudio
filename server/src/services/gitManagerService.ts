@@ -920,3 +920,246 @@ export async function mergeGitHubPullRequest(
   );
   return { ok: true, output: `${stdout}\n${stderr}`.trim() || `Đã merge PR #${prNumber} (${method}).` };
 }
+
+export interface GitWorkingFileItem {
+  path: string;
+  code: string;
+  staged: boolean;
+  unstaged: boolean;
+  conflict: boolean;
+}
+
+export interface GitWorkingTreeState {
+  files: GitWorkingFileItem[];
+  inMerge: boolean;
+  inRebase: boolean;
+}
+
+function sanitizeRepoRelativePaths(root: string, guard: WorkspaceGuard, files: string[]): string[] {
+  const clean: string[] = [];
+  for (const raw of files) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed || trimmed.includes('\0')) continue;
+    const resolved = guard.resolveInsideWorkspace(root, trimmed);
+    if (!resolved.ok) {
+      throw new Error(`INVALID_FILE_PATH: ${trimmed}`);
+    }
+    const rel = path.relative(root, resolved.realPath).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..')) clean.push(rel);
+  }
+  return Array.from(new Set(clean));
+}
+
+async function detectGitOpState(root: string): Promise<{ inMerge: boolean; inRebase: boolean }> {
+  const [mergeHead, rebaseMerge, rebaseApply] = await Promise.all([
+    runGit(root, ['rev-parse', '--git-path', 'MERGE_HEAD'], 3000).catch(() => ''),
+    runGit(root, ['rev-parse', '--git-path', 'rebase-merge'], 3000).catch(() => ''),
+    runGit(root, ['rev-parse', '--git-path', 'rebase-apply'], 3000).catch(() => ''),
+  ]);
+  const existsRel = (p: string) => {
+    if (!p) return false;
+    const abs = path.isAbsolute(p) ? p : path.join(root, p);
+    return fs.existsSync(abs);
+  };
+  return {
+    inMerge: existsRel(mergeHead),
+    inRebase: existsRel(rebaseMerge) || existsRel(rebaseApply),
+  };
+}
+
+export async function getGitWorkingTree(
+  workspaceRoot: string,
+  guard: WorkspaceGuard
+): Promise<GitWorkingTreeState> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  if (!(await detectIsGitRepo(root))) {
+    return { files: [], inMerge: false, inRebase: false };
+  }
+
+  const [statusOut, opState] = await Promise.all([
+    runGit(root, ['status', '--porcelain', '-uall'], 5000).catch(() => ''),
+    detectGitOpState(root),
+  ]);
+
+  const conflictCodes = new Set(['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD']);
+  const files: GitWorkingFileItem[] = [];
+  for (const line of statusOut.split(/\r?\n/)) {
+    if (!line || line.length < 4) continue;
+    const code = line.slice(0, 2);
+    let filePath = line.slice(3).trim();
+    const arrowIdx = filePath.indexOf(' -> ');
+    if (arrowIdx !== -1) filePath = filePath.slice(arrowIdx + 4).trim();
+    if (filePath.startsWith('"') && filePath.endsWith('"')) {
+      filePath = filePath.slice(1, -1);
+    }
+    const x = code[0];
+    const y = code[1];
+    const conflict = conflictCodes.has(code);
+    const staged = !conflict && x !== ' ' && x !== '?';
+    const unstaged = conflict || y !== ' ' || code === '??';
+    files.push({ path: filePath, code, staged, unstaged, conflict });
+    if (files.length >= 250) break;
+  }
+
+  return { files, ...opState };
+}
+
+export async function stageGitFiles(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  files: string[],
+  stage: boolean
+): Promise<GitWorkingTreeState> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  const cleanFiles = sanitizeRepoRelativePaths(root, guard, files);
+  if (stage) {
+    if (cleanFiles.length === 0) {
+      await runGit(root, ['add', '-A'], 15_000);
+    } else {
+      await runGit(root, ['add', '--', ...cleanFiles], 15_000);
+    }
+  } else {
+    if (cleanFiles.length === 0) {
+      await runGit(root, ['reset', 'HEAD', '--'], 15_000).catch(() => '');
+    } else {
+      await runGit(root, ['reset', 'HEAD', '--', ...cleanFiles], 15_000).catch(() => '');
+    }
+  }
+
+  return getGitWorkingTree(root, guard);
+}
+
+export async function suggestCommitMessage(
+  workspaceRoot: string,
+  guard: WorkspaceGuard
+): Promise<{ message: string; stagedCount: number }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  const tree = await getGitWorkingTree(root, guard);
+  const stagedFiles = tree.files.filter((f) => f.staged);
+  const targetFiles = stagedFiles.length > 0 ? stagedFiles : tree.files;
+  if (targetFiles.length === 0) {
+    return { message: 'chore: update workspace', stagedCount: 0 };
+  }
+
+  const paths = targetFiles.map((f) => f.path);
+  const allDocs = paths.every((p) => /\.(md|txt)$/i.test(p) || p.startsWith('docs/'));
+  const allTests = paths.every((p) => /test|spec/i.test(p));
+  const hasNew = targetFiles.some((f) => f.code.includes('A') || f.code === '??');
+  const diffOut = await runGit(root, ['diff', '--cached', '--unified=0'], 4000).catch(() => '');
+  const hasFixHint = /\b(fix|bug|error|issue|patch|ssrf|timeout)\b/i.test(diffOut);
+
+  const prefix = allDocs ? 'docs' : allTests ? 'test' : hasFixHint ? 'fix' : hasNew ? 'feat' : 'chore';
+  const topNames = paths.slice(0, 3).map((p) => path.basename(p));
+  const suffix = paths.length > 3 ? ` (+${paths.length - 3} files)` : '';
+  return {
+    message: `${prefix}: update ${topNames.join(', ')}${suffix}`,
+    stagedCount: stagedFiles.length,
+  };
+}
+
+export async function commitGitChanges(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  options: { message: string; files?: string[]; pushAfter?: boolean }
+): Promise<{ ok: boolean; output: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  const msg = (options.message || '').trim().slice(0, 500);
+  if (!msg) throw new Error('MISSING_COMMIT_MESSAGE: Cần nhập nội dung commit.');
+
+  if (Array.isArray(options.files) && options.files.length > 0) {
+    const cleanFiles = sanitizeRepoRelativePaths(root, guard, options.files);
+    if (cleanFiles.length > 0) {
+      await runGit(root, ['add', '--', ...cleanFiles], 15_000);
+    }
+  }
+
+  let output = await runGit(root, ['commit', '-m', msg], 25_000);
+  if (options.pushAfter) {
+    try {
+      const pushOut = await runGit(root, ['push'], 45_000);
+      output = `${output}\n${pushOut}`.trim();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (/has no upstream branch/i.test(errMsg)) {
+        const pushOut = await runGit(root, ['push', '-u', 'origin', 'HEAD'], 45_000);
+        output = `${output}\n${pushOut}`.trim();
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return { ok: true, output: output || 'Đã commit thành công.' };
+}
+
+export async function runConflictAction(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  action: 'continue' | 'abort'
+): Promise<{ ok: boolean; output: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+
+  const op = await detectGitOpState(root);
+  if (op.inRebase) {
+    if (action === 'abort') {
+      const out = await runGit(root, ['rebase', '--abort'], 20_000);
+      return { ok: true, output: out || 'Đã hủy bỏ quá trình Rebase.' };
+    }
+    const out = await runGit(root, ['-c', 'core.editor=true', 'rebase', '--continue'], 25_000);
+    return { ok: true, output: out || 'Đã tiếp tục Rebase thành công.' };
+  }
+
+  if (op.inMerge) {
+    if (action === 'abort') {
+      const out = await runGit(root, ['merge', '--abort'], 20_000);
+      return { ok: true, output: out || 'Đã hủy bỏ quá trình Merge.' };
+    }
+    const out = await runGit(root, ['commit', '--no-edit'], 25_000);
+    return { ok: true, output: out || 'Đã hoàn tất Merge commit.' };
+  }
+
+  throw new Error('NO_ACTIVE_MERGE_OR_REBASE: Hiện không có phiên Merge hoặc Rebase nào đang chạy.');
+}
+
+export async function readConflictSnippet(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  filePath: string
+): Promise<{ path: string; snippet: string }> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) throw new Error(check.reason);
+  const root = check.realPath;
+  const resolved = guard.resolveInsideWorkspace(root, filePath);
+  if (!resolved.ok) throw new Error(resolved.reason);
+
+  const raw = fs.readFileSync(resolved.realPath, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  const excerpts: string[] = [];
+  let inConflict = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('<<<<<<<')) inConflict = true;
+    if (inConflict) excerpts.push(`${i + 1}: ${l}`);
+    if (l.startsWith('>>>>>>>')) {
+      inConflict = false;
+      excerpts.push('---');
+    }
+    if (excerpts.length >= 160) break;
+  }
+  const snippet = (excerpts.length > 0 ? excerpts.join('\n') : raw).slice(0, 6000);
+  return { path: path.relative(root, resolved.realPath).replace(/\\/g, '/'), snippet };
+}

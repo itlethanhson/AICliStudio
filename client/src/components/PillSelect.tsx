@@ -35,7 +35,7 @@ interface PillSelectProps<T extends string> {
     active: boolean;
     onToggle: () => void;
   };
-  footer?: ReactNode;
+  footer?: ReactNode | ((close: () => void) => ReactNode);
   onChange: (next: T) => void;
 }
 
@@ -232,7 +232,16 @@ export function PillSelect<T extends string>({
             );
           })
           )}
-          {footer && <div className="popover-footer">{footer}</div>}
+          {footer && (
+            <div className="popover-footer">
+              {typeof footer === 'function'
+                ? footer(() => {
+                    setOpen(false);
+                    setHoveredSub(null);
+                  })
+                : footer}
+            </div>
+          )}
         </div>
       )}
       {open && hoveredSub && (

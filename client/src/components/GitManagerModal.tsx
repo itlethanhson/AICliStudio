@@ -5,6 +5,7 @@ import {
   type GitDaySchedule,
   type GitHubPullRequestItem,
   type GitHubRepoItem,
+  type GitWorkingTreeState,
   type GitScheduleMode,
   type GitScheduleStatusView,
   type GitWorkspaceInfo,
@@ -38,15 +39,20 @@ function highlightMatch(text: string, query: string): ReactNode {
 interface GitManagerModalProps {
   workspacePath: string;
   onSelectWorkspace: (path: string) => void;
+  onAskAiAboutConflict?: (prompt: string) => void;
   onClose: () => void;
 }
 
 export function GitManagerModal({
   workspacePath,
   onSelectWorkspace,
+  onAskAiAboutConflict,
   onClose,
 }: GitManagerModalProps) {
-  const [tab, setTab] = useState<'identity' | 'branches' | 'prs' | 'repos' | 'schedule'>('identity');
+  const [tab, setTab] = useState<'identity' | 'changes' | 'branches' | 'prs' | 'repos' | 'schedule'>('identity');
+  const [workingTree, setWorkingTree] = useState<GitWorkingTreeState | null>(null);
+  const [changesLoaded, setChangesLoaded] = useState(false);
+  const [commitMsg, setCommitMsg] = useState('');
   const [prs, setPrs] = useState<GitHubPullRequestItem[]>([]);
   const [prsAvailable, setPrsAvailable] = useState(true);
   const [prsLoaded, setPrsLoaded] = useState(false);
@@ -436,6 +442,22 @@ export function GitManagerModal({
           </button>
           <button
             type="button"
+            className={`btn btn-icon-mini ${tab === 'changes' ? 'btn-primary' : ''}`}
+            onClick={() => {
+              setTab('changes');
+              if (!changesLoaded && workspacePath) {
+                setChangesLoaded(true);
+                void api
+                  .getGitWorkingTree(workspacePath)
+                  .then((wt) => setWorkingTree(wt))
+                  .catch(() => {});
+              }
+            }}
+          >
+            Commit &amp; Conflict {workingTree ? `(${workingTree.files.length})` : ''}
+          </button>
+          <button
+            type="button"
             className={`btn btn-icon-mini ${tab === 'branches' ? 'btn-primary' : ''}`}
             onClick={() => setTab('branches')}
           >
@@ -591,6 +613,268 @@ export function GitManagerModal({
                   onClick={() => void handleTestRemote()}
                 >
                   Test kết nối
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'changes' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {(workingTree?.inMerge || workingTree?.inRebase || (workingTree?.files.some((f) => f.conflict) ?? false)) && (
+              <div className="git-mgr-box" style={{ borderColor: 'rgba(248, 113, 113, 0.45)', background: 'rgba(248, 113, 113, 0.08)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: '#fca5a5' }}>
+                    Đang trong phiên {workingTree?.inRebase ? 'Rebase' : 'Merge'} —{' '}
+                    {workingTree?.files.filter((f) => f.conflict).length ?? 0} file xung đột
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-icon-mini"
+                      disabled={busy || (workingTree?.files.some((f) => f.conflict) ?? false)}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErr(null);
+                        try {
+                          const res = await api.runConflictAction(workspacePath, 'continue');
+                          setStatusMsg(res.output);
+                          setWorkingTree(await api.getGitWorkingTree(workspacePath));
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Tiếp tục {workingTree?.inRebase ? 'Rebase' : 'Merge'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      style={{ color: '#fca5a5' }}
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErr(null);
+                        try {
+                          const res = await api.runConflictAction(workspacePath, 'abort');
+                          setStatusMsg(res.output);
+                          setWorkingTree(await api.getGitWorkingTree(workspacePath));
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Hủy bỏ (Abort)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="git-mgr-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  File thay đổi ({workingTree?.files.length ?? 0})
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        setWorkingTree(await api.stageGitFiles(workspacePath, [], true));
+                      } catch (e) {
+                        setErr(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Stage tất cả
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        setWorkingTree(await api.stageGitFiles(workspacePath, [], false));
+                      } catch (e) {
+                        setErr(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Bỏ stage
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-icon-mini"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        setWorkingTree(await api.getGitWorkingTree(workspacePath));
+                      } catch (e) {
+                        setErr(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <RefreshIcon size={11} />
+                    <span>Làm mới</span>
+                  </button>
+                </div>
+              </div>
+
+              {!workingTree || workingTree.files.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-dim)', marginTop: 6 }}>
+                  Working tree sạch, không có file thay đổi.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6, maxHeight: 210, overflowY: 'auto' }}>
+                  {workingTree.files.map((f) => (
+                    <div key={f.path} className="git-branch-row" style={{ alignItems: 'center' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 7, flex: 1, minWidth: 0, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={f.staged}
+                          disabled={busy}
+                          onChange={async (e) => {
+                            setBusy(true);
+                            setErr(null);
+                            try {
+                              setWorkingTree(await api.stageGitFiles(workspacePath, [f.path], e.target.checked));
+                            } catch (err) {
+                              setErr(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        />
+                        <span
+                          className={`statusbar-pill ${f.conflict ? 'warn' : ''}`}
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 10, minWidth: 28, textAlign: 'center' }}
+                        >
+                          {f.code}
+                        </span>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {f.path}
+                        </span>
+                      </label>
+                      {f.conflict && onAskAiAboutConflict && (
+                        <button
+                          type="button"
+                          className="btn btn-icon-mini"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              const snip = await api.readConflictSnippet(workspacePath, f.path);
+                              onAskAiAboutConflict(
+                                `Hãy kiểm tra và giải quyết conflict Git trong file \`${snip.path}\` giúp tôi (giữ logic đúng của cả hai bên rồi xóa markers <<<<<<< ======= >>>>>>>):\n\n\`\`\`\n${snip.snippet}\n\`\`\``
+                              );
+                            } catch (e) {
+                              setErr(e instanceof Error ? e.message : String(e));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Gửi AI sửa
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="git-mgr-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>Tạo Commit</span>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    try {
+                      const s = await api.suggestCommitMessage(workspacePath);
+                      setCommitMsg(s.message);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Gợi ý Message
+                </button>
+              </div>
+              <input
+                className="input"
+                style={{ marginTop: 6, width: '100%' }}
+                value={commitMsg}
+                onChange={(e) => setCommitMsg(e.target.value)}
+                placeholder="feat: mô tả ngắn gọn thay đổi..."
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={busy || !commitMsg.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setStatusMsg(null);
+                    try {
+                      const staged = workingTree?.files.filter((f) => f.staged).map((f) => f.path) ?? [];
+                      const res = await api.commitGitChanges(workspacePath, commitMsg, staged.length === 0 ? workingTree?.files.map((f) => f.path) : undefined, false);
+                      setStatusMsg(res.output);
+                      setCommitMsg('');
+                      setWorkingTree(await api.getGitWorkingTree(workspacePath));
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Commit
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon-mini"
+                  disabled={busy || !commitMsg.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setStatusMsg(null);
+                    try {
+                      const staged = workingTree?.files.filter((f) => f.staged).map((f) => f.path) ?? [];
+                      const res = await api.commitGitChanges(workspacePath, commitMsg, staged.length === 0 ? workingTree?.files.map((f) => f.path) : undefined, true);
+                      setStatusMsg(res.output);
+                      setCommitMsg('');
+                      setWorkingTree(await api.getGitWorkingTree(workspacePath));
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Commit &amp; Push
                 </button>
               </div>
             </div>

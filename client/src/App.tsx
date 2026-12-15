@@ -1,12 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliSettingsModal } from './components/CliSettingsModal';
 import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import { GitManagerModal } from './components/GitManagerModal';
 import { TelegramBridgeModal } from './components/TelegramBridgeModal';
+import { TunnelModal, buildTunnelRenewPrompt } from './components/TunnelModal';
 import {
   ClaudeBrandIcon,
   CpuIcon,
@@ -97,6 +98,37 @@ function loadIdeTreeOnlyWidth(): number {
   return DEFAULT_TREE_ONLY_WIDTH_PX;
 }
 
+function parseSizeToBytes(sizeStr?: string): number {
+  if (!sizeStr) return 0;
+  const m = sizeStr.trim().match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+  if (!m) return 0;
+  const val = Number.parseFloat(m[1]);
+  if (!Number.isFinite(val)) return 0;
+  const unit = m[2].toUpperCase();
+  const mult =
+    unit === 'TB'
+      ? 1024 ** 4
+      : unit === 'GB'
+        ? 1024 ** 3
+        : unit === 'MB'
+          ? 1024 ** 2
+          : unit === 'KB'
+            ? 1024
+            : 1;
+  return Math.round(val * mult);
+}
+
+function formatBytesClient(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
 const CLI_LABELS: Record<string, string> = {
   codex: 'Codex',
   claude: 'Claude',
@@ -133,6 +165,15 @@ export function App() {
   const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatus | null>(null);
   const [gitSyncBusy, setGitSyncBusy] = useState(false);
   const [gitSyncMenuOpen, setGitSyncMenuOpen] = useState(false);
+  const [tunnels, setTunnels] = useState<TunnelProfileView[]>([]);
+  const [showTunnelModal, setShowTunnelModal] = useState(false);
+  const [tunnelSnoozeUntil, setTunnelSnoozeUntil] = useState<number>(() => {
+    try {
+      return Number(localStorage.getItem('aicli_tunnel_snooze_until')) || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [showPicker, setShowPicker] = useState(false);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => [
@@ -256,9 +297,10 @@ export function App() {
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const [convModal, setConvModal] = useState<{
-    type: 'rename' | 'detail' | 'delete';
+    type: 'rename' | 'detail' | 'delete' | 'delete-all' | 'manage';
     id: string;
     title: string;
+    ids?: string[];
     detail?: {
       id: string;
       title: string;
@@ -274,6 +316,11 @@ export function App() {
   } | null>(null);
   const [convRenameDraft, setConvRenameDraft] = useState('');
   const [convActionBusy, setConvActionBusy] = useState(false);
+  const [convSelectedIds, setConvSelectedIds] = useState<string[]>([]);
+  const [convManageFilter, setConvManageFilter] = useState('');
+  const [convManageTab, setConvManageTab] = useState<'active' | 'trash'>('active');
+  const [trashedConvs, setTrashedConvs] = useState<TrashedConversationItem[]>([]);
+  const [convManageErr, setConvManageErr] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -553,6 +600,18 @@ export function App() {
     };
   }, [tokenReady, workspacePath, session?.sessionId]);
 
+  const refreshTunnels = useCallback(() => {
+    if (!tokenReady) return;
+    api
+      .listTunnels()
+      .then((res) => setTunnels(Array.isArray(res?.tunnels) ? res.tunnels : []))
+      .catch(() => {});
+  }, [tokenReady]);
+
+  useEffect(() => {
+    refreshTunnels();
+  }, [refreshTunnels]);
+
   const handleQuickGitSync = async (action: 'fetch' | 'pull' | 'push') => {
     if (!workspacePath || gitSyncBusy) return;
     setGitSyncBusy(true);
@@ -663,6 +722,7 @@ export function App() {
         permissionMode,
         reasoningEffort,
         conversationId: selectedCli === 'agy' && activeConv ? activeConv : undefined,
+        tunnelId: activeTab.tunnelId || undefined,
       });
       setSession(res.session);
       setSessionState(res.session.state);
@@ -978,6 +1038,7 @@ export function App() {
         permissionMode: targetPerm,
         reasoningEffort,
         conversationId: targetCli === 'agy' && targetConv ? targetConv : undefined,
+        tunnelId: activeTab.tunnelId || undefined,
       });
       setSession(res.session);
       setSessionState(res.session.state);
@@ -1023,6 +1084,76 @@ export function App() {
     setConvModal({ type: 'delete', id, title });
   };
 
+  const handleOpenConvDeleteAll = () => {
+    const ids = visibleAgyConversations.map((c) => c.id).filter(Boolean);
+    if (ids.length === 0) return;
+    setConvModal({
+      type: 'delete-all',
+      id: 'all',
+      ids,
+      title: currentWorkspaceName || 'workspace hiện tại',
+    });
+  };
+
+  const refreshTrashedConvs = useCallback(() => {
+    if (!tokenReady || !cliStatus?.agy?.available) return;
+    api
+      .listTrashedAgyConversations()
+      .then((res) => setTrashedConvs(Array.isArray(res?.items) ? res.items : []))
+      .catch(() => {});
+  }, [tokenReady, cliStatus?.agy?.available]);
+
+  const handleOpenConvManage = (initialTab: 'active' | 'trash' = 'active') => {
+    setConvSelectedIds([]);
+    setConvManageFilter('');
+    setConvManageErr(null);
+    setConvManageTab(initialTab);
+    refreshTrashedConvs();
+    setConvModal({
+      type: 'manage',
+      id: 'manage',
+      title: currentWorkspaceName || 'Tất cả workspace',
+    });
+  };
+
+  const handleDeleteSelectedConvs = async () => {
+    if (convSelectedIds.length === 0) return;
+    const targetIds = [...convSelectedIds];
+    setConvActionBusy(true);
+    setConvManageErr(null);
+    try {
+      const res = await api.deleteAgyConversationsBatch(targetIds);
+      if (res.count === 0) {
+        setConvManageErr('Không tìm thấy tệp phiên chat trên ổ đĩa để chuyển vào thùng rác (có thể phiên đã bị xóa trước đó hoặc chỉ nằm trong bộ nhớ tạm IDE).');
+        refreshAgyConversations();
+        return;
+      }
+      const deletedSet = new Set(res.deletedIds);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.agyConversationId && deletedSet.has(t.agyConversationId)
+            ? { ...t, agyConversationId: '' }
+            : t
+        )
+      );
+      setConvSelectedIds([]);
+      refreshTrashedConvs();
+      refreshAgyConversations();
+      setInfoMsg(`Đã chuyển ${res.count} phiên chat vào Thùng rác 30 ngày.`);
+      setConvModal(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const friendly =
+        msg === 'API_ROUTE_NOT_FOUND' || msg.includes('404')
+          ? 'Server đang chạy bản cũ chưa có API mới. Hãy khởi động lại server AICliStudio (Restart Server) rồi thử lại.'
+          : msg;
+      setConvManageErr(friendly);
+      setBannerMsg(`Xóa phiên đã chọn thất bại: ${friendly}`);
+    } finally {
+      setConvActionBusy(false);
+    }
+  };
+
   const handleSaveConvRename = async () => {
     if (!convModal || convModal.type !== 'rename') return;
     setConvActionBusy(true);
@@ -1039,16 +1170,48 @@ export function App() {
 
   const handleConfirmConvDelete = async () => {
     if (!convModal || convModal.type !== 'delete') return;
+    const targetId = convModal.id;
     setConvActionBusy(true);
     try {
-      await api.deleteAgyConversation(convModal.id);
-      if (agyConversationId === convModal.id) {
-        setAgyConversationId('');
-      }
+      await api.deleteAgyConversation(targetId);
+      setTabs((prev) =>
+        prev.map((t) => (t.agyConversationId === targetId ? { ...t, agyConversationId: '' } : t))
+      );
       setConvModal(null);
+      refreshTrashedConvs();
       refreshAgyConversations();
     } catch (err) {
       setBannerMsg(`Xóa phiên thất bại: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConvActionBusy(false);
+    }
+  };
+
+  const handleConfirmConvDeleteAll = async () => {
+    if (!convModal || convModal.type !== 'delete-all' || !convModal.ids?.length) return;
+    setConvActionBusy(true);
+    try {
+      const res = await api.deleteAgyConversationsBatch(convModal.ids);
+      if (res.count === 0) {
+        setConvModal(null);
+        setBannerMsg('Không có phiên chat nào được chuyển vào Thùng rác (có thể đã bị xóa trước đó).');
+        refreshAgyConversations();
+        return;
+      }
+      const deletedSet = new Set(res.deletedIds);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.agyConversationId && deletedSet.has(t.agyConversationId)
+            ? { ...t, agyConversationId: '' }
+            : t
+        )
+      );
+      setConvModal(null);
+      setInfoMsg(`Đã chuyển ${res.count} phiên chat vào Thùng rác 30 ngày.`);
+      refreshTrashedConvs();
+      refreshAgyConversations();
+    } catch (err) {
+      setBannerMsg(`Xóa tất cả phiên thất bại: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setConvActionBusy(false);
     }
@@ -1239,6 +1402,10 @@ export function App() {
       cancelled = true;
     };
   }, [tokenReady, cliStatus?.agy?.available, workspacePath, filterConvByWorkspace]);
+
+  useEffect(() => {
+    refreshTrashedConvs();
+  }, [refreshTrashedConvs]);
 
   useEffect(() => {
     return refreshAgyConversations();
@@ -1521,9 +1688,9 @@ export function App() {
                       { value: '', label: 'Phiên mới' },
                       ...visibleAgyConversations.map((c) => ({
                         value: c.id,
-                        label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
+                        label: `[Agy] ${c.title || c.id.slice(0, 8)}${c.size ? ` (${c.size})` : ''}`,
                         group: c.pinned ? 'Pinned Conversations' : 'Conversations',
-                        description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
+                        description: `${c.workspace ? `${c.workspace} · ` : ''}${c.size ? `${c.size} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
                       })),
                     ]}
                     disabled={restarting}
@@ -1540,6 +1707,37 @@ export function App() {
                         : undefined
                     }
                     title="Chọn conversation đã lưu trong Antigravity IDE"
+                    footer={
+                      visibleAgyConversations.length > 0 || trashedConvs.length > 0
+                        ? (close) => (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                              {visibleAgyConversations.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-icon-mini"
+                                  onClick={() => {
+                                    close();
+                                    handleOpenConvManage('active');
+                                  }}
+                                >
+                                  <TrashIcon size={12} />
+                                  <span>Chọn xóa ({visibleAgyConversations.length})</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-icon-mini"
+                                onClick={() => {
+                                  close();
+                                  handleOpenConvManage('trash');
+                                }}
+                              >
+                                <span>Thùng rác ({trashedConvs.length})</span>
+                              </button>
+                            </div>
+                          )
+                        : undefined
+                    }
                     onChange={handleAgyConversationChange}
                   />
                   <span className="divider-v" />
@@ -1962,9 +2160,9 @@ export function App() {
                                   { value: '', label: 'Phiên mới' },
                                   ...visibleAgyConversations.map((c) => ({
                                     value: c.id,
-                                    label: `[Agy] ${c.title || c.id.slice(0, 8)}`,
+                                    label: `[Agy] ${c.title || c.id.slice(0, 8)}${c.size ? ` (${c.size})` : ''}`,
                                     group: c.pinned ? 'Pinned Conversations' : 'Conversations',
-                                    description: `${c.workspace ? `${c.workspace} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
+                                    description: `${c.workspace ? `${c.workspace} · ` : ''}${c.size ? `${c.size} · ` : ''}${c.modified || c.id.slice(0, 8)}`,
                                   })),
                                 ]}
                                 variant="ghost"
@@ -1980,37 +2178,95 @@ export function App() {
                                     : undefined
                                 }
                                 title="Chọn phiên chat (tự đồng bộ tay bằng Memory & Lịch sử nếu cần)"
+                                footer={
+                                  visibleAgyConversations.length > 0 || trashedConvs.length > 0
+                                    ? (close) => (
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                                          {visibleAgyConversations.length > 0 && (
+                                            <button
+                                              type="button"
+                                              className="btn btn-icon-mini"
+                                              onClick={() => {
+                                                close();
+                                                handleOpenConvManage('active');
+                                              }}
+                                            >
+                                              <TrashIcon size={12} />
+                                              <span>Chọn xóa ({visibleAgyConversations.length})</span>
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            className="btn btn-icon-mini"
+                                            onClick={() => {
+                                              close();
+                                              handleOpenConvManage('trash');
+                                            }}
+                                          >
+                                            <span>Thùng rác ({trashedConvs.length})</span>
+                                          </button>
+                                        </div>
+                                      )
+                                    : undefined
+                                }
                                 onChange={(nextConv) => {
                                   setActiveTabId(tab.id);
                                   handleAgyConversationChange(nextConv);
                                 }}
                               />
-                              {tab.agyConversationId && (
+                              {(tab.agyConversationId || visibleAgyConversations.length > 0) && (
                                 <div className="launch-conv-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn-icon-mini"
-                                    title="Đổi tên phiên chat"
-                                    onClick={() => handleOpenConvRename(tab.agyConversationId)}
-                                  >
-                                    <EditIcon size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-icon-mini"
-                                    title="Xem chi tiết phiên chat"
-                                    onClick={() => void handleOpenConvDetail(tab.agyConversationId)}
-                                  >
-                                    <EyeIcon size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-icon-mini"
-                                    title="Xóa phiên chat"
-                                    onClick={() => handleOpenConvDelete(tab.agyConversationId)}
-                                  >
-                                    <TrashIcon size={12} />
-                                  </button>
+                                  {tab.agyConversationId && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn btn-icon-mini"
+                                        title="Đổi tên phiên chat"
+                                        onClick={() => handleOpenConvRename(tab.agyConversationId)}
+                                      >
+                                        <EditIcon size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-icon-mini"
+                                        title="Xem chi tiết phiên chat"
+                                        onClick={() => void handleOpenConvDetail(tab.agyConversationId)}
+                                      >
+                                        <EyeIcon size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-icon-mini"
+                                        title="Xóa phiên chat"
+                                        onClick={() => handleOpenConvDelete(tab.agyConversationId)}
+                                      >
+                                        <TrashIcon size={12} />
+                                      </button>
+                                    </>
+                                  )}
+                                  {visibleAgyConversations.length > 0 && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn btn-icon-mini"
+                                        title="Tick chọn nhiều phiên chat để xóa"
+                                        onClick={() => handleOpenConvManage('active')}
+                                      >
+                                        <span>Chọn xóa</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        title={`Xóa tất cả ${visibleAgyConversations.length} phiên chat của tab/workspace này`}
+                                        onClick={handleOpenConvDeleteAll}
+                                      >
+                                        <span style={{ color: '#ef4444', display: 'inline-flex' }}>
+                                          <TrashIcon size={12} />
+                                        </span>
+                                        <span>Xóa tất cả ({visibleAgyConversations.length})</span>
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -2072,6 +2328,111 @@ export function App() {
                               onChange={handleEffortChange}
                             />
                           </div>
+
+                          <div className="launch-config-item full">
+                            <PillSelect
+                              icon={<ShieldIcon size={12} />}
+                              label="Đường hầm mạng"
+                              value={tab.tunnelId || ''}
+                              options={[
+                                { value: '', label: 'Mặc định (IP máy hiện tại)', description: 'Không dùng proxy/SSH riêng cho tab này' },
+                                ...tunnels.map((t) => ({
+                                  value: t.id,
+                                  label: `[${t.countryHint || 'CN'}] ${t.name}${
+                                    t.expiringStatus === 'expired'
+                                      ? ' (Hết hạn)'
+                                      : t.expiringStatus === 'soon'
+                                        ? ' (Sắp hết hạn)'
+                                        : ''
+                                  }`,
+                                  description: t.kind === 'ssh' ? `SSH: ${t.username}@${t.host}:${t.port}` : `Proxy: ${t.proxyUrl}`,
+                                })),
+                              ]}
+                              variant="ghost"
+                              title="Chọn đường hầm riêng (SSH/Proxy) chỉ áp dụng cho Tab này"
+                              onChange={(nextTunnelId) => {
+                                updateTab(tab.id, (prev) => ({ ...prev, tunnelId: nextTunnelId }));
+                              }}
+                            />
+                            {(() => {
+                              const expiring = tunnels.filter(
+                                (t) => t.expiringStatus === 'expired' || t.expiringStatus === 'soon'
+                              );
+                              if (expiring.length === 0 || Date.now() < tunnelSnoozeUntil) return null;
+                              const first = expiring[0];
+                              return (
+                                <div
+                                  style={{
+                                    marginTop: 6,
+                                    padding: '6px 9px',
+                                    borderRadius: 6,
+                                    border: '1px solid rgba(251, 191, 36, 0.4)',
+                                    background: 'rgba(251, 191, 36, 0.08)',
+                                    fontSize: 11.5,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: 6,
+                                  }}
+                                >
+                                  <span style={{ color: '#fcd34d' }}>
+                                    Đường hầm <strong>{first.name}</strong>{' '}
+                                    {first.expiringStatus === 'expired'
+                                      ? 'đã hết hạn 7 ngày.'
+                                      : `sắp hết hạn (còn ~${Math.max(1, Math.round(first.remainingHours ?? 1))}g).`}
+                                  </span>
+                                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-icon-mini"
+                                      onClick={() =>
+                                        window.open(
+                                          first.renewUrl || 'https://www.vpnjantit.com/free-ssh',
+                                          '_blank',
+                                          'noopener,noreferrer'
+                                        )
+                                      }
+                                    >
+                                      Mở web tạo lại
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-icon-mini"
+                                      onClick={() => setShowTunnelModal(true)}
+                                    >
+                                      Cập nhật
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-icon-mini"
+                                      onClick={() => {
+                                        void navigator.clipboard?.writeText(buildTunnelRenewPrompt(first)).catch(() => {});
+                                        setInfoMsg(`Đã copy prompt gia hạn "${first.name}".`);
+                                      }}
+                                    >
+                                      Copy Prompt
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-icon-mini"
+                                      onClick={() => {
+                                        const until = Date.now() + 86_400_000;
+                                        setTunnelSnoozeUntil(until);
+                                        try {
+                                          localStorage.setItem('aicli_tunnel_snooze_until', String(until));
+                                        } catch {
+                                          // ignore
+                                        }
+                                      }}
+                                    >
+                                      Hoãn 1 ngày
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
                         </div>
 
                         <div className="launch-actions-row">
@@ -2085,6 +2446,13 @@ export function App() {
                             >
                               <FolderIcon size={13} />
                               <span>{tab.workspacePath ? 'Đổi Workspace' : 'Chọn Workspace'}</span>
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => setShowTunnelModal(true)}
+                              title="Cấu hình SSH / Proxy theo từng Tab (DevEco Trung Quốc)"
+                            >
+                              <span>Đường hầm ({tunnels.length})</span>
                             </button>
                             {tab.workspacePath && (
                               <button
@@ -2267,6 +2635,11 @@ export function App() {
                 </div>
               )}
             </div>
+          )}
+          {session?.tunnelName && (
+            <span className="statusbar-pill" title="Tab này đang chạy qua đường hầm riêng">
+              Tunnel: {session.tunnelName}
+            </span>
           )}
           {dims && <span>{dims.cols} × {dims.rows}</span>}
         </div>
@@ -2500,12 +2873,308 @@ export function App() {
       {convModal?.type === 'delete' && (
         <ConfirmModal
           title="Xác nhận xóa phiên chat"
-          message={`Bạn có chắc muốn xóa phiên chat "${convModal.title}" (${convModal.id.slice(0, 8)})? Dữ liệu phiên cục bộ sẽ bị xóa vĩnh viễn.`}
-          confirmLabel={convActionBusy ? 'Đang xóa...' : 'Xóa phiên'}
+          message={`Bạn có chắc muốn chuyển phiên chat "${convModal.title}" (${convModal.id.slice(0, 8)}) vào Thùng rác tạm? (Có thể khôi phục trong 30 ngày trước khi tự xóa hẳn.)`}
+          confirmLabel={convActionBusy ? 'Đang chuyển...' : 'Chuyển vào Thùng rác'}
           onConfirm={() => void handleConfirmConvDelete()}
           onCancel={() => !convActionBusy && setConvModal(null)}
         />
       )}
+
+      {convModal?.type === 'delete-all' && (
+        <ConfirmModal
+          title="Xác nhận xóa tất cả phiên chat"
+          message={`Bạn có chắc muốn chuyển TẤT CẢ ${convModal.ids?.length ?? 0} phiên chat của "${convModal.title}" vào Thùng rác tạm? (Tự xóa vĩnh viễn sau 30 ngày.)`}
+          confirmLabel={convActionBusy ? 'Đang chuyển...' : `Chuyển vào Thùng rác (${convModal.ids?.length ?? 0})`}
+          onConfirm={() => void handleConfirmConvDeleteAll()}
+          onCancel={() => !convActionBusy && setConvModal(null)}
+        />
+      )}
+
+      {convModal?.type === 'manage' && (() => {
+        const q = convManageFilter.trim().toLowerCase();
+        const filteredConvs = q
+          ? visibleAgyConversations.filter(
+              (c) =>
+                (c.title || '').toLowerCase().includes(q) ||
+                c.id.toLowerCase().includes(q) ||
+                (c.workspace || '').toLowerCase().includes(q)
+            )
+          : visibleAgyConversations;
+        const allFilteredSelected =
+          filteredConvs.length > 0 && filteredConvs.every((c) => convSelectedIds.includes(c.id));
+        const selectedBytes = visibleAgyConversations
+          .filter((c) => convSelectedIds.includes(c.id))
+          .reduce((sum, c) => sum + parseSizeToBytes(c.size), 0);
+        return (
+          <div className="modal-backdrop" onClick={() => !convActionBusy && setConvModal(null)}>
+            <div className="modal-card" style={{ maxWidth: 640, maxHeight: '88vh', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <h3 className="modal-title">Quản lý &amp; Xóa phiên chat</h3>
+                <button
+                  type="button"
+                  className="btn btn-icon-mini"
+                  disabled={convActionBusy}
+                  onClick={() => setConvModal(null)}
+                  aria-label="Đóng"
+                >
+                  <XIcon size={13} />
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-icon-mini ${convManageTab === 'active' ? 'btn-primary' : ''}`}
+                  onClick={() => setConvManageTab('active')}
+                >
+                  Phiên đang có ({visibleAgyConversations.length})
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-icon-mini ${convManageTab === 'trash' ? 'btn-primary' : ''}`}
+                  onClick={() => {
+                    setConvManageTab('trash');
+                    refreshTrashedConvs();
+                  }}
+                >
+                  Thùng rác 30 ngày ({trashedConvs.length})
+                </button>
+              </div>
+
+              {convManageErr && (
+                <div style={{ fontSize: 12, color: '#fca5a5', background: 'rgba(220, 38, 38, 0.12)', border: '1px solid rgba(220, 38, 38, 0.45)', borderRadius: 6, padding: '6px 9px' }}>
+                  Lỗi: {convManageErr}
+                </div>
+              )}
+
+              {convManageTab === 'active' ? (
+                <>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={convManageFilter}
+                      onChange={(e) => setConvManageFilter(e.target.value)}
+                      placeholder="Tìm tên phiên chat hoặc ID..."
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-icon-mini"
+                      onClick={() => {
+                        if (allFilteredSelected) {
+                          const fSet = new Set(filteredConvs.map((c) => c.id));
+                          setConvSelectedIds((prev) => prev.filter((id) => !fSet.has(id)));
+                        } else {
+                          setConvSelectedIds((prev) => Array.from(new Set([...prev, ...filteredConvs.map((c) => c.id)])));
+                        }
+                      }}
+                    >
+                      {allFilteredSelected ? 'Bỏ chọn hết' : `Chọn tất cả (${filteredConvs.length})`}
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, overflowY: 'auto', maxHeight: 340, paddingRight: 4 }}>
+                    {filteredConvs.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '12px 0', textAlign: 'center' }}>
+                        Không có phiên chat nào khớp.
+                      </div>
+                    ) : (
+                      filteredConvs.map((c) => {
+                        const checked = convSelectedIds.includes(c.id);
+                        return (
+                          <label
+                            key={c.id}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '7px 10px',
+                              borderRadius: 6,
+                              border: `1px solid ${checked ? 'rgba(220, 38, 38, 0.65)' : 'var(--border-subtle)'}`,
+                              background: checked ? 'rgba(220, 38, 38, 0.12)' : 'var(--bg-elevated, #18202a)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              style={{ flexShrink: 0, margin: 0 }}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setConvSelectedIds((prev) => (prev.includes(c.id) ? prev : [...prev, c.id]));
+                                } else {
+                                  setConvSelectedIds((prev) => prev.filter((id) => id !== c.id));
+                                }
+                              }}
+                            />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                {c.pinned && <span className="statusbar-pill">Ghim</span>}
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {c.title || c.id.slice(0, 8)}
+                                </span>
+                                <span style={{ fontSize: 10.5, color: '#34d399', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+                                  {c.size || '0 B'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                {c.workspace ? `${c.workspace} · ` : ''}
+                                {c.modified || c.id.slice(0, 8)}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 4 }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      Đã chọn: <strong>{convSelectedIds.length}</strong> phiên
+                      {convSelectedIds.length > 0 && (
+                        <>
+                          {' · '}Tổng: <strong style={{ color: '#34d399', fontFamily: 'var(--font-mono)' }}>{formatBytesClient(selectedBytes)}</strong>
+                        </>
+                      )}
+                    </span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-icon-mini"
+                        disabled={convActionBusy}
+                        onClick={() => setConvModal(null)}
+                      >
+                        Đóng
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={convActionBusy || convSelectedIds.length === 0}
+                        onClick={() => void handleDeleteSelectedConvs()}
+                      >
+                        <span style={{ color: '#ef4444', display: 'inline-flex' }}>
+                          <TrashIcon size={12} />
+                        </span>
+                        <span>{convActionBusy ? 'Đang chuyển...' : `Xóa đã chọn (${convSelectedIds.length})`}</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      Các phiên đã xóa được lưu tạm 30 ngày trước khi tự động xóa hẳn.
+                    </span>
+                    {trashedConvs.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={convActionBusy}
+                        onClick={async () => {
+                          setConvActionBusy(true);
+                          setConvManageErr(null);
+                          try {
+                            await api.emptyAgyConversationTrash();
+                            refreshTrashedConvs();
+                          } catch (err) {
+                            setConvManageErr(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setConvActionBusy(false);
+                          }
+                        }}
+                      >
+                        <span style={{ color: '#ef4444', display: 'inline-flex' }}>
+                          <TrashIcon size={12} />
+                        </span>
+                        <span>Dọn sạch thùng rác</span>
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, overflowY: 'auto', maxHeight: 340, paddingRight: 4 }}>
+                    {trashedConvs.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-dim)', padding: '16px 0', textAlign: 'center' }}>
+                        Thùng rác trống.
+                      </div>
+                    ) : (
+                      trashedConvs.map((t) => (
+                        <div
+                          key={t.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '7px 10px',
+                            borderRadius: 6,
+                            border: '1px solid var(--border-subtle)',
+                            background: 'var(--bg-elevated, #18202a)',
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
+                              <span style={{ fontSize: 10.5, color: '#34d399', fontFamily: 'var(--font-mono)' }}>{t.size}</span>
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {t.workspace ? `${t.workspace} · ` : ''}Còn {t.daysLeft} ngày tự xóa
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-icon-mini"
+                              disabled={convActionBusy}
+                              onClick={async () => {
+                                setConvActionBusy(true);
+                                setConvManageErr(null);
+                                try {
+                                  await api.restoreTrashedAgyConversation(t.id);
+                                  refreshTrashedConvs();
+                                  refreshAgyConversations();
+                                } catch (err) {
+                                  setConvManageErr(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setConvActionBusy(false);
+                                }
+                              }}
+                            >
+                              Khôi phục
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={convActionBusy}
+                              onClick={async () => {
+                                setConvActionBusy(true);
+                                setConvManageErr(null);
+                                try {
+                                  await api.emptyAgyConversationTrash(t.id);
+                                  refreshTrashedConvs();
+                                } catch (err) {
+                                  setConvManageErr(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setConvActionBusy(false);
+                                }
+                              }}
+                            >
+                              <span style={{ color: '#ef4444', display: 'inline-flex' }}>
+                                <TrashIcon size={12} />
+                              </span>
+                              <span>Xóa hẳn</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {dueGitSchedule?.dueAction && (
         <div className="modal-backdrop" onClick={() => {}}>
@@ -2694,9 +3363,20 @@ export function App() {
         />
       )}
 
+      {showTunnelModal && (
+        <TunnelModal
+          onChanged={refreshTunnels}
+          onClose={() => setShowTunnelModal(false)}
+        />
+      )}
+
       {showGitManager && workspacePath && (
         <GitManagerModal
           workspacePath={workspacePath}
+          onAskAiAboutConflict={(prompt) => {
+            setComposerDraftInjection({ id: Date.now(), text: prompt });
+            setShowGitManager(false);
+          }}
           onSelectWorkspace={(nextPath) => {
             if (isSessionActive) {
               const newTab = createEmptyTab(activeTab.cli, nextPath);

@@ -14,6 +14,7 @@ export interface WorkspaceTab {
   viewMode: 'terminal' | 'structured';
   structuredCards: StructuredLogCard[];
   agyConversationId: string;
+  tunnelId?: string;
 }
 
 interface PersistedTabSnapshot {
@@ -23,6 +24,7 @@ interface PersistedTabSnapshot {
   sessionId: string | null;
   agyConversationId: string;
   viewMode: 'terminal' | 'structured';
+  tunnelId?: string;
 }
 
 interface PersistedWorkspaceState {
@@ -54,6 +56,7 @@ export function createEmptyTab(
     viewMode: 'terminal',
     structuredCards: [],
     agyConversationId: '',
+    tunnelId: '',
     ...overrides,
   };
 }
