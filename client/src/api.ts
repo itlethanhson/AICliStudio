@@ -1192,6 +1192,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  predictPrompt: (
+    payload: { prefixText: string; workspacePath?: string; cli?: string },
+    signal?: AbortSignal
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      suggestion: string;
+      model: string | null;
+      source: 'agy-gemini' | 'none';
+      error?: string;
+    }>('/api/prompt/predict', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    }),
 };
 
 export type GitScheduleMode = 'confirm' | 'auto';

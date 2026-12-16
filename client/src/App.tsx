@@ -704,6 +704,21 @@ export function App() {
     }
   };
 
+  const estimateInitialTerminalDims = (): { cols: number; rows: number } => {
+    const known = activeTab.dims || tabs.find((t) => t.dims)?.dims;
+    if (known && known.cols >= 40 && known.rows >= 12) {
+      return known;
+    }
+    const stageEl = document.querySelector('.terminal-stage') as HTMLElement | null;
+    const availW = stageEl ? Math.max(320, stageEl.clientWidth - 48) : Math.max(480, window.innerWidth - 320);
+    const availH = stageEl ? Math.max(200, stageEl.clientHeight - 130) : Math.max(260, window.innerHeight - 240);
+    const charW = Math.max(6, appearance.fontSize * 0.602);
+    const lineH = Math.max(14, appearance.fontSize * 1.35);
+    const cols = Math.max(40, Math.min(260, Math.floor(availW / charW) - 1));
+    const rows = Math.max(12, Math.min(120, Math.floor(availH / lineH)));
+    return { cols, rows };
+  };
+
   const handleStart = async (skipHandoff = false) => {
     if (!workspacePath) {
       setShowPicker(true);
@@ -717,7 +732,8 @@ export function App() {
     pendingStructuredRef.current = [];
     try {
       const activeModel = selectedCli === 'agy' ? agyModel : (selectedCliModels[selectedCli] || '');
-      const res = await api.createSession(selectedCli, workspacePath, 100, 30, {
+      const initDims = estimateInitialTerminalDims();
+      const res = await api.createSession(selectedCli, workspacePath, initDims.cols, initDims.rows, {
         model: activeModel || undefined,
         permissionMode,
         reasoningEffort,
@@ -1033,7 +1049,8 @@ export function App() {
         setSessionState(null);
         setDims(null);
       }
-      const res = await api.createSession(targetCli, workspacePath, 100, 30, {
+      const initDims = estimateInitialTerminalDims();
+      const res = await api.createSession(targetCli, workspacePath, initDims.cols, initDims.rows, {
         model: targetModel || undefined,
         permissionMode: targetPerm,
         reasoningEffort,
@@ -3407,7 +3424,8 @@ export function App() {
           onLaunchAgyLogin={async () => {
             setSelectedCli('agy');
             localStorage.setItem('aicli_selected_cli', 'agy');
-            const res = await api.createSession('agy', workspacePath, 100, 30, {
+            const initDims = estimateInitialTerminalDims();
+            const res = await api.createSession('agy', workspacePath, initDims.cols, initDims.rows, {
               permissionMode,
               reasoningEffort,
             });

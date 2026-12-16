@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-15 14:39 (via auto-doc update)
+> **Last updated:** 2026-12-16 14:33 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -25,8 +25,11 @@
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành toàn bộ Milestones 1–5 + GitHub Sync/PR/Commit/Conflict + Per-Tab SSH/Proxy Tunnel + Conversation 30-Day Trash (`npm run build` PASS, `npm test` **27/27 test files / 86/86 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict (inline mirror + `--print=` fix) + Terminal ConPTY Right-Edge/Dims Sync (`npm run build` PASS; `ws-lifecycle`, `headlessReplay`, `terminalTheme`, `promptPredictService` **4/4 files / 13/13 tests PASS**).
 - **Recently completed:**
+  - **Terminal ConPTY Right-Edge & Initial Dims Sync (`TerminalView.tsx`, `App.tsx`, `index.css`):** Tăng `padding-right: 14px` cho `.terminal-box`; thêm `fitSafeDimensions()` (trừ 1 cột an toàn + sync `term.resize`) và `lastSentCols`/`lastSentRows` chống gửi `resize` lặp; thêm `estimateInitialTerminalDims()` trong `App.tsx` truyền kích thước thực tế khi `createSession()` thay cho `100, 30` cứng.
+  - **Prompt Predict Inline Mirror & `agy --print=` Fix (`promptPredictService.ts`, `routes.ts`, `api.ts`, `SmartPromptComposer.tsx`, `index.css`, `promptPredictService.test.ts`):** Sửa cờ `agy` sang `--print=${prompt}` (sau `--model`, timeout `15s`/`18s`); thêm `enablePromptPredict` (mặc định `false`), icon chớp chớp + bộ đếm ký tự (`>= 15` ký tự kích hoạt) trước nút chuông, và `.composer-predict-mirror` hiển thị đề xuất inline ngay sau ký tự cuối (`Tab` điền / `Esc` ẩn).
+  - **Startup Model List Height (`PillSelect.tsx`, `App.tsx`):** Thêm `menuMaxHeight="min(230px, 36vh)"` cho danh sách chọn Model ở màn hình khởi động CLI (`.empty-state`) để cuộn xem đủ các model dưới cùng.
   - **Batch Delete & 30-Day Conversation Trash (`cliSettingsService.ts`, `routes.ts`, `api.ts`, `App.tsx`, `cliSettings.test.ts`):** Mọi thao tác xóa phiên chat (đơn lẻ, chọn checkbox, hoặc `Xóa tất cả`) đều chuyển `.pb` + `brain/<id>` vào `~/.aiclistudio/trash/conversations/` lưu tạm **30 ngày** rồi tự động xóa hẳn (`purgeExpiredConversationTrash`); thêm tab `Thùng rác 30 ngày` trong modal `Quản lý & Xóa phiên chat` để **Khôi phục**, **Xóa hẳn**, hoặc **Dọn sạch thùng rác** (`GET/DELETE /api/cli/agy/conversations/trash`, `POST .../restore`); tính đầy đủ dung lượng `.pb + brain/` cho mọi phiên.
   - **Per-Tab Network Tunnel (`tunnelService.ts`, `PtySessionManager.ts`, `routes.ts`, `TunnelModal.tsx`, `App.tsx`, `tunnelService.test.ts`):** Hỗ trợ cấu hình đường hầm riêng cho từng Tab (DevEco Trung Quốc) qua `SSH -N -D` (`ssh.exe` + `SSH_ASKPASS` + cầu nối HTTP→SOCKS5 thuần Node.js) hoặc `HTTP/SOCKS5 Proxy`, nút `Test IP` (`CN`), theo dõi hạn dùng `renewDays` (7 ngày mặc định cho SSH free) + cảnh báo hết hạn (`Hoãn 1 ngày`, `Mở web tạo lại`, `Copy Prompt`), Smart Paste tách nhanh `Host/Port/User/Pass`, inject `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`JAVA_TOOL_OPTIONS` chỉ vào `env` PTY của tab đó và tự cleanup khi tab đóng.
   - **Commit Composer & Conflict Helper (`gitManagerService.ts`, `routes.ts`, `api.ts`, `GitManagerModal.tsx`, `App.tsx`):** Thêm tab **Commit & Conflict** (`GET /api/git/working-tree`, `POST /api/git/{stage,suggest-commit,commit}`, `POST /api/git/conflict/{action,snippet}`) hỗ trợ tick chọn từng file stage, gợi ý commit message theo Conventional Commits, Commit / Commit & Push, và xử lý conflict (`Gửi AI sửa`, `Tiếp tục` / `Hủy bỏ` Merge/Rebase).
@@ -34,11 +37,11 @@
   - **Team Git Presets UI & Quick Bar Polish (`SmartPromptComposer.tsx`, `index.css`, `gitExecService.ts`):** Thiết kế lại tab `Lệnh Shell & Git` (Quick Bar 3 nút, Category Pills, ô lọc, badge mức độ, highlight & tự bôi đen `<...>`, Copy nhanh); bổ sung `merge`/`revert`/`cherry-pick` vào `ALLOWED_GIT_SUBCOMMANDS`; đổi `AI đang chạy` → `AI running`, thêm nút **Gom 1 dòng** (`FoldVertical`) & dời **Chuẩn hóa** lên thanh nhanh (bỏ Trash/Chuẩn hóa trong ô prompt), thêm toggle bật/tắt nút **Voice** (`showVoiceButton`) trong `Tùy chỉnh thanh nhanh`.
   - **TUI Render & Unicode 11 Upgrade (`TerminalView.tsx`, `HeadlessScreenBuffer.ts`, `terminalSettings.ts`):** Cài `@xterm/addon-unicode11` (client + server) và `@xterm/addon-canvas` (fallback khi WebGL `contextloss`); bật `rescaleOverlappingGlyphs: true`, sync `document.fonts.ready` (`clearTextureAtlas()` + `sendResize()`), gọi `sendResize()` tại `ws.onopen`, đổi font mặc định sang `Cascadia Mono`.
   - **Security, Logic & Perf Audit Fixes (`telegramBridgeService.ts`, `modelProfileService.ts`, `cliSettingsService.ts`, `CustomCliAdapter.ts`, `routes.ts`, `CliSettingsModal.tsx`, `PLAN.md`):** Chặn Telegram bridge fallback nhầm sang session khác (`resolveSessionByPrefix` chặt, yêu cầu chọn tab nếu đa phiên); `applyModelProfile` hỗ trợ `scope: 'session' | 'persistent'`, truyền Codex `providerApiKey` & Custom CLI `baseUrl` không cần key; chặn SSRF metadata + giới hạn 2 MB trong `probeModelsEndpoint()`; `CustomCliAdapter` thêm `/d` cho `.cmd`/`.bat` & bỏ auto-spawn `testArgs` trong `detectAvailability()`; thêm `GET /api/cli/metadata`, rút `CLI_STATUS_TTL_MS` xuống `30_000`, fallback `git symbolic-ref --short HEAD` ở `/api/fs/git-branch`, tick `[x]` `PLAN.md` §11.2.
-- **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `server/src/pty/HeadlessScreenBuffer.ts`, `server/src/adapters/CustomCliAdapter.ts`, `server/src/services/{telegramBridgeService,modelProfileService,cliSettingsService,gitScheduleService,mcpService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,CliSettingsModal,GitManagerModal}.tsx`, `PLAN.md`.
+- **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 
 ## 4. Next Steps
-- [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (TUI Unicode11/Canvas, `/api/cli/metadata`, và các bản vá bảo mật/logic).
-- [ ] Commit & push các thay đổi mới nhất lên `origin/main` (`https://github.com/itlethanhson/AICliStudio.git`).
+- [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict inline mirror + Terminal ConPTY sync).
+- [ ] Commit & push các thay đổi mới nhất (`promptPredictService`, `SmartPromptComposer`, `TerminalView`, `App`, `routes`, `api`, `index.css`) lên `origin/main`.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)

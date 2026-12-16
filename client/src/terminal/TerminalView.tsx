@@ -153,9 +153,20 @@ export function TerminalView({
       loadCanvasFallback();
     }
 
-    if (container.clientWidth >= 20 && container.clientHeight >= 20) {
+    const fitSafeDimensions = (): { cols: number; rows: number } | null => {
+      if (container.clientWidth < 20 || container.clientHeight < 20) return null;
       fitAddon.fit();
-    }
+      const dims = fitAddon.proposeDimensions();
+      if (!dims) return null;
+      const cols = Math.max(PROTOCOL_LIMITS.COLS_MIN, dims.cols - 1);
+      const rows = Math.max(PROTOCOL_LIMITS.ROWS_MIN, dims.rows);
+      if (term.cols !== cols || term.rows !== rows) {
+        term.resize(cols, rows);
+      }
+      return { cols, rows };
+    };
+
+    fitSafeDimensions();
     term.focus();
 
     // Intercept Ctrl+C (copy when selected), Ctrl+V (paste), Ctrl+F (Search), Ctrl+K (Palette), Alt+I / Ctrl+. (Composer)
@@ -344,15 +355,21 @@ export function TerminalView({
       return lines.join('\n');
     });
 
-    const sendResize = () => {
-      if (container.clientWidth < 20 || container.clientHeight < 20) return;
-      fitAddon.fit();
-      const dims = fitAddon.proposeDimensions();
-      if (dims && dims.cols >= PROTOCOL_LIMITS.COLS_MIN && dims.rows >= PROTOCOL_LIMITS.ROWS_MIN) {
-        onDimensionsChange?.(dims.cols, dims.rows);
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
-        }
+    let lastSentCols = 0;
+    let lastSentRows = 0;
+
+    const sendResize = (force = false) => {
+      const dims = fitSafeDimensions();
+      if (!dims) return;
+      onDimensionsChange?.(dims.cols, dims.rows);
+      if (
+        ws &&
+        ws.readyState === WebSocket.OPEN &&
+        (force || dims.cols !== lastSentCols || dims.rows !== lastSentRows)
+      ) {
+        lastSentCols = dims.cols;
+        lastSentRows = dims.rows;
+        ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
       }
     };
 
@@ -367,6 +384,9 @@ export function TerminalView({
         if (disposed) return;
         term.clearTextureAtlas();
         sendResize();
+        if (term.rows > 0) {
+          term.refresh(0, term.rows - 1);
+        }
       });
     }
 
@@ -382,7 +402,7 @@ export function TerminalView({
         ws.binaryType = 'arraybuffer';
 
         ws.onopen = () => {
-          sendResize();
+          sendResize(true);
         };
 
         ws.onmessage = (ev) => {
@@ -423,18 +443,17 @@ export function TerminalView({
                   pendingBytes = 0;
                   clientPaused = false;
                   onStateChange(msg.state);
-                  if (container.clientWidth >= 20 && container.clientHeight >= 20) {
-                    fitAddon.fit();
-                    const dims = fitAddon.proposeDimensions();
+                  {
+                    const dims = fitSafeDimensions();
                     if (dims) {
                       onDimensionsChange?.(dims.cols, dims.rows);
                       if (
                         (dims.cols !== msg.cols || dims.rows !== msg.rows) &&
-                        dims.cols >= PROTOCOL_LIMITS.COLS_MIN &&
-                        dims.rows >= PROTOCOL_LIMITS.ROWS_MIN &&
                         ws &&
                         ws.readyState === WebSocket.OPEN
                       ) {
+                        lastSentCols = dims.cols;
+                        lastSentRows = dims.rows;
                         ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
                       }
                     }
@@ -524,9 +543,16 @@ export function TerminalView({
       fitAddon.fit();
       const ws = wsRef.current;
       const dims = fitAddon.proposeDimensions();
-      if (ws && ws.readyState === WebSocket.OPEN && dims && dims.cols >= PROTOCOL_LIMITS.COLS_MIN && dims.rows >= PROTOCOL_LIMITS.ROWS_MIN) {
-        onDimensionsChange?.(dims.cols, dims.rows);
-        ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
+      if (dims) {
+        const cols = Math.max(PROTOCOL_LIMITS.COLS_MIN, dims.cols - 1);
+        const rows = Math.max(PROTOCOL_LIMITS.ROWS_MIN, dims.rows);
+        if (term.cols !== cols || term.rows !== rows) {
+          term.resize(cols, rows);
+        }
+        onDimensionsChange?.(cols, rows);
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols, rows }));
+        }
       }
     }
   }, [appearance]);

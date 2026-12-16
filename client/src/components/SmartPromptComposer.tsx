@@ -52,6 +52,7 @@ interface QuickBarConfig {
   showAiStatus: boolean;
   showBellToggle: boolean;
   showVoiceButton: boolean;
+  enablePromptPredict: boolean;
   quickReplies: QuickReplyItem[];
 }
 
@@ -62,6 +63,7 @@ const DEFAULT_QUICK_BAR_CONFIG: QuickBarConfig = {
   showAiStatus: true,
   showBellToggle: true,
   showVoiceButton: true,
+  enablePromptPredict: false,
   quickReplies: [
     { id: 'qr-y', label: 'Đồng ý (y)', raw: 'y\r', enabled: true },
     { id: 'qr-n', label: 'Từ chối (n)', raw: 'n\r', enabled: true },
@@ -466,6 +468,7 @@ export function SmartPromptComposer({
         showAiStatus: parsed.showAiStatus !== false,
         showBellToggle: parsed.showBellToggle !== false,
         showVoiceButton: parsed.showVoiceButton !== false,
+        enablePromptPredict: Boolean(parsed.enablePromptPredict),
         quickReplies: Array.isArray(parsed.quickReplies)
           ? parsed.quickReplies
           : DEFAULT_QUICK_BAR_CONFIG.quickReplies,
@@ -476,6 +479,26 @@ export function SmartPromptComposer({
   });
   const [showQuickBarConfig, setShowQuickBarConfig] = useState(false);
   const quickBarConfigRef = useRef<HTMLDivElement | null>(null);
+  const [predictSuggestion, setPredictSuggestion] = useState('');
+  const [isPredicting, setIsPredicting] = useState(false);
+  const predictAbortRef = useRef<AbortController | null>(null);
+  const predictTimerRef = useRef<number | null>(null);
+  const ghostMirrorRef = useRef<HTMLDivElement | null>(null);
+
+  const computeGhostTail = (current: string, suggestion: string): string => {
+    const cleanSug = suggestion.trim();
+    if (!cleanSug) return '';
+    if (!current) return cleanSug;
+    if (/\s$/.test(current)) return cleanSug;
+    if (/^[,.;:!?\)\]]/.test(cleanSug)) return cleanSug;
+    if (/^([-*•]|\d+\.)\s/.test(cleanSug)) return `\n${cleanSug}`;
+    return ` ${cleanSug}`;
+  };
+
+  const mergePredictedText = (current: string, suggestion: string): string => {
+    const tail = computeGhostTail(current, suggestion);
+    return tail ? `${current}${tail}` : current;
+  };
 
   const saveQuickBarConfig = (updater: (prev: QuickBarConfig) => QuickBarConfig) => {
     setQuickBarConfig((prev) => {
@@ -807,6 +830,66 @@ export function SmartPromptComposer({
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
 
+  useEffect(() => {
+    if (predictTimerRef.current !== null) {
+      window.clearTimeout(predictTimerRef.current);
+      predictTimerRef.current = null;
+    }
+    predictAbortRef.current?.abort();
+    predictAbortRef.current = null;
+
+    if (
+      !quickBarConfig.enablePromptPredict ||
+      disabled ||
+      Boolean(fileQuery) ||
+      Boolean(slashQuery) ||
+      text.trim().length < 15
+    ) {
+      setIsPredicting(false);
+      setPredictSuggestion('');
+      return;
+    }
+
+    setPredictSuggestion('');
+    predictTimerRef.current = window.setTimeout(() => {
+      const controller = new AbortController();
+      predictAbortRef.current = controller;
+      setIsPredicting(true);
+      void api
+        .predictPrompt(
+          {
+            prefixText: text,
+            workspacePath,
+            cli,
+          },
+          controller.signal
+        )
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setPredictSuggestion(res?.suggestion?.trim() || '');
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setPredictSuggestion('');
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setIsPredicting(false);
+          }
+        });
+    }, 500);
+
+    return () => {
+      if (predictTimerRef.current !== null) {
+        window.clearTimeout(predictTimerRef.current);
+        predictTimerRef.current = null;
+      }
+      predictAbortRef.current?.abort();
+      predictAbortRef.current = null;
+    };
+  }, [text, quickBarConfig.enablePromptPredict, disabled, fileQuery, slashQuery, workspacePath, cli]);
+
   const [images, setImages] = useState<AttachedImage[]>([]);
   const [uploading, setUploading] = useState(false);
   const [checkpointStatus, setCheckpointStatus] = useState<CheckpointStatus | null>(null);
@@ -819,15 +902,18 @@ export function SmartPromptComposer({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    const mirrorH = quickBarConfig.enablePromptPredict && predictSuggestion ? (ghostMirrorRef.current?.scrollHeight ?? 0) : 0;
     if (!isStacked) {
-      el.style.height = '30px';
+      el.style.height = mirrorH > 32 ? `${Math.min(220, mirrorH)}px` : '30px';
+      if (ghostMirrorRef.current) ghostMirrorRef.current.scrollTop = el.scrollTop;
       return;
     }
     el.style.height = 'auto';
     const minH = isWide ? 112 : 52;
     const maxH = isWide ? 360 : 220;
-    el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`;
-  }, [text, isStacked, isWide]);
+    el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight, mirrorH))}px`;
+    if (ghostMirrorRef.current) ghostMirrorRef.current.scrollTop = el.scrollTop;
+  }, [text, isStacked, isWide, quickBarConfig.enablePromptPredict, predictSuggestion]);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -2252,6 +2338,39 @@ export function SmartPromptComposer({
               {isAiStreaming ? 'AI running' : 'Sẵn sàng'}
             </span>
           )}
+          {quickBarConfig.enablePromptPredict &&
+            (text.trim().length > 0 || isPredicting || Boolean(predictSuggestion)) && (
+              <span
+                className={`composer-predict-state ${isPredicting ? 'thinking' : predictSuggestion ? 'ready' : 'active-blink'}`}
+                title={
+                  isPredicting
+                    ? 'AI (Agy Gemini) đang suy nghĩ đề xuất dòng tiếp theo...'
+                    : predictSuggestion
+                      ? 'Đã có đề xuất (nhấn Tab để điền tiếp)'
+                      : 'Phỏng đoán prompt (Agy Gemini) đang bật — gõ thêm để nhận đề xuất'
+                }
+                aria-label="Trạng thái phỏng đoán AI"
+              >
+                <svg
+                  className={isPredicting ? 'composer-predict-spin' : ''}
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 3a6 6 0 0 0-6 6c0 2.2 1.2 4.1 3 5.2V17a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-2.8c1.8-1.1 3-3 3-5.2a6 6 0 0 0-6-6Z" />
+                  <path d="M10 21h4" />
+                </svg>
+                <span className="composer-predict-count" title="Số ký tự đang gõ">
+                  {text.length}
+                </span>
+                {predictSuggestion && !isPredicting && <span className="composer-predict-kbd">Tab</span>}
+              </span>
+            )}
           {quickBarConfig.showBellToggle && (
             <button
               type="button"
@@ -2380,6 +2499,16 @@ export function SmartPromptComposer({
                     }
                   />
                   <span>Hiện nút giọng nói (Voice)</span>
+                </label>
+                <label className="composer-quick-config-check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(quickBarConfig.enablePromptPredict)}
+                    onChange={(e) =>
+                      saveQuickBarConfig((prev) => ({ ...prev, enablePromptPredict: e.target.checked }))
+                    }
+                  />
+                  <span>Bật phỏng đoán &amp; đề xuất prompt (Tab)</span>
                 </label>
                 {quickBarConfig.quickReplies.map((qr) => (
                   <div key={qr.id} className="composer-quick-config-row">
@@ -2763,117 +2892,152 @@ export function SmartPromptComposer({
           )}
         </div>
 
-        <textarea
-          ref={textareaRef}
-          className="composer-textarea"
-          rows={1}
-          disabled={disabled}
-          value={text}
-          placeholder="Nhập prompt (Enter gửi · Shift+Enter xuống dòng)..."
-          onChange={(e) => {
-            setText(e.target.value);
-            if (!(e.nativeEvent as InputEvent).isComposing) {
-              detectMentions(e.target.value, e.target.selectionStart);
-            }
-          }}
-          onCompositionEnd={(e) => {
-            detectMentions(e.currentTarget.value, e.currentTarget.selectionStart);
-          }}
-          onPaste={(e) => {
-            const items = e.clipboardData?.items;
-            if (!items) return;
-            for (const item of items) {
-              if (item.type.startsWith('image/')) {
-                e.preventDefault();
-                const file = item.getAsFile();
-                if (file) handleImageFile(file);
-                return;
+        <div className="composer-textarea-wrap">
+          {quickBarConfig.enablePromptPredict && predictSuggestion && (
+            <div ref={ghostMirrorRef} className="composer-predict-mirror" aria-hidden="true">
+              <span className="composer-predict-mirror-prefix">{text}</span>
+              <span className="composer-predict-mirror-ghost">{computeGhostTail(text, predictSuggestion)}</span>
+              <span className="composer-predict-ghost-hint">Tab</span>
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            className="composer-textarea"
+            rows={1}
+            disabled={disabled}
+            value={text}
+            placeholder="Nhập prompt (Enter gửi · Shift+Enter xuống dòng)..."
+            onScroll={(e) => {
+              if (ghostMirrorRef.current) {
+                ghostMirrorRef.current.scrollTop = e.currentTarget.scrollTop;
               }
-            }
-          }}
-          onKeyDown={(e) => {
-            if (slashResults.length > 0) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setSlashIndex((prev) => (prev < slashResults.length - 1 ? prev + 1 : 0));
-                return;
+            }}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (!(e.nativeEvent as InputEvent).isComposing) {
+                detectMentions(e.target.value, e.target.selectionStart);
               }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setSlashIndex((prev) => (prev > 0 ? prev - 1 : slashResults.length - 1));
-                return;
+            }}
+            onCompositionEnd={(e) => {
+              detectMentions(e.currentTarget.value, e.currentTarget.selectionStart);
+            }}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              for (const item of items) {
+                if (item.type.startsWith('image/')) {
+                  e.preventDefault();
+                  const file = item.getAsFile();
+                  if (file) handleImageFile(file);
+                  return;
+                }
               }
-              if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey)) {
-                e.preventDefault();
-                insertSlashCommand(slashResults[slashIndex].cmd);
-                return;
+            }}
+            onKeyDown={(e) => {
+              if (slashResults.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSlashIndex((prev) => (prev < slashResults.length - 1 ? prev + 1 : 0));
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex((prev) => (prev > 0 ? prev - 1 : slashResults.length - 1));
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey)) {
+                  e.preventDefault();
+                  insertSlashCommand(slashResults[slashIndex].cmd);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setSlashQuery(null);
+                  return;
+                }
               }
-              if (e.key === 'Escape') {
-                setSlashQuery(null);
-                return;
+              if (fileResults.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setFileIndex((prev) => (prev < fileResults.length - 1 ? prev + 1 : 0));
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setFileIndex((prev) => (prev > 0 ? prev - 1 : fileResults.length - 1));
+                  return;
+                }
+                if (e.key === 'Tab') {
+                  e.preventDefault();
+                  const picked = fileResults[fileIndex];
+                  if (picked) {
+                    insertFileMention(picked.path, picked.kind === 'dir');
+                  }
+                  return;
+                }
+                if (e.key === 'Enter' && !e.ctrlKey) {
+                  e.preventDefault();
+                  const picked = fileResults[fileIndex];
+                  if (picked) {
+                    insertFileMention(picked.path, false);
+                  }
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  setFileQuery(null);
+                  return;
+                }
               }
-            }
-            if (fileResults.length > 0) {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setFileIndex((prev) => (prev < fileResults.length - 1 ? prev + 1 : 0));
-                return;
+              if (quickBarConfig.enablePromptPredict && predictSuggestion && !(e.nativeEvent as KeyboardEvent).isComposing) {
+                if (e.key === 'Tab') {
+                  e.preventDefault();
+                  const merged = mergePredictedText(text, predictSuggestion);
+                  setText(merged);
+                  setPredictSuggestion('');
+                  window.requestAnimationFrame(() => {
+                    const el = textareaRef.current;
+                    if (el) {
+                      el.selectionStart = merged.length;
+                      el.selectionEnd = merged.length;
+                    }
+                  });
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setPredictSuggestion('');
+                  return;
+                }
               }
-              if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setFileIndex((prev) => (prev > 0 ? prev - 1 : fileResults.length - 1));
-                return;
+              if (e.key === 'ArrowUp' && !fileQuery && !slashQuery && promptHistory.length > 0) {
+                const atStart = e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0;
+                if (!text.trim() || historyIdx >= 0 || atStart) {
+                  e.preventDefault();
+                  if (historyIdx === -1) historyDraftRef.current = text;
+                  const nextIdx = Math.min(promptHistory.length - 1, historyIdx + 1);
+                  setHistoryIdx(nextIdx);
+                  setText(promptHistory[nextIdx] ?? '');
+                  return;
+                }
               }
-              if (e.key === 'Tab') {
+              if (e.key === 'ArrowDown' && !fileQuery && !slashQuery && historyIdx >= 0) {
                 e.preventDefault();
-                const picked = fileResults[fileIndex];
-                if (picked) {
-                  insertFileMention(picked.path, picked.kind === 'dir');
+                const nextIdx = historyIdx - 1;
+                if (nextIdx < 0) {
+                  setHistoryIdx(-1);
+                  setText(historyDraftRef.current);
+                } else {
+                  setHistoryIdx(nextIdx);
+                  setText(promptHistory[nextIdx] ?? '');
                 }
                 return;
               }
-              if (e.key === 'Enter' && !e.ctrlKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                const picked = fileResults[fileIndex];
-                if (picked) {
-                  insertFileMention(picked.path, false);
-                }
-                return;
+                handleSend();
               }
-              if (e.key === 'Escape') {
-                setFileQuery(null);
-                return;
-              }
-            }
-            if (e.key === 'ArrowUp' && !fileQuery && !slashQuery && promptHistory.length > 0) {
-              const atStart = e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0;
-              if (!text.trim() || historyIdx >= 0 || atStart) {
-                e.preventDefault();
-                if (historyIdx === -1) historyDraftRef.current = text;
-                const nextIdx = Math.min(promptHistory.length - 1, historyIdx + 1);
-                setHistoryIdx(nextIdx);
-                setText(promptHistory[nextIdx] ?? '');
-                return;
-              }
-            }
-            if (e.key === 'ArrowDown' && !fileQuery && !slashQuery && historyIdx >= 0) {
-              e.preventDefault();
-              const nextIdx = historyIdx - 1;
-              if (nextIdx < 0) {
-                setHistoryIdx(-1);
-                setText(historyDraftRef.current);
-              } else {
-                setHistoryIdx(nextIdx);
-                setText(promptHistory[nextIdx] ?? '');
-              }
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-        />
+            }}
+          />
+        </div>
 
         <div className="composer-right-group">
           {isAiStreaming && onSendRawToTerminal && (

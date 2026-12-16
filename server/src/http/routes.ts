@@ -166,6 +166,7 @@ import {
   reorderSlashCommands,
   reorderSnippets,
 } from '../services/snippetService.js';
+import { predictPromptContinuation } from '../services/promptPredictService.js';
 
 const execFileAsync = promisify(execFile);
 const CLI_STATUS_TTL_MS = 30_000;
@@ -2073,6 +2074,48 @@ export function createApiRouter(deps: {
       res.json(await deps.telegramBridge.syncMenu());
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/prompt/predict', async (req, res) => {
+    const body = (req.body ?? {}) as { prefixText?: string; workspacePath?: string; cli?: string };
+    const prefixText = typeof body.prefixText === 'string' ? body.prefixText : '';
+    if (!prefixText.trim()) {
+      res.json({ ok: true, suggestion: '', model: null, source: 'none' });
+      return;
+    }
+
+    let safeWorkspace: string | undefined;
+    if (typeof body.workspacePath === 'string' && body.workspacePath.trim()) {
+      const check = deps.guard.validateWorkspaceRoot(body.workspacePath.trim());
+      if (check.ok) safeWorkspace = check.realPath;
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const result = await predictPromptContinuation({
+        prefixText,
+        workspacePath: safeWorkspace,
+        cli: typeof body.cli === 'string' ? body.cli : undefined,
+        signal: controller.signal,
+      });
+      if (!res.writableEnded) {
+        res.json(result);
+      }
+    } catch (err) {
+      if (!res.writableEnded) {
+        res.json({
+          ok: true,
+          suggestion: '',
+          model: null,
+          source: 'none',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   });
 
