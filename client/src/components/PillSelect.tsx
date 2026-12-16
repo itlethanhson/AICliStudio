@@ -36,6 +36,7 @@ interface PillSelectProps<T extends string> {
     onToggle: () => void;
   };
   footer?: ReactNode | ((close: () => void) => ReactNode);
+  menuMaxHeight?: number | string;
   onChange: (next: T) => void;
 }
 
@@ -53,6 +54,7 @@ export function PillSelect<T extends string>({
   searchPlaceholder = 'Tìm kiếm...',
   filterToggle,
   footer,
+  menuMaxHeight,
   onChange,
 }: PillSelectProps<T>) {
   const [open, setOpen] = useState(false);
@@ -136,7 +138,12 @@ export function PillSelect<T extends string>({
       </button>
 
       {open && (
-        <div className={`popover-menu ${placement === 'up' ? 'popover-menu--up' : ''}`} role="menu" aria-label={label}>
+        <div
+          className={`popover-menu ${placement === 'up' ? 'popover-menu--up' : ''}`}
+          style={menuMaxHeight !== undefined ? { maxHeight: menuMaxHeight } : undefined}
+          role="menu"
+          aria-label={label}
+        >
           {searchable && (
             <div className="popover-search-row">
               <SearchIcon size={12} />

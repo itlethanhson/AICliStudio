@@ -2296,6 +2296,7 @@ export function App() {
                               options={getModelOptionsForCli(tab.cli)}
                               disabled={restarting}
                               variant="ghost"
+                              menuMaxHeight="min(230px, 36vh)"
                               title={`Chọn Model cho ${tabCliName}`}
                               onChange={(nextModel) => {
                                 setActiveTabId(tab.id);
