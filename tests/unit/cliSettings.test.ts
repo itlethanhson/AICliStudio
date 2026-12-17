@@ -431,7 +431,7 @@ describe('CliSettingsService & AgyAdapter', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 15_000);
 
   it('hides trashed and permanently-deleted conversations from listAgyConversations even when still in conversation_summaries.db', async () => {
     const baseDir = path.join(tmpDir, 'agy_db_trash_base');

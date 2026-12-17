@@ -2059,6 +2059,7 @@ export function App() {
                         sessionId={tab.session.sessionId}
                         workspacePath={tab.session.workspaceRoot}
                         cli={tab.session.cli}
+                        gitBranch={tab.id === activeTab.id ? gitBranch : undefined}
                         disabled={!tabActive}
                         checkpointRefreshKey={checkpointRefreshKey}
                         onSendToTerminal={(promptText) => {

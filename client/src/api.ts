@@ -1193,14 +1193,20 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   predictPrompt: (
-    payload: { prefixText: string; workspacePath?: string; cli?: string },
+    payload: {
+      prefixText: string;
+      workspacePath?: string;
+      cli?: string;
+      branch?: string;
+      activeFile?: string;
+    },
     signal?: AbortSignal
   ) =>
     apiFetch<{
       ok: boolean;
       suggestion: string;
       model: string | null;
-      source: 'agy-gemini' | 'none';
+      source: 'agy-gemini' | 'api-fallback' | 'cache' | 'none';
       error?: string;
     }>('/api/prompt/predict', {
       method: 'POST',

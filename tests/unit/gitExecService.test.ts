@@ -69,6 +69,6 @@ describe('gitExecService', () => {
 
     const nodeRes = await execSafeShellInWorkspace(tmpDir, guard, 'node -e "console.log(123)"');
     expect(nodeRes.ok).toBe(true);
-    expect(nodeRes.stdout.trim()).toBe('123');
+    expect(nodeRes.stdout.replace(/\x1b\[[0-9;]*m/g, '').trim()).toBe('123');
   });
 });

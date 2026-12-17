@@ -2078,7 +2078,13 @@ export function createApiRouter(deps: {
   });
 
   router.post('/prompt/predict', async (req, res) => {
-    const body = (req.body ?? {}) as { prefixText?: string; workspacePath?: string; cli?: string };
+    const body = (req.body ?? {}) as {
+      prefixText?: string;
+      workspacePath?: string;
+      cli?: string;
+      branch?: string;
+      activeFile?: string;
+    };
     const prefixText = typeof body.prefixText === 'string' ? body.prefixText : '';
     if (!prefixText.trim()) {
       res.json({ ok: true, suggestion: '', model: null, source: 'none' });
@@ -2101,6 +2107,8 @@ export function createApiRouter(deps: {
         prefixText,
         workspacePath: safeWorkspace,
         cli: typeof body.cli === 'string' ? body.cli : undefined,
+        branch: typeof body.branch === 'string' ? body.branch.trim().slice(0, 120) : undefined,
+        activeFile: typeof body.activeFile === 'string' ? body.activeFile.trim().slice(0, 200) : undefined,
         signal: controller.signal,
       });
       if (!res.writableEnded) {

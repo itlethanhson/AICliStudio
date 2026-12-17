@@ -14,6 +14,8 @@ interface SmartPromptComposerProps {
   sessionId: string;
   workspacePath?: string;
   cli: CliId;
+  gitBranch?: string | null;
+  activeFile?: string | null;
   disabled?: boolean;
   checkpointRefreshKey?: number;
   onSendToTerminal: (text: string) => void;
@@ -402,6 +404,8 @@ export function SmartPromptComposer({
   sessionId,
   workspacePath,
   cli,
+  gitBranch,
+  activeFile,
   disabled,
   checkpointRefreshKey = 0,
   onSendToTerminal,
@@ -861,6 +865,8 @@ export function SmartPromptComposer({
             prefixText: text,
             workspacePath,
             cli,
+            branch: gitBranch || undefined,
+            activeFile: activeFile || undefined,
           },
           controller.signal
         )
@@ -888,7 +894,7 @@ export function SmartPromptComposer({
       predictAbortRef.current?.abort();
       predictAbortRef.current = null;
     };
-  }, [text, quickBarConfig.enablePromptPredict, disabled, fileQuery, slashQuery, workspacePath, cli]);
+  }, [text, quickBarConfig.enablePromptPredict, disabled, fileQuery, slashQuery, workspacePath, cli, gitBranch, activeFile]);
 
   const [images, setImages] = useState<AttachedImage[]>([]);
   const [uploading, setUploading] = useState(false);

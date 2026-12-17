@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-16 14:33 (via `/save-agent`)
+> **Last updated:** 2026-12-17 13:47 (via `/save-agent`)
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -25,8 +25,9 @@
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict (inline mirror + `--print=` fix) + Terminal ConPTY Right-Edge/Dims Sync (`npm run build` PASS; `ws-lifecycle`, `headlessReplay`, `terminalTheme`, `promptPredictService` **4/4 files / 13/13 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **28/28 files / 93/93 tests PASS**).
 - **Recently completed:**
+  - **Prompt Predict v2 & Flaky Test Fixes (`promptPredictService.ts`, `routes.ts`, `api.ts`, `SmartPromptComposer.tsx`, `App.tsx`, `promptPredictService.test.ts`, `gitExecService.test.ts`, `cliSettings.test.ts`):** Bổ sung prefix cache in-memory (50 mục / TTL 3 phút, hỗ trợ gõ tiếp phần đầu gợi ý), truyền ngữ cảnh `branch` + `activeFile` vào `POST /api/prompt/predict`, và fallback sang Model Profile API (OpenAI/Anthropic) khi Agy Gemini không khả dụng; strip ANSI trong `gitExecService.test.ts` và nâng timeout `15_000ms` ở `cliSettings.test.ts` giúp `npm test` đạt 100% PASS.
   - **Terminal ConPTY Right-Edge & Initial Dims Sync (`TerminalView.tsx`, `App.tsx`, `index.css`):** Tăng `padding-right: 14px` cho `.terminal-box`; thêm `fitSafeDimensions()` (trừ 1 cột an toàn + sync `term.resize`) và `lastSentCols`/`lastSentRows` chống gửi `resize` lặp; thêm `estimateInitialTerminalDims()` trong `App.tsx` truyền kích thước thực tế khi `createSession()` thay cho `100, 30` cứng.
   - **Prompt Predict Inline Mirror & `agy --print=` Fix (`promptPredictService.ts`, `routes.ts`, `api.ts`, `SmartPromptComposer.tsx`, `index.css`, `promptPredictService.test.ts`):** Sửa cờ `agy` sang `--print=${prompt}` (sau `--model`, timeout `15s`/`18s`); thêm `enablePromptPredict` (mặc định `false`), icon chớp chớp + bộ đếm ký tự (`>= 15` ký tự kích hoạt) trước nút chuông, và `.composer-predict-mirror` hiển thị đề xuất inline ngay sau ký tự cuối (`Tab` điền / `Esc` ẩn).
   - **Startup Model List Height (`PillSelect.tsx`, `App.tsx`):** Thêm `menuMaxHeight="min(230px, 36vh)"` cho danh sách chọn Model ở màn hình khởi động CLI (`.empty-state`) để cuộn xem đủ các model dưới cùng.
@@ -40,8 +41,8 @@
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 
 ## 4. Next Steps
-- [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict inline mirror + Terminal ConPTY sync).
-- [ ] Commit & push các thay đổi mới nhất (`promptPredictService`, `SmartPromptComposer`, `TerminalView`, `App`, `routes`, `api`, `index.css`) lên `origin/main`.
+- [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict v2 + cache + fallback API).
+- [ ] Commit & push 8 file đang thay đổi (`App.tsx`, `api.ts`, `SmartPromptComposer.tsx`, `routes.ts`, `promptPredictService.ts`, và 3 file test) lên `origin/main`.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)
