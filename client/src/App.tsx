@@ -284,7 +284,7 @@ export function App() {
   const [serverStopped, setServerStopped] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [showCliSettings, setShowCliSettings] = useState(false);
-  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp'>('claude');
+  const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | `custom:${string}`>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
   const [showGitManager, setShowGitManager] = useState(false);
@@ -686,9 +686,11 @@ export function App() {
 
   const cliOptions: PillOption<CliId>[] = registeredCliIds.map((id) => {
     const st = cliStatus?.[id];
+    const isBuiltin = id === 'codex' || id === 'claude' || id === 'agy';
     return {
       value: id,
       label: getCliLabel(id),
+      group: isBuiltin ? 'CLI mặc định' : 'Custom CLI',
       description: st ? (st.available ? st.version || 'Sẵn sàng' : `Chưa cài đặt (${st.error ?? 'Missing'})`) : 'Đang kiểm tra...',
     };
   });
@@ -1585,7 +1587,7 @@ export function App() {
           setCliSettingsTab(
             selectedCli === 'claude' || selectedCli === 'codex' || selectedCli === 'agy'
               ? selectedCli
-              : 'custom'
+              : `custom:${selectedCli}`
           );
           setShowCliSettings(true);
         },
@@ -1842,7 +1844,15 @@ export function App() {
             className="btn btn-icon-mini"
             style={{ height: 30, width: 32, padding: 0 }}
             onClick={() => {
-              setCliSettingsTab(selectedCli === 'agy' ? 'agy' : selectedCli === 'codex' ? 'codex' : 'claude');
+              setCliSettingsTab(
+                selectedCli === 'agy'
+                  ? 'agy'
+                  : selectedCli === 'codex'
+                    ? 'codex'
+                    : selectedCli === 'claude'
+                      ? 'claude'
+                      : `custom:${selectedCli}`
+              );
               setShowCliSettings(true);
             }}
             title="Setting API & Tài khoản CLI (Claude, Codex, Agy)"

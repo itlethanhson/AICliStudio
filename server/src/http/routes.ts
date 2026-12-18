@@ -754,6 +754,7 @@ export function createApiRouter(deps: {
         authHeader,
         customCommand: custom?.command,
         customTestArgs: custom?.testArgs,
+        customEnvVars: custom?.envVars,
       })
     );
   });

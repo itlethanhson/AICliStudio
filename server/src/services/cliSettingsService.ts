@@ -10,6 +10,7 @@ import { normalizeWorkspacePath, type CliId } from '@aiclistudio/shared';
 import { resolveAgyEntry } from '../adapters/AgyAdapter.js';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { resolveCodexEntry } from '../adapters/CodexAdapter.js';
+import { resolveCustomExecutable } from '../adapters/CustomCliAdapter.js';
 import { buildWhitelistedPtyEnv } from '../adapters/envBuilder.js';
 import { APP_DATA_DIR, CONFIG_FILE, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
@@ -2518,6 +2519,7 @@ export async function testCliConnection(
     authHeader?: 'bearer' | 'x-api-key' | 'none';
     customCommand?: string;
     customTestArgs?: string[];
+    customEnvVars?: Record<string, string>;
   }
 ): Promise<CliTestResult> {
   if (options?.mode === 'fast') {
@@ -2591,8 +2593,28 @@ export async function testCliConnection(
     if (model?.trim()) args.push('--model', model.trim());
     args.push('--print', 'Reply with just OK');
   } else if (options?.customCommand) {
-    cmd = options.customCommand;
-    args = options.customTestArgs && options.customTestArgs.length > 0 ? options.customTestArgs : ['--version'];
+    const resolved = resolveCustomExecutable(options.customCommand);
+    if (!resolved) {
+      return { ok: false, latencyMs: 0, error: `Không tìm thấy lệnh "${options.customCommand}"` };
+    }
+    if (options.customEnvVars) {
+      for (const [k, v] of Object.entries(options.customEnvVars)) {
+        if (k && typeof v === 'string') env[k] = v;
+      }
+    }
+    const customArgs =
+      options.customTestArgs && options.customTestArgs.length > 0 ? options.customTestArgs : ['--version'];
+    const lower = resolved.toLowerCase();
+    if (process.platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+      cmd = process.env.ComSpec || 'cmd.exe';
+      args = ['/d', '/c', resolved, ...customArgs];
+    } else if (process.platform === 'win32' && lower.endsWith('.ps1')) {
+      cmd = 'powershell.exe';
+      args = ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', resolved, ...customArgs];
+    } else {
+      cmd = resolved;
+      args = customArgs;
+    }
   } else {
     return { ok: false, latencyMs: 0, error: `CLI "${cli}" không hỗ trợ test trực tiếp` };
   }

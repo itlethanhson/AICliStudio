@@ -34,8 +34,10 @@ const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; auth
   { id: 'custom', label: 'Custom Endpoint', baseUrl: '', authHeader: 'bearer' },
 ];
 
+export type CliSettingsTab = 'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | 'sync' | `custom:${string}`;
+
 interface CliSettingsModalProps {
-  initialTab?: 'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | 'sync';
+  initialTab?: CliSettingsTab;
   agyModel: string;
   onAgyModelChange: (modelId: string) => void;
   canLaunchAgy: boolean;
@@ -83,7 +85,7 @@ export function CliSettingsModal({
   onCliRegistryChanged,
   onClose,
 }: CliSettingsModalProps) {
-  const [tab, setTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | 'sync'>(initialTab);
+  const [tab, setTab] = useState<CliSettingsTab>(initialTab);
   const [skills, setSkills] = useState<SkillInventoryItem[]>([]);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsLoaded, setSkillsLoaded] = useState(false);
@@ -157,6 +159,7 @@ export function CliSettingsModal({
 
   // Custom CLI state
   const [customClis, setCustomClis] = useState<CustomCliDefinition[]>([]);
+  const [customClisLoaded, setCustomClisLoaded] = useState(false);
   const [newCliId, setNewCliId] = useState('');
   const [newCliName, setNewCliName] = useState('');
   const [newCliCmd, setNewCliCmd] = useState('');
@@ -164,6 +167,32 @@ export function CliSettingsModal({
   const [newCliModelFlag, setNewCliModelFlag] = useState('--model');
   const [newCliDefaultModel, setNewCliDefaultModel] = useState('');
   const [newCliEnvText, setNewCliEnvText] = useState('');
+  const [editCliName, setEditCliName] = useState('');
+  const [editCliCmd, setEditCliCmd] = useState('');
+  const [editCliArgs, setEditCliArgs] = useState('');
+  const [editCliModelFlag, setEditCliModelFlag] = useState('--model');
+  const [editCliDefaultModel, setEditCliDefaultModel] = useState('');
+  const [editCliModelsText, setEditCliModelsText] = useState('');
+  const [editCliBaseUrl, setEditCliBaseUrl] = useState('');
+  const [editCliTestArgs, setEditCliTestArgs] = useState('--version');
+  const [editCliEnvText, setEditCliEnvText] = useState('');
+  const [savingCustomCli, setSavingCustomCli] = useState(false);
+
+  const loadCustomCliIntoEditor = (c: CustomCliDefinition) => {
+    setEditCliName(c.name);
+    setEditCliCmd(c.command);
+    setEditCliArgs(c.args.join(', '));
+    setEditCliModelFlag(c.modelFlag || '--model');
+    setEditCliDefaultModel(c.defaultModel || '');
+    setEditCliModelsText((c.models || []).join(', '));
+    setEditCliBaseUrl(c.baseUrl || '');
+    setEditCliTestArgs((c.testArgs && c.testArgs.length > 0 ? c.testArgs : ['--version']).join(', '));
+    setEditCliEnvText(
+      Object.entries(c.envVars || {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join('\n')
+    );
+  };
 
   // Model & Provider Profiles state
   const [profiles, setProfiles] = useState<ModelProfileView[]>([]);
@@ -215,7 +244,17 @@ export function CliSettingsModal({
         if (mountedRef.current) setErr(e instanceof Error ? e.message : String(e));
       });
 
-    api.listCustomClis().then((r) => { if (mountedRef.current) setCustomClis(Array.isArray(r?.clis) ? r.clis : []); }).catch(() => {});
+    api.listCustomClis().then((r) => {
+      if (!mountedRef.current) return;
+      const list = Array.isArray(r?.clis) ? r.clis : [];
+      setCustomClis(list);
+      setCustomClisLoaded(true);
+      if (tab.startsWith('custom:')) {
+        const targetId = tab.slice('custom:'.length);
+        const found = list.find((item) => item.id === targetId);
+        if (found) loadCustomCliIntoEditor(found);
+      }
+    }).catch(() => { if (mountedRef.current) setCustomClisLoaded(true); });
     api.listModelProfiles().then((r) => { if (mountedRef.current) setProfiles(Array.isArray(r?.profiles) ? r.profiles : []); }).catch(() => {});
   };
 
@@ -388,6 +427,24 @@ export function CliSettingsModal({
           <button className={`git-mgr-tab ${tab === 'agy' ? 'active' : ''}`} onClick={() => { setTab('agy'); setTestResult(null); }}>
             Agy (Google Account)
           </button>
+          {customClis.map((c) => {
+            const tabKey: CliSettingsTab = `custom:${c.id}`;
+            return (
+              <button
+                key={c.id}
+                className={`git-mgr-tab ${tab === tabKey ? 'active' : ''}`}
+                onClick={() => {
+                  loadCustomCliIntoEditor(c);
+                  setTab(tabKey);
+                  setTestResult(null);
+                  setErr(null);
+                  setMsg(null);
+                }}
+              >
+                {c.name}
+              </button>
+            );
+          })}
           <button className={`git-mgr-tab ${tab === 'custom' ? 'active' : ''}`} onClick={() => { setTab('custom'); setTestResult(null); }}>
             + Custom CLI &amp; Models
           </button>
@@ -1210,6 +1267,252 @@ export function CliSettingsModal({
               </button>
             </div>
           </div>
+          );
+        })()}
+
+        {tab.startsWith('custom:') && (() => {
+          const activeCustomId = tab.slice('custom:'.length);
+          const activeCustom = customClis.find((x) => x.id === activeCustomId);
+          if (!customClisLoaded) {
+            return (
+              <div style={{ fontSize: 12, color: 'var(--text-dim)' }}>
+                Đang tải cấu hình Custom CLI &quot;{activeCustomId}&quot;...
+              </div>
+            );
+          }
+          if (!activeCustom) {
+            return (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12, color: 'var(--text-dim)' }}>
+                <span>Không tìm thấy cấu hình Custom CLI &quot;{activeCustomId}&quot;.</span>
+                <button type="button" className="btn btn-icon-mini" onClick={() => setTab('custom')}>
+                  Mở + Custom CLI &amp; Models
+                </button>
+              </div>
+            );
+          }
+
+          const parseEditEnvVars = (): Record<string, string> => {
+            const out: Record<string, string> = {};
+            for (const line of editCliEnvText.split(/\r?\n/)) {
+              const trimmed = line.trim();
+              if (!trimmed || trimmed.startsWith('#')) continue;
+              const idx = trimmed.indexOf('=');
+              if (idx > 0) {
+                const k = trimmed.slice(0, idx).trim();
+                const v = trimmed.slice(idx + 1).trim();
+                if (k) out[k] = v;
+              }
+            }
+            return out;
+          };
+
+          const handleSaveActiveCustom = async () => {
+            setSavingCustomCli(true);
+            setErr(null);
+            setMsg(null);
+            try {
+              const res = await api.saveCustomCli({
+                id: activeCustom.id,
+                name: editCliName.trim() || activeCustom.name,
+                command: editCliCmd.trim(),
+                args: editCliArgs.split(',').map((s) => s.trim()).filter(Boolean),
+                modelFlag: editCliModelFlag.trim(),
+                defaultModel: editCliDefaultModel.trim(),
+                models: editCliModelsText.split(',').map((s) => s.trim()).filter(Boolean),
+                baseUrl: editCliBaseUrl.trim() || undefined,
+                testArgs: editCliTestArgs.split(',').map((s) => s.trim()).filter(Boolean),
+                envVars: parseEditEnvVars(),
+                enabled: activeCustom.enabled,
+              });
+              setCustomClis((prev) => prev.map((x) => (x.id === res.cli.id ? res.cli : x)));
+              loadCustomCliIntoEditor(res.cli);
+              setMsg(`Đã lưu cấu hình "${res.cli.name}".`);
+              onCliRegistryChanged?.();
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : String(e));
+            } finally {
+              setSavingCustomCli(false);
+            }
+          };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="git-mgr-box" style={{ gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>{activeCustom.name}</span>
+                    <span className="badge ok" style={{ fontSize: 10 }}>{activeCustom.id}</span>
+                  </div>
+                  <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+                    {activeCustom.enabled ? 'Đang bật' : 'Đang tắt'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Tên hiển thị</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12 }}
+                      value={editCliName}
+                      onChange={(e) => setEditCliName(e.target.value)}
+                      placeholder="Raon Claude"
+                    />
+                  </label>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Lệnh chạy (Command)</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={editCliCmd}
+                      onChange={(e) => setEditCliCmd(e.target.value)}
+                      placeholder="claude.cmd"
+                    />
+                  </label>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Tham số mặc định (cách nhau dấu phẩy)</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={editCliArgs}
+                      onChange={(e) => setEditCliArgs(e.target.value)}
+                      placeholder="Để trống nếu không cần"
+                    />
+                  </label>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Cờ chọn Model</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={editCliModelFlag}
+                      onChange={(e) => setEditCliModelFlag(e.target.value)}
+                      placeholder="--model"
+                    />
+                  </label>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Model mặc định</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={editCliDefaultModel}
+                      onChange={(e) => setEditCliDefaultModel(e.target.value)}
+                      placeholder="raon-1-mini"
+                    />
+                  </label>
+                  <label className="field" style={{ gap: 4 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Tham số Test CLI</span>
+                    <input
+                      className="input"
+                      style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                      value={editCliTestArgs}
+                      onChange={(e) => setEditCliTestArgs(e.target.value)}
+                      placeholder="--version"
+                    />
+                  </label>
+                </div>
+
+                <label className="field" style={{ gap: 4 }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Base URL (để Ping /models)</span>
+                  <input
+                    className="input"
+                    style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                    value={editCliBaseUrl}
+                    onChange={(e) => setEditCliBaseUrl(e.target.value)}
+                    placeholder="https://raon-api.krafton.ai/v1"
+                  />
+                </label>
+
+                <label className="field" style={{ gap: 4 }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Danh sách Models (cách nhau dấu phẩy)</span>
+                  <input
+                    className="input"
+                    style={{ height: 32, fontSize: 12, fontFamily: 'var(--font-mono)' }}
+                    value={editCliModelsText}
+                    onChange={(e) => setEditCliModelsText(e.target.value)}
+                    placeholder="raon-1-mini"
+                  />
+                </label>
+
+                <label className="field" style={{ gap: 4 }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>Biến môi trường (mỗi dòng KEY=VALUE)</span>
+                  <textarea
+                    className="input"
+                    style={{ minHeight: 96, padding: 8, fontSize: 11.5, fontFamily: 'var(--font-mono)', resize: 'vertical' }}
+                    value={editCliEnvText}
+                    onChange={(e) => setEditCliEnvText(e.target.value)}
+                    placeholder={'ANTHROPIC_BASE_URL=https://raon-api.krafton.ai\nANTHROPIC_AUTH_TOKEN=gw_...'}
+                  />
+                </label>
+              </div>
+
+              <div className="modal-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={testing || !editCliBaseUrl.trim()}
+                    onClick={async () => {
+                      const envMap = parseEditEnvVars();
+                      const key = envMap.ANTHROPIC_AUTH_TOKEN || envMap.ANTHROPIC_API_KEY || envMap.OPENAI_API_KEY || '';
+                      setTesting(true);
+                      setTestResult(null);
+                      setErr(null);
+                      try {
+                        const res = await api.testCliConnection(activeCustom.id, editCliDefaultModel.trim() || undefined, {
+                          mode: 'fast',
+                          baseUrl: editCliBaseUrl.trim(),
+                          apiKey: key || undefined,
+                          authHeader: 'bearer',
+                        });
+                        setTestResult(res);
+                      } catch (e) {
+                        setErr(e instanceof Error ? e.message : String(e));
+                      } finally {
+                        setTesting(false);
+                      }
+                    }}
+                  >
+                    <ZapIcon size={12} />
+                    <span>{testing ? 'Đang test...' : 'Ping /models'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={testing}
+                    onClick={() => void handleTest(activeCustom.id, editCliDefaultModel.trim() || undefined, 'deep')}
+                  >
+                    <PlayIcon size={12} />
+                    <span>Test CLI</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ color: '#fca5a5' }}
+                    onClick={async () => {
+                      await api.deleteCustomCli(activeCustom.id);
+                      setCustomClis((prev) => prev.filter((x) => x.id !== activeCustom.id));
+                      setTab('custom');
+                      onCliRegistryChanged?.();
+                    }}
+                  >
+                    <TrashIcon size={12} />
+                    <span>Xóa CLI</span>
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn" onClick={onClose}>Đóng</button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={savingCustomCli || !editCliCmd.trim()}
+                    onClick={() => void handleSaveActiveCustom()}
+                  >
+                    {savingCustomCli ? 'Đang lưu...' : 'Lưu cấu hình'}
+                  </button>
+                </div>
+              </div>
+            </div>
           );
         })()}
 

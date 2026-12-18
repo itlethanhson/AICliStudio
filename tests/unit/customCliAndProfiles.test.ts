@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CustomCliAdapter } from '../../server/src/adapters/CustomCliAdapter.js';
 import { DEFAULT_CONFIG } from '../../server/src/config/config.js';
-import { probeModelsEndpoint } from '../../server/src/services/cliSettingsService.js';
+import { probeModelsEndpoint, testCliConnection } from '../../server/src/services/cliSettingsService.js';
 import {
   deleteCustomCli,
   listCustomClis,
@@ -107,5 +107,28 @@ describe('customCliService & modelProfileService', () => {
     const ssrfProbe = await probeModelsEndpoint({ baseUrl: 'http://169.254.169.254/latest/meta-data' });
     expect(ssrfProbe.ok).toBe(false);
     expect(ssrfProbe.error).toMatch(/bảo mật/i);
+  });
+
+  it('tests custom CLI commands including .cmd wrappers and customEnvVars', async () => {
+    const missing = await testCliConnection('raon-claude', undefined, {
+      customCommand: 'definitely-nonexistent-custom-cli-xyz',
+    });
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toMatch(/Không tìm thấy lệnh/);
+
+    if (process.platform === 'win32') {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-cmd-test-'));
+      tempDirs.push(tmpDir);
+      const cmdFile = path.join(tmpDir, 'mock-cli.cmd');
+      fs.writeFileSync(cmdFile, '@echo off\r\necho MOCK_OK:%CUSTOM_TEST_TOKEN%:%1\r\n', 'utf8');
+
+      const res = await testCliConnection('raon-claude', undefined, {
+        customCommand: cmdFile,
+        customTestArgs: ['--version'],
+        customEnvVars: { CUSTOM_TEST_TOKEN: 'raon-env-ok' },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.output).toContain('MOCK_OK:raon-env-ok:--version');
+    }
   });
 });
