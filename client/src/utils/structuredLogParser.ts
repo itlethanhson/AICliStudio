@@ -1,4 +1,4 @@
-export type StructuredEventKind = 'command' | 'file' | 'error' | 'success' | 'info';
+export type StructuredEventKind = 'user' | 'command' | 'file' | 'error' | 'success' | 'info';
 
 export interface StructuredLogCard {
   id: number;
@@ -60,6 +60,8 @@ export function classifyStructuredLine(line: string): StructuredEventKind {
 
 function getCardTitle(kind: StructuredEventKind, firstLine: string): string {
   switch (kind) {
+    case 'user':
+      return 'Bạn';
     case 'command':
       return 'Command / Tool';
     case 'file':
@@ -73,6 +75,28 @@ function getCardTitle(kind: StructuredEventKind, firstLine: string): string {
   }
 }
 
+export function appendUserPromptCard(
+  prevCards: StructuredLogCard[],
+  promptText: string,
+  nextIdRef: { current: number },
+  maxCards = 1000
+): StructuredLogCard[] {
+  const trimmed = promptText.trim();
+  if (!trimmed) return prevCards;
+  const now = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+  const cards: StructuredLogCard[] = [
+    ...prevCards,
+    {
+      id: nextIdRef.current++,
+      kind: 'user',
+      title: 'Bạn',
+      lines: trimmed.split(/\r?\n/),
+      timestamp: now,
+    },
+  ];
+  return cards.length > maxCards ? cards.slice(cards.length - maxCards) : cards;
+}
+
 export function appendStructuredChunk(
   prevCards: StructuredLogCard[],
   rawChunk: string,
@@ -80,7 +104,7 @@ export function appendStructuredChunk(
   maxCards = 1000
 ): StructuredLogCard[] {
   const clean = stripAnsi(rawChunk);
-  const boxNoiseRe = /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬▀▄█▌▐░▒▓•·]+$/;
+  const boxNoiseRe = /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬▀▄█▌▐░▒▓•·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+$/;
   const rawLines = clean
     .split('\n')
     .map((l) => l.replace(/^[│┃║]\s?/, '').replace(/\s?[│┃║]$/, '').trimEnd())
@@ -98,8 +122,8 @@ export function appendStructuredChunk(
     const kind = classifyStructuredLine(line);
     const last = cards[cards.length - 1];
 
-    // Merge consecutive lines of the same kind (except single-line errors/commands if card is already large)
-    if (last && last.kind === kind && last.lines.length < 40 && kind !== 'command') {
+    // Merge consecutive lines of the same kind (never merge into user cards)
+    if (last && last.kind === kind && kind !== 'user' && last.lines.length < 80 && kind !== 'command') {
       cards[cards.length - 1] = {
         ...last,
         lines: [...last.lines, line],

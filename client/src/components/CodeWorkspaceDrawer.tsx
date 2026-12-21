@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api, type GitChangedFile, type WorkspaceTreeEntry } from '../api';
-import { ArrowLeftRightIcon, ChevronRightIcon, FileTextIcon, FolderIcon, RefreshIcon, XIcon } from './Icons';
+import { ArrowLeftRightIcon, ChevronRightIcon, EyeIcon, FileTextIcon, FolderIcon, RefreshIcon, XIcon } from './Icons';
+import { DesignBrowserPane, type DesignPickedPayload } from './DesignBrowserPane';
 import { SplitResizer } from './SplitResizer';
 
 const MonacoCodeEditor = lazy(() => import('./MonacoCodeEditor'));
@@ -26,7 +27,7 @@ interface CodeWorkspaceDrawerProps {
   onToggleSide?: () => void;
   treeOnly?: boolean;
   onToggleTreeOnly?: () => void;
-  requestedSidebarTab?: 'files' | 'git';
+  requestedSidebarTab?: 'files' | 'git' | 'browser';
   requestedSidebarTick?: number;
   onSendSelectionToPrompt?: (payload: {
     filePath: string;
@@ -34,6 +35,7 @@ interface CodeWorkspaceDrawerProps {
     endLine: number;
     code: string;
   }) => void;
+  onSendDesignToPrompt?: (payload: DesignPickedPayload) => void;
 }
 
 export default function CodeWorkspaceDrawer({
@@ -47,8 +49,9 @@ export default function CodeWorkspaceDrawer({
   requestedSidebarTab,
   requestedSidebarTick,
   onSendSelectionToPrompt,
+  onSendDesignToPrompt,
 }: CodeWorkspaceDrawerProps) {
-  const [sidebarTab, setSidebarTab] = useState<'files' | 'git'>(requestedSidebarTab ?? 'files');
+  const [sidebarTab, setSidebarTab] = useState<'files' | 'git' | 'browser'>(requestedSidebarTab ?? 'files');
 
   useEffect(() => {
     if (requestedSidebarTab && requestedSidebarTick) {
@@ -202,6 +205,14 @@ export default function CodeWorkspaceDrawer({
           >
             Git ({gitChanges.length})
           </button>
+          <button
+            className={`btn btn-icon-mini ${sidebarTab === 'browser' ? 'btn-primary' : ''}`}
+            onClick={() => setSidebarTab('browser')}
+            title="Mở trình duyệt xem trước & bật Design Mode để Inspect phần tử"
+          >
+            <EyeIcon size={12} />
+            <span>Design</span>
+          </button>
           {!treeOnly && activePath && (
             <span style={{ fontSize: 12, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', marginLeft: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {activePath}{isDirty ? ' •' : ''}
@@ -286,6 +297,10 @@ export default function CodeWorkspaceDrawer({
       {err && <div style={{ padding: '4px 10px', fontSize: 11, color: '#fca5a5', background: 'var(--danger-soft)' }}>{err}</div>}
 
       <div className="ide-body">
+        {sidebarTab === 'browser' ? (
+          <DesignBrowserPane onSendDesignToPrompt={onSendDesignToPrompt} />
+        ) : (
+        <>
         <aside className="ide-sidebar" style={{ width: treeOnly ? '100%' : sidebarWidth }}>
           {sidebarTab === 'files' ? (
             <>
@@ -360,6 +375,8 @@ export default function CodeWorkspaceDrawer({
               )}
             </div>
           </>
+        )}
+        </>
         )}
       </div>
     </section>

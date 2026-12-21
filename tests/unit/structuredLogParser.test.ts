@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendStructuredChunk,
+  appendUserPromptCard,
   classifyStructuredLine,
   stripAnsi,
   type StructuredLogCard,
@@ -31,5 +32,20 @@ describe('structuredLogParser', () => {
     cards = appendStructuredChunk(cards, '\x1b[31mError: failed\x1b[0m\n', idRef, 10);
     expect(cards).toHaveLength(2);
     expect(cards[1].kind).toBe('error');
+  });
+
+  it('appends user prompt cards separately and filters spinner/box noise', () => {
+    const idRef = { current: 1 };
+    let cards: StructuredLogCard[] = [];
+    cards = appendUserPromptCard(cards, 'Fix CSS button\nplease', idRef);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].kind).toBe('user');
+    expect(cards[0].lines).toEqual(['Fix CSS button', 'please']);
+
+    // Spinner & box noise should be ignored; assistant output should not merge into user card
+    cards = appendStructuredChunk(cards, '╭───╮\n⠋⠙⠹\nHere is the updated button style.\n', idRef);
+    expect(cards).toHaveLength(2);
+    expect(cards[1].kind).toBe('info');
+    expect(cards[1].lines).toEqual(['Here is the updated button style.']);
   });
 });

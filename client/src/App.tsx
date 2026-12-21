@@ -51,7 +51,7 @@ import {
   saveTabsState,
   type WorkspaceTab,
 } from './types/workspaceTabs';
-import { appendStructuredChunk, type StructuredLogCard } from './utils/structuredLogParser';
+import { appendStructuredChunk, appendUserPromptCard, type StructuredLogCard } from './utils/structuredLogParser';
 
 const CodeWorkspaceDrawer = lazy(() => import('./components/CodeWorkspaceDrawer'));
 
@@ -181,7 +181,7 @@ export function App() {
   ]);
   const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
   const [splitTabId, setSplitTabId] = useState<string | null>(null);
-  const [codeDrawerTabRequest, setCodeDrawerTabRequest] = useState<{ tab: 'files' | 'git'; tick: number }>({
+  const [codeDrawerTabRequest, setCodeDrawerTabRequest] = useState<{ tab: 'files' | 'git' | 'browser'; tick: number }>({
     tab: 'files',
     tick: 0,
   });
@@ -1325,7 +1325,7 @@ export function App() {
         }
       }
 
-      if (tabId !== activeTabIdRef.current || viewModeRef.current !== 'structured') {
+      if (tabId !== activeTabIdRef.current) {
         return;
       }
       let queue = pendingStructuredByTabRef.current.get(tabId);
@@ -1359,8 +1359,18 @@ export function App() {
     }
   }, [viewMode, activeTab.id, flushStructuredChunksForTab, updateTab]);
 
+  const hasSessionRef = useRef(false);
+  hasSessionRef.current = Boolean(session);
+
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.key.toLowerCase() === 'm') {
+        if (hasSessionRef.current) {
+          ev.preventDefault();
+          setViewMode((m) => (m === 'terminal' ? 'structured' : 'terminal'));
+        }
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
         ev.preventDefault();
         setPaletteOpen((v) => !v);
@@ -1787,6 +1797,21 @@ export function App() {
               </button>
 
               <button
+                className={`btn btn-icon-mini ${showCodePane && codeDrawerTabRequest.tab === 'browser' ? 'btn-primary' : ''}`}
+                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                disabled={!workspacePath}
+                onClick={() => {
+                  setCodeDrawerTabRequest((prev) => ({ tab: 'browser', tick: prev.tick + 1 }));
+                  setShowCodePane(true);
+                  if (ideTreeOnly) setIdeTreeOnly(false);
+                }}
+                title="Mở Browser Preview & Design Mode (Inspect phần tử gửi vào Prompt)"
+              >
+                <EyeIcon size={13} />
+                <span>Design</span>
+              </button>
+
+              <button
                 className={`btn btn-icon-mini ${showCodePane ? 'btn-primary' : ''}`}
                 style={{ height: 30, padding: '0 10px', fontSize: 12 }}
                 disabled={!workspacePath}
@@ -1802,10 +1827,10 @@ export function App() {
                 style={{ height: 30, padding: '0 10px', fontSize: 12 }}
                 disabled={!session}
                 onClick={() => setViewMode((m) => (m === 'terminal' ? 'structured' : 'terminal'))}
-                title="Chuyển đổi giữa Terminal thô và Structured Cards"
+                title="Chuyển đổi qua lại giữa Terminal thô và Chat UI (Alt+M)"
               >
-                <ZapIcon size={13} />
-                <span>Structured</span>
+                {viewMode === 'structured' ? <TerminalIcon size={13} /> : <ZapIcon size={13} />}
+                <span>{viewMode === 'structured' ? 'Terminal' : 'Chat'}</span>
               </button>
 
               <button
@@ -2061,6 +2086,12 @@ export function App() {
                         <StructuredLogPanel
                           cards={tab.structuredCards}
                           cliName={tabCliName}
+                          isStreaming={Boolean(streamingByTab[tab.id])}
+                          needsConfirm={Boolean(confirmByTab[tab.id])}
+                          onQuickConfirm={(raw) => {
+                            setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                            terminalRawSendersByTabRef.current.get(tab.id)?.(raw);
+                          }}
                           onClear={() => updateTab(tab.id, { structuredCards: [] })}
                           onSwitchToTerminal={() => updateTab(tab.id, { viewMode: 'terminal' })}
                         />
@@ -2074,6 +2105,10 @@ export function App() {
                         checkpointRefreshKey={checkpointRefreshKey}
                         onSendToTerminal={(promptText) => {
                           setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                          updateTab(tab.id, (prev) => ({
+                            ...prev,
+                            structuredCards: appendUserPromptCard(prev.structuredCards, promptText, structuredIdRef),
+                          }));
                           terminalSendersByTabRef.current.get(tab.id)?.(promptText);
                         }}
                         onSendRawToTerminal={(raw) => {
@@ -2560,6 +2595,17 @@ export function App() {
                   onSendSelectionToPrompt={({ filePath, startLine, endLine, code }) => {
                     draftInjectSeqRef.current += 1;
                     const text = `@${filePath}#L${startLine}-L${endLine} Kiểm tra đoạn code này:\n\`\`\`\n${code}\n\`\`\``;
+                    setComposerDraftInjection({ id: draftInjectSeqRef.current, text });
+                  }}
+                  onSendDesignToPrompt={(picked) => {
+                    draftInjectSeqRef.current += 1;
+                    const text = [
+                      `[Design Inspect @ ${picked.viewport.width}px | ${picked.url}]`,
+                      `- Selector: \`${picked.selector}\``,
+                      `- Size: ${picked.rect.width}x${picked.rect.height}px | Display: ${picked.computedStyles.display} | Font: ${picked.computedStyles.fontSize} | Color: ${picked.computedStyles.color} | Bg: ${picked.computedStyles.backgroundColor} | Padding: ${picked.computedStyles.padding}`,
+                      `- HTML:\n\`\`\`html\n${picked.outerHTML}\n\`\`\``,
+                      'Yêu cầu sửa: ',
+                    ].join('\n');
                     setComposerDraftInjection({ id: draftInjectSeqRef.current, text });
                   }}
                   onClose={() => setShowCodePane(false)}

@@ -850,6 +850,16 @@ export const api = {
       `/api/cli/profiles/${encodeURIComponent(id)}/apply`,
       { method: 'POST', body: JSON.stringify({ scope }) }
     ),
+  createPreviewTicket: (url: string) =>
+    apiFetch<{ ticket: string; url: string }>('/api/preview/ticket', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  fetchPreviewHtml: (url: string) =>
+    apiFetch<{ ok: boolean; finalUrl: string; title: string; html: string; error?: string }>('/api/preview/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
   getProjectContext: (workspace: string) =>
     apiFetch<ProjectContextData>(`/api/context?workspace=${encodeURIComponent(workspace)}`),
   saveProjectContext: (workspace: string, content: string) =>

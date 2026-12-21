@@ -11,6 +11,7 @@ import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { saveImageAttachment } from '../services/attachmentService.js';
+import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
   deleteTunnelProfile,
   listTunnelProfilesView,
@@ -184,6 +185,33 @@ export function createApiRouter(deps: {
     Boolean(cli && (deps.sessions.getAdapter(cli) || (BUILTIN_CLIS as readonly string[]).includes(cli)));
 
   const router = express.Router();
+  router.get('/preview/page', async (req, res) => {
+    if (!deps.auth.isValidHost(req.headers.host)) {
+      res.status(403).send('Forbidden Host');
+      return;
+    }
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const targetUrl = consumePreviewTicket(ticket);
+    if (!targetUrl) {
+      res.status(401).type('text/html; charset=utf-8').send('<html><body><h3>Preview ticket expired or invalid. Please reload.</h3></body></html>');
+      return;
+    }
+    try {
+      const result = await fetchPreviewHtml(targetUrl);
+      res.setHeader(
+        'Content-Security-Policy',
+        "frame-ancestors 'self'; default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; img-src * data: blob:; style-src * 'unsafe-inline'; font-src * data:; script-src * 'unsafe-inline' 'unsafe-eval';"
+      );
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.status(200).type('text/html; charset=utf-8').send(
+        result.html || `<html><body><h3>${result.error || 'Failed to load preview'}</h3></body></html>`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(400).type('text/html; charset=utf-8').send(`<html><body><h3>Preview Error: ${msg}</h3></body></html>`);
+    }
+  });
+
   router.use('/sessions/:id/attachments', express.json({ limit: '15mb' }));
   router.use('/cli/agy/conversations/import', express.json({ limit: '50mb' }));
   router.use(express.json({ limit: '128kb' }));
@@ -837,6 +865,31 @@ export function createApiRouter(deps: {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/preview/ticket', (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    try {
+      res.json(issuePreviewTicket(rawUrl));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/preview/fetch', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    try {
+      const result = await fetchPreviewHtml(rawUrl);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        finalUrl: rawUrl,
+        title: rawUrl,
+        html: '',
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   });
 
