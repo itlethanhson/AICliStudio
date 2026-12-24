@@ -297,10 +297,30 @@ export function saveCodexSettings(patch: {
   if (patch.modelProvider !== undefined && patch.modelProvider.trim()) {
     lines = upsertTomlKeyInSection(lines, '', 'model_provider', patch.modelProvider.trim());
   }
+  const ensureProviderName = (prov: string) => {
+    const sectionHeader = `[model_providers.${prov}]`;
+    let inSection = false;
+    let hasName = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        inSection = trimmed === sectionHeader;
+        continue;
+      }
+      if (inSection && /^name\s*=/.test(trimmed)) {
+        hasName = true;
+        break;
+      }
+    }
+    if (!hasName) {
+      lines = upsertTomlKeyInSection(lines, `model_providers.${prov}`, 'name', prov);
+    }
+  };
   if (patch.providerBaseUrl !== undefined && patch.providerBaseUrl.trim()) {
     const view = getCliSettingsView().codex;
     const prov = patch.modelProvider?.trim() || view.modelProvider;
     if (prov) {
+      ensureProviderName(prov);
       lines = upsertTomlKeyInSection(lines, `model_providers.${prov}`, 'base_url', patch.providerBaseUrl.trim());
     }
   }
@@ -308,6 +328,7 @@ export function saveCodexSettings(patch: {
     const view = getCliSettingsView().codex;
     const prov = patch.modelProvider?.trim() || view.modelProvider;
     if (prov) {
+      ensureProviderName(prov);
       lines = upsertTomlKeyInSection(lines, `model_providers.${prov}`, 'experimental_bearer_token', patch.providerApiKey.trim());
     }
   }

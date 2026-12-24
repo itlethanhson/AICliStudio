@@ -115,6 +115,7 @@ AICliStudio/
 ### 3.4. Shadow Git Checkpoints (`/undo` an toàn)
 - Tự động tạo kho Git ẩn tại `~/.aiclistudio/shadows/<sessionId>` tách biệt hoàn toàn khỏi `.git` gốc của dự án.
 - Mỗi checkpoint chụp lại trạng thái working tree trước/sau khi agent sửa code, cho phép `/undo` quay lại ngay cả khi dự án không dùng Git hoặc chưa commit.
+- Trước mỗi lần Undo/khôi phục, bản hiện tại được tự động sao lưu (giữ 20 bản gần nhất) và có thể lấy lại trong `/timeline`.
 
 ### 3.5. Shared Context, Persistent Memory & Agy Handoff
 - **Project Memory & Command History**: Lưu ghi chú dự án, preferences và lịch sử lệnh theo workspace/session (`persistentContextService`).
@@ -124,6 +125,7 @@ AICliStudio/
 - Giao diện **CLI & API Settings** (`CliSettingsModal.tsx`):
   - Cấu hình trực tiếp **Claude** (`~/.claude/settings.json`: Base URL, Auth Token, Model) và **Codex** (`~/.codex/auth.json`, `~/.codex/config.toml`: API Key, Model, Base URL).
   - Hiển thị **Tài khoản Agy (Google)** đang đăng nhập, chọn **Model Agy**, theo dõi **Hạn mức tuần/giờ & thời gian reset**.
+  - Tab **Claude CLI** hiển thị gói đăng nhập, **hạn mức 5 giờ / 7 ngày** và token theo model; nhãn `Đã dùng 5h · 7d` nằm ở thanh trạng thái. Hạn mức chỉ có sau phản hồi đầu tiên của một phiên Claude mở trong AICliStudio (gói Pro/Max).
   - Nút **Test kết nối** (`POST /api/cli/test`) kiểm tra trực tiếp CLI/API với `stdin` đóng (`stdio: ['ignore', 'pipe', 'pipe']`) để tránh treo CLI.
   - **Tự động Passthrough `env_key`**: `envBuilder.ts` tự đọc các `env_key` khai báo trong `~/.codex/config.toml` (như `HHTECH_API_KEY`), lấy từ `process.env` hoặc dự phòng từ `~/.codex/.env` mà không làm rò rỉ biến ngoài whitelist.
   - **Chọn & Di chuyển Conversation Antigravity (`agy` / `claude` / `codex`)**:
@@ -211,13 +213,14 @@ flowchart TD
 | **Config** | `GET /api/config`, `PUT /api/config/preferences` | Lấy cấu hình & cập nhật tùy chọn mặc định |
 | **CLI & Settings** | `GET /api/cli/status`, `GET /api/cli/settings` | Kiểm tra CLI có sẵn & đọc cấu hình hiện tại |
 | | `PUT /api/cli/settings/claude`, `PUT /api/cli/settings/codex` | Lưu cài đặt Claude / Codex |
+| | `GET /api/cli/claude/quota`, `/usage` | Hạn mức 5h/7d, gói đăng nhập & token Claude theo model |
 | | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
 | | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
 | | `POST /api/cli/test` | Kiểm tra kết nối tới CLI / nhà cung cấp |
 | **Filesystem** | `GET /api/fs/git-branch`, `GET /api/fs/dirs` | Lấy nhánh Git hiện tại & duyệt thư mục chọn workspace |
 | **Sessions & PTY** | `GET /api/sessions`, `POST /api/sessions`, `DELETE /api/sessions/:id` | Liệt kê, khởi tạo & tắt phiên CLI |
-| | `GET /api/sessions/:id/files`, `POST /api/sessions/:id/attachments` | Tìm file `@mention` & tải ảnh đính kèm |
+| | `GET /api/sessions/:id/files`, `POST /api/sessions/:id/attachments` | Tìm file `@mention` & tải ảnh/file đính kèm (tối đa 10 MB) |
 | **Shadow Git** | `GET /api/sessions/:id/checkpoints`, `POST /.../checkpoints`, `POST /.../undo` | Quản lý checkpoint & hoàn tác `/undo` |
 | **Shared Context** | `GET /api/sessions/:id/shared-context`, `POST /.../rules`, `POST /.../handoff`, `POST /.../handoff-from-agy` | Quản lý Shared Rules & tạo Handoff giữa các CLI |
 | **Snippets** | `GET /api/snippets`, `POST /api/snippets`, `DELETE /api/snippets/:id` | Quản lý thư viện prompt snippets |

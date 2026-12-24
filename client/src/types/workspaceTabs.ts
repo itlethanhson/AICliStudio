@@ -61,6 +61,8 @@ export function createEmptyTab(
   };
 }
 
+let lastSavedTabsJson: string | null = null;
+
 export function saveTabsState(
   tabs: WorkspaceTab[],
   activeTabId: string,
@@ -79,7 +81,10 @@ export function saveTabsState(
       activeTabId,
       splitTabId,
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    const json = JSON.stringify(payload);
+    if (json === lastSavedTabsJson) return;
+    localStorage.setItem(STORAGE_KEY, json);
+    lastSavedTabsJson = json;
   } catch {
     // ignore storage quota errors
   }

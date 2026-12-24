@@ -87,4 +87,43 @@ describe('ShadowGitService (/undo)', () => {
     expect(fs.readFileSync(path.join(realWs, 'app.ts'), 'utf8')).toBe('const v = 10;\n');
     expect(fs.existsSync(path.join(realWs, 'extra.ts'))).toBe(false);
   });
+
+  it('backs up unsaved work before undo and restore so it can be recovered', async () => {
+    await createCheckpoint(realWs, guard, 'Backup base');
+    fs.writeFileSync(path.join(realWs, 'app.ts'), 'const v = 99;\n', 'utf8');
+    fs.writeFileSync(path.join(realWs, 'unsaved.ts'), 'export const z = 3;\n', 'utf8');
+
+    const undo = await undoCheckpoint(realWs, guard);
+    expect(undo.mode).toBe('working-tree');
+    expect(undo.status.dirty).toBe(false);
+    expect(fs.existsSync(path.join(realWs, 'unsaved.ts'))).toBe(false);
+
+    const tl = await listCheckpointTimeline(realWs, guard);
+    const backup = tl.entries.find((e) => e.label === 'Sao lưu tự động trước khi Undo')!;
+    expect(backup).toBeTruthy();
+    expect(backup.isHead).toBe(false);
+
+    await restoreCheckpointByHash(realWs, guard, backup.hash);
+    expect(fs.readFileSync(path.join(realWs, 'app.ts'), 'utf8')).toBe('const v = 99;\n');
+    expect(fs.readFileSync(path.join(realWs, 'unsaved.ts'), 'utf8')).toBe('export const z = 3;\n');
+  });
+
+  it('keeps the undone commit reachable in the timeline', async () => {
+    await createCheckpoint(realWs, guard, 'Will be undone');
+    const undo = await undoCheckpoint(realWs, guard);
+    expect(undo.mode).toBe('previous-commit');
+    const tl = await listCheckpointTimeline(realWs, guard);
+    expect(tl.entries.some((e) => e.label === 'Will be undone' && !e.isHead)).toBe(true);
+  });
+
+  it('never deletes a file that was only ignored by the newer .gitignore', async () => {
+    await createCheckpoint(realWs, guard, 'Before gitignore');
+    fs.writeFileSync(path.join(realWs, '.gitignore'), '.env\n', 'utf8');
+    fs.writeFileSync(path.join(realWs, '.env'), 'SECRET=1\n', 'utf8');
+
+    const undo = await undoCheckpoint(realWs, guard);
+    expect(undo.restored).toBe(true);
+    expect(fs.existsSync(path.join(realWs, '.gitignore'))).toBe(false);
+    expect(fs.readFileSync(path.join(realWs, '.env'), 'utf8')).toBe('SECRET=1\n');
+  });
 });

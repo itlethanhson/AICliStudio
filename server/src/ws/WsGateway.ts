@@ -68,7 +68,14 @@ export class WsGateway {
     let controlCount = 0;
     let controlWindowStart = Date.now();
 
+    let lastTickAt = Date.now();
     const heartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      if (now - lastTickAt > PROTOCOL_LIMITS.HEARTBEAT_INTERVAL_MS * 2) {
+        // This process was suspended (machine sleep), so the missing pongs are not the client's fault
+        lastPongAt = now;
+      }
+      lastTickAt = now;
       if (Date.now() - lastPongAt > PROTOCOL_LIMITS.HEARTBEAT_TIMEOUT_MS) {
         logger.warn('WS heartbeat timeout', { sessionId });
         ws.close(WS_CLOSE_CODES.HEARTBEAT_TIMEOUT, 'HEARTBEAT_TIMEOUT');

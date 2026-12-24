@@ -1,6 +1,12 @@
 # Biên Bản Bàn Giao — AICliStudio
 
-> **Cập nhật:** 2026-12-17 13:47
+> **Cập nhật:** 2026-12-24
+
+## 0. Đợt mới nhất (2026-12-24): độ bền phiên, Undo an toàn, giảm render
+- Chi tiết thay đổi và việc tiếp theo: xem `AGENTS.md` mục 3 và 4.
+- Kiểm chứng: build PASS, 30/30 file và 105/105 test PASS; Edge headless: 0 lần React commit trong 4 giây output ở chế độ Terminal, tự nối lại sau khoảng 0,65 giây.
+- Bổ sung cùng ngày: sửa cuộn terminal cho Claude (`ClaudeAdapter.ts`) và tính năng Claude Usage (`claudeUsageService.ts`, `server/scripts/claude-statusline.mjs`, `ClaudeUsagePanel.tsx`); build PASS, 32/32 file và 113/113 test PASS.
+- Cần khởi động lại server để áp dụng. Chưa commit.
 
 ## 1. Mục tiêu
 1. **Nâng cấp Prompt Predict v2 (`Mục #6`):** Tăng tốc độ phản hồi bằng prefix cache trong bộ nhớ, bổ sung ngữ cảnh Git branch / file đang mở, và thêm cơ chế fallback sang Model Profile API (OpenAI-compatible / Anthropic) khi Agy Gemini không khả dụng hoặc lỗi/timeout.

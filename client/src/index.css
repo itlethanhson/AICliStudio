@@ -2397,6 +2397,13 @@ input[type="color"]::-moz-color-swatch {
   border-radius: 4px;
 }
 
+.composer-dock.is-file-drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.06);
+}
+
 .composer-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -2413,6 +2420,25 @@ input[type="color"]::-moz-color-swatch {
   border: 1px solid var(--border-subtle);
   font-size: 11px;
   color: var(--text-muted);
+  max-width: 240px;
+}
+
+.attachment-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--accent);
+  flex-shrink: 0;
 }
 
 .attachment-chip img {
@@ -3927,4 +3953,25 @@ body.is-resizing-col .monaco-editor {
 
 .terminal-pane-focused > .terminal-shell {
   border-color: rgba(16, 185, 129, 0.45);
+}
+
+.claude-usage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.claude-usage-table th,
+.claude-usage-table td {
+  padding: 4px 6px;
+  text-align: right;
+  font-weight: 400;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.claude-usage-table th:first-child,
+.claude-usage-table td:first-child {
+  text-align: left;
 }

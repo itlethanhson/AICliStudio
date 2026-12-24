@@ -6,8 +6,9 @@ import { CheckIcon, CpuIcon, FileTextIcon, FolderIcon, ImageIcon, PlayIcon, Sear
 
 interface AttachedImage {
   relativePath: string;
-  previewUrl: string;
+  previewUrl?: string;
   filename: string;
+  isImage: boolean;
 }
 
 interface SmartPromptComposerProps {
@@ -897,6 +898,7 @@ export function SmartPromptComposer({
   }, [text, quickBarConfig.enablePromptPredict, disabled, fileQuery, slashQuery, workspacePath, cli, gitBranch, activeFile]);
 
   const [images, setImages] = useState<AttachedImage[]>([]);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [checkpointStatus, setCheckpointStatus] = useState<CheckpointStatus | null>(null);
 
@@ -1115,26 +1117,52 @@ export function SmartPromptComposer({
     }, 0);
   };
 
-  const handleImageFile = async (file: File) => {
-    if (!file.type.startsWith('image/')) return;
+  const handleAttachmentFiles = async (files: File[]) => {
+    if (files.length === 0) return;
     setUploading(true);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Không đọc được file ảnh'));
-        reader.readAsDataURL(file);
-      });
-      const saved = await api.uploadAttachment(sessionId, file.type, dataUrl);
-      setImages((prev) => [
-        ...prev,
-        { relativePath: saved.relativePath, previewUrl: dataUrl, filename: saved.filename },
-      ]);
-    } catch (err) {
-      onError(`Upload ảnh thất bại: ${err instanceof Error ? err.message : String(err)}`);
+      const failures: string[] = [];
+      for (const file of files) {
+        if (file.size > 10 * 1024 * 1024) {
+          failures.push(`"${file.name}" vượt quá giới hạn 10 MB`);
+          continue;
+        }
+        try {
+          const isImage = file.type.startsWith('image/');
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error(`Không đọc được file "${file.name}"`));
+            reader.readAsDataURL(file);
+          });
+          const saved = await api.uploadAttachment(
+            sessionId,
+            file.type || 'application/octet-stream',
+            dataUrl,
+            // The server stores image types it does not whitelist (SVG, BMP...) as regular files, which needs a name
+            file.name || 'file'
+          );
+          setImages((prev) => [
+            ...prev,
+            {
+              relativePath: saved.relativePath,
+              previewUrl: isImage ? dataUrl : undefined,
+              filename: isImage ? saved.filename : (file.name || saved.filename),
+              isImage,
+            },
+          ]);
+        } catch (err) {
+          failures.push(`"${file.name}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      if (failures.length > 0) onError(`Đính kèm file thất bại: ${failures.join('; ')}`);
     } finally {
       setUploading(false);
     }
+  };
+
+  const handleImageFile = async (file: File) => {
+    await handleAttachmentFiles([file]);
   };
 
   const handleSend = async () => {
@@ -1378,12 +1406,25 @@ export function SmartPromptComposer({
 
   return (
     <div
-      className={`composer-dock ${isWide ? 'is-wide' : ''}`}
-      onDragOver={(e) => e.preventDefault()}
+      className={`composer-dock ${isWide ? 'is-wide' : ''} ${isDragOverFile ? 'is-file-drag-over' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+          setIsDragOverFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDragOverFile(false);
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
-        const file = e.dataTransfer.files?.[0];
-        if (file) handleImageFile(file);
+        setIsDragOverFile(false);
+        const droppedFiles = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (droppedFiles.length > 0) {
+          void handleAttachmentFiles(droppedFiles);
+        }
       }}
     >
       {slashResults.length > 0 && (
@@ -2142,12 +2183,18 @@ export function SmartPromptComposer({
       {images.length > 0 && (
         <div className="composer-attachments">
           {images.map((img) => (
-            <div key={img.relativePath} className="attachment-chip">
-              <img src={img.previewUrl} alt={img.filename} />
-              <span>{img.filename}</span>
+            <div key={img.relativePath} className="attachment-chip" title={`@${img.relativePath}`}>
+              {img.isImage && img.previewUrl ? (
+                <img src={img.previewUrl} alt={img.filename} />
+              ) : (
+                <span className="attachment-file-icon" aria-hidden="true">
+                  <FileTextIcon size={13} />
+                </span>
+              )}
+              <span className="attachment-chip-name">{img.filename}</span>
               <button
                 type="button"
-                aria-label="Xóa ảnh"
+                aria-label="Xóa tệp đính kèm"
                 onClick={() => setImages((prev) => prev.filter((x) => x.relativePath !== img.relativePath))}
               >
                 <XIcon size={11} />
@@ -2706,7 +2753,7 @@ export function SmartPromptComposer({
               >
                 <span className="composer-tools-item-left">
                   <ImageIcon size={13} />
-                  <span>{uploading ? 'Đang tải ảnh...' : 'Chọn ảnh'}</span>
+                  <span>{uploading ? 'Đang tải tệp...' : 'Đính kèm file / ảnh'}</span>
                 </span>
               </button>
               <button
@@ -2863,11 +2910,11 @@ export function SmartPromptComposer({
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
             style={{ display: 'none' }}
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleImageFile(file);
+              const selected = e.target.files ? Array.from(e.target.files) : [];
+              if (selected.length > 0) void handleAttachmentFiles(selected);
               e.target.value = '';
             }}
           />

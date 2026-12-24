@@ -7,7 +7,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { PROTOCOL_LIMITS, WS_CLOSE_CODES, type ServerMsg, type SessionState } from '@aiclistudio/shared';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import {
   ArrowDownIcon,
   ChevronDownIcon,
@@ -16,6 +16,7 @@ import {
   TrashIcon,
   XIcon,
 } from '../components/Icons';
+import { reconnectDelayMs, shouldReconnect } from './reconnectPolicy';
 import { buildTerminalTheme, type TerminalAppearance } from './terminalSettings';
 
 interface TerminalViewProps {
@@ -244,6 +245,11 @@ export function TerminalView({
     let pendingBytes = 0;
     let clientPaused = false;
     let resizeTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let sessionExited = false;
+    let hasBeenReady = false;
+    let skipNextReplay = false;
 
     const encoder = new TextEncoder();
     const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -390,6 +396,15 @@ export function TerminalView({
       });
     }
 
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer !== null) return;
+      onStateChange('detached');
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, reconnectDelayMs(reconnectAttempt++));
+    };
+
     const connect = async () => {
       try {
         const { ticket } = await api.issueWsTicket(sessionId);
@@ -417,7 +432,9 @@ export function TerminalView({
               }
             }
 
-            if (onOutputChunk) {
+            const isRepeatedReplay = skipNextReplay;
+            skipNextReplay = false;
+            if (onOutputChunk && !isRepeatedReplay) {
               const decoded = decoder.decode(chunk, { stream: true });
               if (decoded) onOutputChunk(decoded);
             }
@@ -438,7 +455,12 @@ export function TerminalView({
             try {
               const msg = JSON.parse(ev.data) as ServerMsg;
               switch (msg.type) {
-                case 'ready':
+                case 'ready': {
+                  const isReconnect = hasBeenReady;
+                  hasBeenReady = true;
+                  reconnectAttempt = 0;
+                  // After a reconnect the server replays the whole screen, which was already reported
+                  skipNextReplay = isReconnect && msg.replayBytes > 0;
                   term.reset();
                   pendingBytes = 0;
                   clientPaused = false;
@@ -458,12 +480,14 @@ export function TerminalView({
                       }
                     }
                   }
-                  term.focus();
+                  if (!isReconnect) term.focus();
                   break;
+                }
                 case 'status':
                   onStateChange(msg.state);
                   break;
                 case 'exit':
+                  sessionExited = true;
                   onExit(msg.exitCode);
                   break;
                 case 'error':
@@ -480,14 +504,23 @@ export function TerminalView({
           if (disposed) return;
           if (ev.code === WS_CLOSE_CODES.TAKEN_OVER) {
             onTakenOver();
-          } else if (ev.code !== 1000 && ev.code !== 1001) {
-            onStateChange('detached');
+          } else if (shouldReconnect(ev.code, sessionExited)) {
+            scheduleReconnect();
           }
         };
       } catch (err) {
-        if (!disposed) {
-          onError(err instanceof Error ? err.message : String(err));
+        if (disposed) return;
+        if (err instanceof ApiError && err.status === 404) {
+          onStateChange('exited');
+          onError('Phiên CLI không còn tồn tại trên server. Vui lòng khởi chạy phiên mới.');
+          return;
         }
+        if (err instanceof TypeError || (err instanceof ApiError && err.status >= 500)) {
+          // Server temporarily unreachable
+          scheduleReconnect();
+          return;
+        }
+        onError(err instanceof Error ? err.message : String(err));
       }
     };
 
@@ -499,6 +532,7 @@ export function TerminalView({
       onRegisterRawSender?.(null);
       onRegisterBufferReader?.(null);
       if (resizeTimer) window.clearTimeout(resizeTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });
       resizeObserver.disconnect();
       termDataDisp.dispose();

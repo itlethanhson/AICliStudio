@@ -21,6 +21,7 @@ import {
   type SyncStatusView,
 } from '../api';
 import { FileTextIcon, PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, XIcon, ZapIcon } from './Icons';
+import { ClaudeUsagePanel } from './ClaudeUsagePanel';
 import { MarkdownPreview } from './MarkdownPreview';
 
 const PROVIDER_PRESETS: Array<{ id: string; label: string; baseUrl: string; authHeader: 'bearer' | 'x-api-key' | 'none' }> = [
@@ -482,6 +483,7 @@ export function CliSettingsModal({
 
         {tab === 'claude' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <ClaudeUsagePanel />
             <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>File: {claude?.path || '~/.claude/settings.json'}</div>
             <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ color: 'var(--text-muted)' }}>ANTHROPIC_BASE_URL</span>

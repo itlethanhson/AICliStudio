@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { PermissionMode, ReasoningEffort } from '@aiclistudio/shared';
 import type { AppConfig } from '../config/config.js';
+import { prepareClaudeStatusLineSettings } from '../services/claudeUsageService.js';
 import { buildWhitelistedPtyEnv } from './envBuilder.js';
 import type { PtyCliAdapter } from './PtyCliAdapter.js';
 import type { CliAvailability, PtyLaunchConfig } from './types.js';
@@ -86,8 +87,19 @@ export class ClaudeAdapter implements PtyCliAdapter {
     if (options.reasoningEffort && options.reasoningEffort !== 'default') {
       cliArgs.push('--effort', options.reasoningEffort);
     }
+    const statusLineSettings = prepareClaudeStatusLineSettings(options.cwd);
+    if (statusLineSettings) {
+      cliArgs.push('--settings', statusLineSettings);
+    }
 
-    const env = buildWhitelistedPtyEnv(this.config, ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']);
+    const env = buildWhitelistedPtyEnv(this.config, [
+      'ANTHROPIC_API_KEY',
+      'CLAUDE_CONFIG_DIR',
+      'CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN',
+    ]);
+    // Claude's fullscreen renderer leaves no scrollback, and ConPTY on Windows 10 also drops its
+    // mouse-tracking sequences, so the web terminal could neither show a scrollbar nor scroll.
+    env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN ??= '1';
     if (resolved.mode === 'exe') {
       return {
         command: resolved.targetPath,

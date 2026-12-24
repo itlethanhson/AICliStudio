@@ -168,6 +168,42 @@ export async function createCheckpoint(
   return { created: true, status: nextStatus };
 }
 
+const BACKUP_REF_PREFIX = 'refs/aicli-backup/';
+const MAX_BACKUP_REFS = 20;
+
+/**
+ * Saves the current working tree under a private ref before a destructive restore.
+ * It also stages every non-ignored file, so `read-tree --reset -u` can then remove files
+ * created since the checkpoint without `git clean`, which could delete files that are
+ * not in the backup (e.g. a `.env` that is only ignored by the newer .gitignore).
+ */
+async function backupWorkingTree(gitDir: string, workTree: string, label: string): Promise<string> {
+  await runShadowGit(gitDir, workTree, ['add', '-A']);
+  const tree = (await runShadowGit(gitDir, workTree, ['write-tree'])).trim();
+  const head = (await runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD'])).trim();
+  const headTree = (await runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD^{tree}'])).trim();
+  const commit =
+    tree === headTree
+      ? head
+      : (await runShadowGit(gitDir, workTree, ['commit-tree', tree, '-p', head, '-m', label])).trim();
+
+  const refName = `${BACKUP_REF_PREFIX}${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  await runShadowGit(gitDir, workTree, ['update-ref', refName, commit]);
+
+  try {
+    const refs = (await runShadowGit(gitDir, workTree, ['for-each-ref', '--format=%(refname)', BACKUP_REF_PREFIX]))
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .sort();
+    for (const old of refs.slice(0, Math.max(0, refs.length - MAX_BACKUP_REFS))) {
+      await runShadowGit(gitDir, workTree, ['update-ref', '-d', old]);
+    }
+  } catch {
+    // Pruning old backups is best effort
+  }
+  return commit;
+}
+
 export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointUndoResult> {
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
   const before = await getCheckpointStatus(workTree, guard);
@@ -177,8 +213,8 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
   }
 
   if (before.dirty) {
-    await runShadowGit(gitDir, workTree, ['checkout', 'HEAD', '--', '.']);
-    await runShadowGit(gitDir, workTree, ['clean', '-fd']);
+    await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi Undo');
+    await runShadowGit(gitDir, workTree, ['read-tree', '--reset', '-u', 'HEAD']);
     const after = await getCheckpointStatus(workTree, guard);
     return {
       restored: true,
@@ -189,8 +225,8 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
   }
 
   if (before.count >= 2) {
+    await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi Undo');
     await runShadowGit(gitDir, workTree, ['reset', '--hard', 'HEAD~1']);
-    await runShadowGit(gitDir, workTree, ['clean', '-fd']);
     const after = await getCheckpointStatus(workTree, guard);
     return {
       restored: true,
@@ -222,6 +258,8 @@ export async function listCheckpointTimeline(
     '-n',
     String(safeLimit),
     '--format=%H%x09%h%x09%s%x09%cI',
+    'HEAD',
+    `--glob=${BACKUP_REF_PREFIX}*`,
   ]);
 
   let headHash = '';
@@ -307,8 +345,8 @@ export async function restoreCheckpointByHash(
   const resolved = (await runShadowGit(gitDir, workTree, ['rev-parse', '--verify', `${hash}^{commit}`])).trim();
   const label = (await runShadowGit(gitDir, workTree, ['log', '-1', '--format=%s', resolved])).trim() || null;
 
+  await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi khôi phục');
   await runShadowGit(gitDir, workTree, ['read-tree', '--reset', '-u', resolved]);
-  await runShadowGit(gitDir, workTree, ['clean', '-fd']);
 
   const status = await getCheckpointStatus(workTree, guard);
   return {

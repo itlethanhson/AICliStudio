@@ -3,6 +3,7 @@ import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aicl
 import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
+import { ClaudeQuotaPill } from './components/ClaudeUsagePanel';
 import { CliSettingsModal } from './components/CliSettingsModal';
 import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import { GitManagerModal } from './components/GitManagerModal';
@@ -205,12 +206,22 @@ export function App() {
 
   const updateTab = useCallback(
     (tabId: string, updater: Partial<WorkspaceTab> | ((prev: WorkspaceTab) => WorkspaceTab)) => {
-      setTabs((prev) =>
-        prev.map((t) => {
-          if (t.id !== tabId) return t;
-          return typeof updater === 'function' ? updater(t) : { ...t, ...updater };
-        })
-      );
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tabId);
+        if (idx < 0) return prev;
+        const current = prev[idx];
+        const next =
+          typeof updater === 'function'
+            ? updater(current)
+            : (Object.keys(updater) as Array<keyof WorkspaceTab>).every((k) => Object.is(current[k], updater[k]))
+              ? current
+              : { ...current, ...updater };
+        // Keep the same reference when nothing changed so React can skip re-rendering the whole app
+        if (next === current) return prev;
+        const copy = prev.slice();
+        copy[idx] = next;
+        return copy;
+      });
     },
     []
   );
@@ -354,10 +365,15 @@ export function App() {
     }
   }, [ideSide]);
   const structuredIdRef = useRef(1);
-  const pendingStructuredRef = useRef<string[]>([]);
-  const pendingStructuredByTabRef = useRef<Map<string, string[]>>(new Map());
+  const pendingStructuredByTabRef = useRef<Map<string, { chunks: string[]; chars: number }>>(new Map());
   const terminalReadersByTabRef = useRef<Map<string, () => string>>(new Map());
-  const structuredFlushTimerRef = useRef<number | null>(null);
+  const structuredFlushTimersRef = useRef<Map<string, number>>(new Map());
+  const visibleStructuredTabsRef = useRef<Set<string>>(new Set());
+  visibleStructuredTabsRef.current = new Set(
+    tabs
+      .filter((t) => t.viewMode === 'structured' && (t.id === activeTab.id || t.id === splitTabId))
+      .map((t) => t.id)
+  );
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   const activeTabIdRef = useRef(activeTab.id);
@@ -731,7 +747,7 @@ export function App() {
 
     setTakenOver(false);
     setStructuredCards([]);
-    pendingStructuredRef.current = [];
+    pendingStructuredByTabRef.current.delete(activeTab.id);
     try {
       const activeModel = selectedCli === 'agy' ? agyModel : (selectedCliModels[selectedCli] || '');
       const initDims = estimateInitialTerminalDims();
@@ -954,9 +970,10 @@ export function App() {
     if (cli === 'claude') {
       return [
         { value: '', label: 'Model', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-default' },
-        { value: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
-        { value: 'claude-opus-4-1', label: 'claude-opus-4-1', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
-        { value: 'claude-haiku-3-5', label: 'claude-haiku-3-5', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'opus', label: 'Opus', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'fable', label: 'Fable', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'sonnet', label: 'Sonnet', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+        { value: 'haiku', label: 'Haiku', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
       ];
     }
     const customModels = cliStatus?.[cli]?.models ?? [];
@@ -1044,7 +1061,7 @@ export function App() {
     try {
       setTakenOver(false);
       setStructuredCards([]);
-      pendingStructuredRef.current = [];
+      pendingStructuredByTabRef.current.delete(activeTab.id);
       if (session) {
         await api.killSession(session.sessionId).catch(() => {});
         setSession(null);
@@ -1280,7 +1297,7 @@ export function App() {
       const res = await api.undoCheckpoint(session.sessionId);
       setCheckpointRefreshKey((k) => k + 1);
       if (res.restored) {
-        setInfoMsg(`Đã hoàn tác mã nguồn về checkpoint: "${res.restoredLabel ?? 'Trước đó'}".`);
+        setInfoMsg(`Đã hoàn tác mã nguồn về checkpoint: "${res.restoredLabel ?? 'Trước đó'}". Muốn lấy lại bản vừa hoàn tác, mở /timeline.`);
       } else {
         setInfoMsg('Chưa có thay đổi hoặc checkpoint trước đó để hoàn tác.');
       }
@@ -1291,13 +1308,15 @@ export function App() {
 
   const flushStructuredChunksForTab = useCallback(
     (tabId: string) => {
-      if (structuredFlushTimerRef.current !== null) {
-        window.clearTimeout(structuredFlushTimerRef.current);
-        structuredFlushTimerRef.current = null;
+      const timer = structuredFlushTimersRef.current.get(tabId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        structuredFlushTimersRef.current.delete(tabId);
       }
       const queue = pendingStructuredByTabRef.current.get(tabId);
-      if (!queue || queue.length === 0) return;
-      const batch = queue.splice(0, queue.length).join('');
+      if (!queue) return;
+      pendingStructuredByTabRef.current.delete(tabId);
+      const batch = queue.chunks.join('');
       if (!batch) return;
       updateTab(tabId, (prev) => ({
         ...prev,
@@ -1325,20 +1344,23 @@ export function App() {
         }
       }
 
-      if (tabId !== activeTabIdRef.current) {
-        return;
-      }
       let queue = pendingStructuredByTabRef.current.get(tabId);
       if (!queue) {
-        queue = [];
+        queue = { chunks: [], chars: 0 };
         pendingStructuredByTabRef.current.set(tabId, queue);
       }
-      queue.push(chunk);
-      if (queue.length > 1000) {
-        pendingStructuredByTabRef.current.set(tabId, queue.slice(-600));
+      queue.chunks.push(chunk);
+      queue.chars += chunk.length;
+      if (queue.chunks.length > 1000 || queue.chars > 1_000_000) {
+        queue.chunks = queue.chunks.slice(-Math.min(600, Math.max(1, Math.floor(queue.chunks.length / 2))));
+        queue.chars = queue.chunks.reduce((sum, c) => sum + c.length, 0);
       }
-      if (structuredFlushTimerRef.current === null) {
-        structuredFlushTimerRef.current = window.setTimeout(() => flushStructuredChunksForTab(tabId), 180);
+      // Only touch React state while the structured log is on screen; otherwise keep buffering in the ref
+      if (visibleStructuredTabsRef.current.has(tabId) && !structuredFlushTimersRef.current.has(tabId)) {
+        structuredFlushTimersRef.current.set(
+          tabId,
+          window.setTimeout(() => flushStructuredChunksForTab(tabId), 180)
+        );
       }
     },
     [flushStructuredChunksForTab]
@@ -1358,6 +1380,12 @@ export function App() {
       });
     }
   }, [viewMode, activeTab.id, flushStructuredChunksForTab, updateTab]);
+
+  useEffect(() => {
+    if (splitTabId && visibleStructuredTabsRef.current.has(splitTabId)) {
+      flushStructuredChunksForTab(splitTabId);
+    }
+  }, [splitTabId, flushStructuredChunksForTab]);
 
   const hasSessionRef = useRef(false);
   hasSessionRef.current = Boolean(session);
@@ -2054,7 +2082,13 @@ export function App() {
                           reconnectKey={tab.reconnectKey}
                           appearance={appearance}
                           onStateChange={(st) => updateTab(tab.id, { sessionState: st })}
-                          onDimensionsChange={(cols, rows) => updateTab(tab.id, { dims: { cols, rows } })}
+                          onDimensionsChange={(cols, rows) =>
+                            updateTab(tab.id, (prev) =>
+                              prev.dims?.cols === cols && prev.dims?.rows === rows
+                                ? prev
+                                : { ...prev, dims: { cols, rows } }
+                            )
+                          }
                           onRegisterSender={(fn) => {
                             if (fn) terminalSendersByTabRef.current.set(tab.id, fn);
                             else terminalSendersByTabRef.current.delete(tab.id);
@@ -2092,7 +2126,10 @@ export function App() {
                             setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
                             terminalRawSendersByTabRef.current.get(tab.id)?.(raw);
                           }}
-                          onClear={() => updateTab(tab.id, { structuredCards: [] })}
+                          onClear={() => {
+                            pendingStructuredByTabRef.current.delete(tab.id);
+                            updateTab(tab.id, { structuredCards: [] });
+                          }}
                           onSwitchToTerminal={() => updateTab(tab.id, { viewMode: 'terminal' })}
                         />
                       )}
@@ -2101,10 +2138,12 @@ export function App() {
                         workspacePath={tab.session.workspaceRoot}
                         cli={tab.session.cli}
                         gitBranch={tab.id === activeTab.id ? gitBranch : undefined}
-                        disabled={!tabActive}
+                        disabled={!tabActive || tab.sessionState === 'detached'}
                         checkpointRefreshKey={checkpointRefreshKey}
                         onSendToTerminal={(promptText) => {
                           setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                          // Output buffered before this prompt must come before it in the log
+                          flushStructuredChunksForTab(tab.id);
                           updateTab(tab.id, (prev) => ({
                             ...prev,
                             structuredCards: appendUserPromptCard(prev.structuredCards, promptText, structuredIdRef),
@@ -2736,6 +2775,14 @@ export function App() {
                 ? cliModels.claude || 'Mặc định'
                 : cliModels.codex || 'Mặc định'}
           </span>
+          {selectedCli === 'claude' && tokenReady && (
+            <ClaudeQuotaPill
+              onClick={() => {
+                setCliSettingsTab('claude');
+                setShowCliSettings(true);
+              }}
+            />
+          )}
           {selectedCli === 'agy' && agyAccount?.quotas && agyAccount.quotas.length > 0 && (() => {
             const googleQuotas = agyAccount.quotas.filter(
               (q) => q.quotaKey?.startsWith('gemini') || /gemini/i.test(q.label)
@@ -3407,9 +3454,9 @@ export function App() {
           title="Xác nhận Hoàn tác mã nguồn (/undo)"
           message={
             undoPreviewStatus?.dirty
-              ? `Khôi phục toàn bộ file đã sửa về checkpoint gần nhất ("${undoPreviewStatus.latestLabel ?? 'Checkpoint'}") bằng Shadow Git? Các thay đổi chưa lưu sau checkpoint sẽ bị hoàn tác.`
+              ? `Khôi phục toàn bộ file đã sửa về checkpoint gần nhất ("${undoPreviewStatus.latestLabel ?? 'Checkpoint'}") bằng Shadow Git? Các thay đổi chưa lưu sau checkpoint sẽ bị hoàn tác (bản hiện tại được sao lưu trong /timeline).`
               : undoPreviewStatus && undoPreviewStatus.count >= 2
-              ? `Đưa mã nguồn lùi về checkpoint trước "${undoPreviewStatus.latestLabel ?? ''}"?`
+              ? `Đưa mã nguồn lùi về checkpoint trước "${undoPreviewStatus.latestLabel ?? ''}"? Bản hiện tại được sao lưu trong /timeline.`
               : 'Hiện chưa có thay đổi hoặc checkpoint trước đó để hoàn tác.'
           }
           confirmLabel="Hoàn tác ngay"

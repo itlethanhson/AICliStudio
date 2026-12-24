@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-17 13:47 (via `/save-agent`)
+> **Last updated:** 2026-12-24
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -15,18 +15,24 @@
 - **Project Memory & Handoff:** `AGENTS.md` là nguồn chuẩn chung cho Project Memory (fallback `.aiclistudio/context.md`); file handoff chuẩn là `.agents/context_handoff.md`. Trong `saveProjectContext()`, chỉ gọi `guard.resolveInsideWorkspace(root, 'AGENTS.md')` khi file đã tồn tại. Luôn chuẩn hóa đường dẫn bằng `normalizeWorkspacePath()` trong `@aiclistudio/shared`.
 - **No Auto-Handoff on Launch:** Khi chọn phiên chat bất kỳ để khởi chạy CLI khác trong `App.tsx`, **không** tự động chạy `prepareAgyHandoff()` — người dùng chủ động đồng bộ tay qua `SharedContextModal`.
 - **Vietnamese IME / Claude CLI Gotcha:** Gõ Telex/VNI vào `.xterm-helper-textarea` trên Windows ConPTY dễ nhân đôi/mất dấu ở `claude.exe`; dùng `SmartPromptComposer` (`Alt+I` / `Ctrl+.`, `Enter` gửi, `Shift+Enter` xuống dòng). Server dùng `ptyInputWriter.ts` (`StringDecoder('utf8')` + tách nhịp `15ms`).
+- **Claude Scrollback Gotcha:** `ClaudeAdapter` phải đặt `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`; chế độ fullscreen của Claude Code không tạo scrollback và ConPTY Windows 10 nuốt chuỗi `1049h`/mouse tracking nên terminal web mất thanh cuộn.
+- **Claude Usage:** Hạn mức 5h/7d lấy từ `rate_limits` của status line: `ClaudeAdapter` truyền `--settings` trỏ tới `server/scripts/claude-statusline.mjs`, script lưu số liệu rồi chạy tiếp status line của người dùng. Không sửa `~/.claude/settings.json`/`statusline.ps1`, không đọc token OAuth; project có `statusLine` riêng thì không can thiệp.
 - **Antigravity DB Safety:** Tuyệt đối không sửa/xóa `~/.gemini/antigravity/conversation_summaries.db`. Pinned state đọc từ `agyhub_summaries_proto.pb`. MCP config thật nằm ở `~/.gemini/config/mcp_config.json` (Agy), `~/.claude.json` (Claude, lưu tạm mục tắt ở `~/.agents/mcp_disabled_claude.json`), `~/.codex/config.toml` (Codex) — luôn backup `.bak` + atomic write + bảo toàn secret khi edit/sync.
 - **Node/Vite/CLI Gotchas:**
   - **Windows No-CMD Flash (Bắt buộc):** Mọi lệnh chạy ngầm (`execFile`, `execFileSync`, `spawn`, `spawnSync`) trên Windows **bắt buộc** truyền `windowsHide: true`; tuyệt đối không dùng `exec()` hay `shell: true`; khi gọi ngầm `powershell.exe` kèm `['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', ...]`; `CustomCliAdapter` bọc `.cmd`/`.bat` qua `cmd.exe /d /c` + `windowsHide: true`; mở trình duyệt dùng `rundll32.exe` + `windowsHide: true`.
   - Load `node:sqlite` qua `createRequire(import.meta.url)('node:sqlite')`; `monaco-editor` 0.58 import worker bằng `monaco-editor/editor/editor.worker.js?worker`.
   - `testCliConnection` phải đóng stdin (`stdio: ['ignore', 'pipe', 'pipe']`); `agy conversations list` truyền `--limit 0 --sort age`.
   - `git rev-parse --abbrev-ref HEAD` lỗi trên repo chưa có commit đầu tiên — luôn fallback `git symbolic-ref --short HEAD` (như trong `gitScheduleService.ts`).
+- **Shadow Git Safety:** Mọi thao tác ghi đè working tree phải gọi `backupWorkingTree()` trước (ref `refs/aicli-backup/*`, giữ 20 bản, hiện trong `/timeline`); tuyệt đối không dùng `git clean` vì có thể xóa file đang được ignore như `.env`.
+- **Render Performance:** Output terminal không được cập nhật React state khi tab không hiển thị Structured (chỉ đệm trong `pendingStructuredByTabRef`); `updateTab()` phải giữ nguyên reference khi không đổi.
 - **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Danger `#ef4444`, 100% inline SVG, `outline: none`, `appearance: none` checkbox xanh lá `#047857`, `.modal-backdrop` + `.modal-card` sticky header). Giữ `TerminalView` mounted trong DOM. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **28/28 files / 93/93 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **32/32 files / 113/113 tests PASS**).
 - **Recently completed:**
+  - **Claude Usage (`claudeUsageService.ts`, `claude-statusline.mjs`, `ClaudeAdapter.ts`, `routes.ts`, `ClaudeUsagePanel.tsx`, `CliSettingsModal.tsx`, `App.tsx`):** Tab Claude CLI hiện gói đăng nhập, hạn mức 5h/7d và token theo model (hôm nay / 7 ngày, khử trùng theo message id); nhãn `Đã dùng 5h · 7d` trên Status Bar (`GET /api/cli/claude/{quota,usage}`).
+  - **Độ bền phiên, Undo an toàn & giảm render (`TerminalView.tsx`, `reconnectPolicy.ts`, `App.tsx`, `workspaceTabs.ts`, `WsGateway.ts`, `protocol.ts`, `shadowGitService.ts`, `SmartPromptComposer.tsx`):** Tự kết nối lại WebSocket (0,5s → 10s), `GRACE_PERIOD_MS` 30 giây → 10 phút, heartbeat bỏ qua khoảng máy ngủ; sao lưu trước Undo/khôi phục; terminal có output không còn render lại `App`; đính kèm được SVG/BMP và một file lỗi không chặn file khác.
   - **Prompt Predict v2 & Flaky Test Fixes (`promptPredictService.ts`, `routes.ts`, `api.ts`, `SmartPromptComposer.tsx`, `App.tsx`, `promptPredictService.test.ts`, `gitExecService.test.ts`, `cliSettings.test.ts`):** Bổ sung prefix cache in-memory (50 mục / TTL 3 phút, hỗ trợ gõ tiếp phần đầu gợi ý), truyền ngữ cảnh `branch` + `activeFile` vào `POST /api/prompt/predict`, và fallback sang Model Profile API (OpenAI/Anthropic) khi Agy Gemini không khả dụng; strip ANSI trong `gitExecService.test.ts` và nâng timeout `15_000ms` ở `cliSettings.test.ts` giúp `npm test` đạt 100% PASS.
   - **Terminal ConPTY Right-Edge & Initial Dims Sync (`TerminalView.tsx`, `App.tsx`, `index.css`):** Tăng `padding-right: 14px` cho `.terminal-box`; thêm `fitSafeDimensions()` (trừ 1 cột an toàn + sync `term.resize`) và `lastSentCols`/`lastSentRows` chống gửi `resize` lặp; thêm `estimateInitialTerminalDims()` trong `App.tsx` truyền kích thước thực tế khi `createSession()` thay cho `100, 30` cứng.
   - **Prompt Predict Inline Mirror & `agy --print=` Fix (`promptPredictService.ts`, `routes.ts`, `api.ts`, `SmartPromptComposer.tsx`, `index.css`, `promptPredictService.test.ts`):** Sửa cờ `agy` sang `--print=${prompt}` (sau `--model`, timeout `15s`/`18s`); thêm `enablePromptPredict` (mặc định `false`), icon chớp chớp + bộ đếm ký tự (`>= 15` ký tự kích hoạt) trước nút chuông, và `.composer-predict-mirror` hiển thị đề xuất inline ngay sau ký tự cuối (`Tab` điền / `Esc` ẩn).
@@ -41,6 +47,8 @@
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 
 ## 4. Next Steps
+- [ ] Sửa resize hai lần trong `fitSafeDimensions()`, truyền `buildNumber` cho `windowsPty`, lưu `tunnelId` trong `saveTabsState()`.
+- [ ] Chuyển tác vụ đồng bộ chặn server sang async (`fileSearchService`, danh sách phiên Agy, `getWindowsProcessStartTime`); sửa Structured bỏ qua lệnh di chuyển con trỏ.
 - [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict v2 + cache + fallback API).
 - [ ] Commit & push 8 file đang thay đổi (`App.tsx`, `api.ts`, `SmartPromptComposer.tsx`, `routes.ts`, `promptPredictService.ts`, và 3 file test) lên `origin/main`.
 

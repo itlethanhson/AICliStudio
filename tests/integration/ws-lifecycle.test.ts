@@ -235,4 +235,50 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     ws2.close();
     sessions.killSession(info.sessionId);
   });
+
+  it('keeps the session alive after an abrupt drop and replays the screen on reconnect', async () => {
+    sessions.registerAdapter({
+      id: 'claude',
+      supportsModelFlag: false,
+      supportsResume: false,
+      detectAvailability: async () => ({ available: true, version: 'mock' }),
+      buildPtyLaunchConfig: ({ cwd }) => ({
+        command: process.execPath,
+        args: ['-e', 'console.log("BEFORE_DROP"); setTimeout(() => console.log("DURING_DROP"), 1200); setTimeout(() => {}, 10000);'],
+        cwd,
+        env: { ...process.env } as Record<string, string>,
+      }),
+    });
+    const info = sessions.createSession('claude', process.cwd(), 80, 24);
+    const open = () =>
+      new WebSocket(
+        `ws://127.0.0.1:${port}/ws?sessionId=${info.sessionId}&ticket=${auth.issueWsTicket(info.sessionId)}`,
+        { origin: `http://127.0.0.1:${port}` }
+      );
+    const waitFor = (ws: WebSocket, text: string) =>
+      new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${text}`)), 5000);
+        let seen = '';
+        ws.on('message', (data, isBinary) => {
+          if (!isBinary) return;
+          seen += data.toString();
+          if (seen.includes(text)) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        });
+      });
+
+    const ws1 = open();
+    await waitFor(ws1, 'BEFORE_DROP');
+    ws1.terminate();
+    await expect.poll(() => sessions.getSession(info.sessionId)?.state).toBe('detached');
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    const ws2 = open();
+    await Promise.all([waitFor(ws2, 'BEFORE_DROP'), waitFor(ws2, 'DURING_DROP')]);
+    expect(sessions.getSession(info.sessionId)?.state).toBe('running');
+    ws2.close();
+    sessions.killSession(info.sessionId);
+  });
 });

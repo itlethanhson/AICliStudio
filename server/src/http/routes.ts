@@ -4,13 +4,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
 import { BUILTIN_CLIS, isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
 import { logger } from '../logger/logger.js';
 import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
-import { saveImageAttachment } from '../services/attachmentService.js';
+import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
+import { getClaudeQuota, getClaudeUsage } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
   deleteTunnelProfile,
@@ -373,6 +375,19 @@ export function createApiRouter(deps: {
   router.put('/cli/settings/codex', (req, res) => {
     try {
       res.json({ codex: saveCodexSettings(req.body ?? {}) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.get('/cli/claude/quota', (_req, res) => {
+    res.json({ quota: getClaudeQuota() });
+  });
+
+  router.get('/cli/claude/usage', async (req, res) => {
+    try {
+      const entry = resolveClaudeEntry();
+      res.json(await getClaudeUsage(entry?.mode === 'exe' ? entry.targetPath : null, req.query.refresh === '1'));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -1090,11 +1105,21 @@ export function createApiRouter(deps: {
       return;
     }
     try {
-      const saved = saveImageAttachment(session.workspaceRoot, deps.guard, req.body ?? {});
+      const body = (req.body ?? {}) as { filename?: string; mimeType?: string; base64Data?: string };
+      const hasFilename = typeof body.filename === 'string' && body.filename.trim().length > 0;
+      const saved =
+        hasFilename && !isAllowedImageMime(body.mimeType)
+          ? saveFileAttachment(session.workspaceRoot, deps.guard, body)
+          : saveImageAttachment(session.workspaceRoot, deps.guard, body);
       res.status(201).json(saved);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const code = msg === 'IMAGE_TOO_LARGE' ? 413 : msg === 'UNSUPPORTED_IMAGE_TYPE' || msg === 'EMPTY_IMAGE_DATA' ? 400 : 403;
+      const code =
+        msg === 'IMAGE_TOO_LARGE' || msg === 'FILE_TOO_LARGE'
+          ? 413
+          : msg === 'UNSUPPORTED_IMAGE_TYPE' || msg === 'EMPTY_IMAGE_DATA' || msg === 'EMPTY_FILE_DATA'
+            ? 400
+            : 403;
       res.status(code).json({ error: msg });
     }
   });

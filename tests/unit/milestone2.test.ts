@@ -6,7 +6,7 @@ import { AgyAdapter } from '../../server/src/adapters/AgyAdapter.js';
 import { ClaudeAdapter } from '../../server/src/adapters/ClaudeAdapter.js';
 import { DEFAULT_CONFIG } from '../../server/src/config/config.js';
 import { WorkspaceGuard } from '../../server/src/security/workspaceGuard.js';
-import { saveImageAttachment } from '../../server/src/services/attachmentService.js';
+import { saveFileAttachment, saveImageAttachment } from '../../server/src/services/attachmentService.js';
 import { searchWorkspaceFiles } from '../../server/src/services/fileSearchService.js';
 
 describe('Milestone 2: Multi-CLI & Composer Services', () => {
@@ -53,5 +53,21 @@ describe('Milestone 2: Multi-CLI & Composer Services', () => {
     expect(() =>
       saveImageAttachment(tmpDir, guard, { mimeType: 'application/x-msdownload', base64Data: onePxPngBase64 })
     ).toThrow('UNSUPPORTED_IMAGE_TYPE');
+  });
+
+  it('saves arbitrary file attachments safely and sanitizes traversal names', () => {
+    const content = Buffer.from('hello world from dropped file', 'utf8').toString('base64');
+    const saved = saveFileAttachment(tmpDir, guard, {
+      filename: '../../evil/my report (v1).txt',
+      mimeType: 'text/plain',
+      base64Data: `data:text/plain;base64,${content}`,
+    });
+    expect(saved.relativePath).toMatch(/^\.aiclistudio\/attachments\/my-report-v1-\d+-[0-9a-f]+\.txt$/);
+    expect(fs.existsSync(path.join(tmpDir, saved.relativePath))).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, saved.relativePath), 'utf8')).toBe('hello world from dropped file');
+
+    expect(() =>
+      saveFileAttachment(tmpDir, guard, { filename: 'empty.txt', mimeType: 'text/plain', base64Data: '' })
+    ).toThrow('EMPTY_FILE_DATA');
   });
 });
