@@ -14,10 +14,10 @@ import type { PtyCliAdapter } from '../adapters/PtyCliAdapter.js';
 import type { ResumeTarget } from '../adapters/types.js';
 import { logger } from '../logger/logger.js';
 import { saveSessionTranscript } from '../services/persistentContextService.js';
-import { HeadlessScreenBuffer } from './HeadlessScreenBuffer.js';
+import { HeadlessScreenBuffer, WINDOWS_BUILD } from './HeadlessScreenBuffer.js';
 import { ProcessRegistry } from './processRegistry.js';
 import { createPtyInputWriter, type PtyInputWriter } from './ptyInputWriter.js';
-import { killWindowsProcessTree, spawnWindowsPty } from './windowsSpawn.js';
+import { spawnWindowsPty } from './windowsSpawn.js';
 
 export class RingBuffer {
   private chunks: Buffer[] = [];
@@ -74,9 +74,12 @@ class PtySession {
   exitCode: number | null = null;
 
   private ptyProc: IPty | null = null;
+  private finishExit!: () => void;
+  readonly exited = new Promise<void>(resolve => { this.finishExit = resolve; });
   private activeWs: WebSocket | null = null;
   private attachingWs: WebSocket | null = null;
   private attachLiveQueue: Buffer[] = [];
+  private attachBytes = 0;
   private screen: HeadlessScreenBuffer;
   private startedAtIso = new Date().toISOString();
   private graceTimer: NodeJS.Timeout | null = null;
@@ -163,16 +166,33 @@ class PtySession {
     this.ptyProc = proc;
     this.startedAtIso = new Date().toISOString();
     this.state = 'running';
-    this.registry.register(this.sessionId, proc.pid);
+    void this.registry.register(this.sessionId, proc.pid);
     logger.info('PTY session started', { sessionId: this.sessionId, cli: this.cli, pid: proc.pid });
 
+    let negotiating = process.platform === 'win32';
     proc.onData((raw) => {
+      // Bundled ConPTY queries device attributes before the first browser attaches.
+      if (negotiating && raw.includes('\x1b[c')) {
+        negotiating = false;
+        proc.write('\x1b[?1;2c');
+        raw = raw.replace('\x1b[c', '');
+      }
+      if (!raw) return;
       const buf = Buffer.from(raw, 'utf8');
       this.screen.write(buf);
       this.onDataHook?.(this.info(), raw);
 
       if (this.attachingWs && this.attachingWs.readyState === WebSocket.OPEN) {
+        this.attachBytes += buf.length;
+        if (this.attachBytes > PROTOCOL_LIMITS.RING_BUFFER_MAX_BYTES) {
+          // Reconnect from the headless screen instead of replaying a truncated stream.
+          const slowSocket = this.attachingWs;
+          this.detach(slowSocket);
+          slowSocket.close(1013, 'REPLAY_BACKLOG');
+          return;
+        }
         this.attachLiveQueue.push(buf);
+        if (this.attachBytes >= PROTOCOL_LIMITS.SERVER_HIGH_WATER_BYTES) this.syncPauseState();
         return;
       }
 
@@ -187,9 +207,11 @@ class PtySession {
     });
 
     proc.onExit(({ exitCode, signal }) => {
+      if (this.state === 'exited') return;
       this.clearTimers();
       this.runTunnelCleanup();
       this.state = 'exited';
+      this.ptyProc = null;
       this.exitCode = exitCode;
       this.registry.unregister(this.sessionId);
       logger.info('PTY session exited', { sessionId: this.sessionId, exitCode });
@@ -212,13 +234,27 @@ class PtySession {
         } catch {
           // Non-fatal
         }
-      });
+      }).finally(this.finishExit);
 
       this.retentionTimer = setTimeout(() => {
         this.screen.dispose();
         this.onDispose(this.sessionId);
       }, 60_000);
     });
+  }
+
+  waitForFirstConnection(): void {
+    this.graceTimer = setTimeout(() => this.kill(), 60_000);
+  }
+
+  abortStartup(): void {
+    this.kill();
+    this.registry.unregister(this.sessionId);
+    this.screen.dispose();
+  }
+
+  isController(ws: WebSocket): boolean {
+    return this.activeWs === ws && ws.readyState === WebSocket.OPEN && this.state === 'running';
   }
 
   async attach(ws: WebSocket): Promise<void> {
@@ -246,6 +282,7 @@ class PtySession {
 
     this.activeWs = null;
     this.attachingWs = ws;
+    this.attachBytes = 0;
     this.attachLiveQueue = [];
     this.clientPaused = false;
     this.socketPaused = false;
@@ -258,8 +295,7 @@ class PtySession {
     const replay = await this.screen.snapshotAsync();
     if (this.attachingWs !== ws || ws.readyState !== WebSocket.OPEN) {
       if (this.attachingWs === ws) {
-        this.attachingWs = null;
-        this.attachLiveQueue = [];
+        this.detach(ws);
       }
       return;
     }
@@ -271,6 +307,7 @@ class PtySession {
       cols: this.cols,
       rows: this.rows,
       replayBytes: replay.length,
+      windowsBuild: WINDOWS_BUILD,
     });
 
     if (replay.length > 0 && ws.readyState === WebSocket.OPEN) {
@@ -278,6 +315,7 @@ class PtySession {
     }
 
     const queued = this.attachLiveQueue;
+    this.attachBytes = 0;
     this.attachLiveQueue = [];
     this.attachingWs = null;
     this.activeWs = ws;
@@ -298,6 +336,7 @@ class PtySession {
       this.startBufferPoll();
     }
 
+    this.syncPauseState();
     if (this.state === 'exited') {
       this.sendJson({ type: 'exit', exitCode: this.exitCode });
     }
@@ -309,6 +348,7 @@ class PtySession {
     if (!wasAttaching && !wasActive) return;
 
     if (wasAttaching) {
+      this.attachBytes = 0;
       this.attachingWs = null;
       this.attachLiveQueue = [];
     }
@@ -330,9 +370,17 @@ class PtySession {
     }
   }
 
-  writeInput(buf: Buffer): void {
-    if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return;
+  inputRevision = 0;
+
+  visibleScreen(): string | null {
+    return this.screen.visibleScreen();
+  }
+
+  writeInput(buf: Buffer): boolean {
+    if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return false;
+    if (!/^\x1b\[(?:[IO]|\d+;\d+R|\??[\d;]+c)$/.test(buf.toString())) this.inputRevision++;
     this.inputWriter.write(buf);
+    return true;
   }
 
   resize(cols: number, rows: number): void {
@@ -360,16 +408,11 @@ class PtySession {
     this.sendJson({ type: 'status', state: 'closing' });
     this.clearTimers();
 
-    if (this.ptyProc) {
-      const pid = this.ptyProc.pid;
-      try {
-        this.ptyProc.kill();
-      } catch {
-        // Ignore
-      }
-      killWindowsProcessTree(pid);
+    try {
+      this.ptyProc?.kill();
+    } catch (error) {
+      logger.warn('PTY close failed', { sessionId: this.sessionId, error: String(error) });
     }
-    this.registry.unregister(this.sessionId);
     this.runTunnelCleanup();
   }
 
@@ -391,7 +434,8 @@ class PtySession {
 
   private syncPauseState(): void {
     if (!this.ptyProc || (this.state !== 'running' && this.state !== 'detached')) return;
-    const shouldPause = this.clientPaused || this.socketPaused;
+    const shouldPause = this.clientPaused || this.socketPaused ||
+      this.attachBytes >= PROTOCOL_LIMITS.SERVER_HIGH_WATER_BYTES;
     if (shouldPause && !this.ptyPaused) {
       this.ptyPaused = true;
       this.ptyProc.pause();
@@ -512,6 +556,7 @@ export class PtySessionManager {
       permissionMode?: PermissionMode;
       reasoningEffort?: ReasoningEffort;
       resume?: ResumeTarget;
+      waitForBrowser?: boolean;
       tunnelId?: string;
       tunnelName?: string;
       extraEnv?: Record<string, string>;
@@ -553,8 +598,15 @@ export class PtySessionManager {
       }
     );
     this.sessions.set(sessionId, session);
-    session.start(adapter, options?.model, options?.resume);
-    return session.info();
+    try {
+      session.start(adapter, options?.model, options?.resume);
+      if (options?.waitForBrowser) session.waitForFirstConnection();
+      return session.info();
+    } catch (err) {
+      this.sessions.delete(sessionId);
+      session.abortStartup();
+      throw err;
+    }
   }
 
   killSession(sessionId: string): boolean {
@@ -564,9 +616,9 @@ export class PtySessionManager {
     return true;
   }
 
-  killAll(): void {
-    for (const session of this.sessions.values()) {
-      session.kill();
-    }
+  async killAll(): Promise<void> {
+    const sessions = Array.from(this.sessions.values());
+    for (const session of sessions) session.kill();
+    await Promise.all(sessions.map(session => session.exited));
   }
 }

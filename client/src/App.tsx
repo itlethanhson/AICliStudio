@@ -1,9 +1,10 @@
+import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
-import { ClaudeQuotaPill } from './components/ClaudeUsagePanel';
+import { CliQuotaPill } from './components/CliUsagePanel';
 import { CliSettingsModal } from './components/CliSettingsModal';
 import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import { GitManagerModal } from './components/GitManagerModal';
@@ -235,7 +236,7 @@ export function App() {
     [activeTab.id, updateTab]
   );
   const setSession = useCallback(
-    (nextSession: SessionInfo | null) => updateTab(activeTab.id, { session: nextSession }),
+    (nextSession: SessionInfo | null) => updateTab(activeTab.id, { session: nextSession, controllerReady: false, takenOver: false }),
     [activeTab.id, updateTab]
   );
   const setSessionState = useCallback(
@@ -250,6 +251,7 @@ export function App() {
     (updater: number | ((k: number) => number)) =>
       updateTab(activeTab.id, (prev) => ({
         ...prev,
+        controllerReady: false,
         reconnectKey: typeof updater === 'function' ? updater(prev.reconnectKey) : updater,
       })),
     [activeTab.id, updateTab]
@@ -405,10 +407,12 @@ export function App() {
   const [filterConvByWorkspace, setFilterConvByWorkspace] = useState(true);
   const [cliModels, setCliModels] = useState<{ codex: string; claude: string }>({ codex: '', claude: '' });
 
+  const [codexModels, setCodexModels] = useState<string[]>([]);
   const refreshCliModels = useCallback(() => {
     api
       .getCliSettings()
       .then((s) => {
+        setCodexModels(s.codex.models ?? []);
         setCliModels({
           codex: s.codex.model || '',
           claude: s.claude.model || '',
@@ -417,10 +421,16 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  const terminalSendersByTabRef = useRef<Map<string, (text: string) => void>>(new Map());
-  const terminalRawSendersByTabRef = useRef<Map<string, (raw: string) => void>>(new Map());
+  const terminalSendersByTabRef = useRef<Map<string, PromptSender>>(new Map());
+  const terminalRawSendersByTabRef = useRef<Map<string, QuickSender>>(new Map());
   const [streamingByTab, setStreamingByTab] = useState<Record<string, boolean>>({});
-  const [confirmByTab, setConfirmByTab] = useState<Record<string, boolean>>({});
+  const [quickNotice, setQuickNotice] = useState<{ sessionId: string; message: string } | null>(null);
+  useEffect(() => {
+    if (!quickNotice) return;
+    const timer = window.setTimeout(() => setQuickNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [quickNotice]);
+  const [menus, setMenus] = useState<Record<string, ActiveMenu | null>>({});
   const streamIdleTimersRef = useRef<Map<string, number>>(new Map());
   const [composerDraftInjection, setComposerDraftInjection] = useState<{ id: number; text: string } | null>(null);
   const draftInjectSeqRef = useRef(0);
@@ -475,7 +485,7 @@ export function App() {
   }, [tokenReady, workspacePath]);
   const terminalSenderRef = useMemo(
     () => ({
-      get current(): ((text: string) => void) | null {
+      get current(): PromptSender | null {
         return terminalSendersByTabRef.current.get(activeTabIdRef.current) ?? null;
       },
     }),
@@ -616,6 +626,9 @@ export function App() {
     };
   }, [tokenReady, workspacePath, session?.sessionId]);
 
+  const missingTunnel = (tab: WorkspaceTab) =>
+    Boolean(tab.tunnelId && !tunnels.some(tunnel => tunnel.id === tab.tunnelId));
+
   const refreshTunnels = useCallback(() => {
     if (!tokenReady) return;
     api
@@ -738,6 +751,7 @@ export function App() {
   };
 
   const handleStart = async (skipHandoff = false) => {
+    if (missingTunnel(activeTab)) return;
     if (!workspacePath) {
       setShowPicker(true);
       return;
@@ -945,13 +959,14 @@ export function App() {
       ];
     }
     if (cli === 'codex') {
+      const ids = new Set(codexModels);
+      if (cliModels.codex) ids.add(cliModels.codex);
+      if (selectedCliModels.codex) ids.add(selectedCliModels.codex);
       const codexList = [
-        { value: '', label: 'Model', toneClass: 'model-tone-default', group: undefined },
-        { value: 'gpt-5-codex', label: 'gpt-5-codex', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
-        { value: 'gpt-5.3-codex', label: 'gpt-5.3-codex', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
-        { value: 'gpt-5', label: 'gpt-5', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
-        { value: 'o3', label: 'o3', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
-        { value: 'o4-mini', label: 'o4-mini', toneClass: 'model-tone-openai', group: 'OpenAI / Codex' },
+        { value: '', label: cliModels.codex ? `Mặc định · ${cliModels.codex}` : 'Mặc định', toneClass: 'model-tone-default' },
+        ...Array.from(ids, (id) => ({
+          value: id, label: id, toneClass: 'model-tone-openai', group: 'OpenAI / Codex',
+        })),
       ];
       return codexList.map((item) => ({
         ...item,
@@ -1055,6 +1070,10 @@ export function App() {
       : overrideConversationId !== undefined
         ? overrideConversationId
         : agyConversationId;
+    if (missingTunnel(activeTab)) {
+      setShowTunnelModal(true);
+      return;
+    }
     setRestarting(true);
     setBannerMsg(null);
 
@@ -1339,9 +1358,6 @@ export function App() {
         }, 1600);
         streamIdleTimersRef.current.set(tabId, timer);
 
-        if (/\(\s*y\s*\/\s*n\s*\)|\[\s*y\s*\/\s*n\s*\]|allow\s+(once|always)|proceed\?/i.test(clean)) {
-          setConfirmByTab((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
-        }
       }
 
       let queue = pendingStructuredByTabRef.current.get(tabId);
@@ -1436,9 +1452,10 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [workspacePath, tabs, codeDrawerTabRequest.tab]);
 
+  const conversationRequest = useRef(0);
   const refreshAgyConversations = useCallback(() => {
+    const request = ++conversationRequest.current;
     if (!tokenReady || !cliStatus?.agy?.available) return () => {};
-    let cancelled = false;
     setAgyConversations([]);
     api
       .listAgyConversations({
@@ -1446,17 +1463,17 @@ export function App() {
         includeAll: !filterConvByWorkspace,
       })
       .then((r) => {
-        if (cancelled) return;
+        if (request !== conversationRequest.current) return;
         setAgyConversations(r.conversations);
         setAgyConversationId((prev) =>
           prev && !r.conversations.some((c) => c.id === prev) ? '' : prev
         );
       })
       .catch(() => {
-        if (!cancelled) setAgyConversations([]);
+        if (request === conversationRequest.current) setAgyConversations([]);
       });
     return () => {
-      cancelled = true;
+      conversationRequest.current++;
     };
   }, [tokenReady, cliStatus?.agy?.available, workspacePath, filterConvByWorkspace]);
 
@@ -2057,9 +2074,24 @@ export function App() {
               const isVisible = isPrimary || isSecondary;
               const tabCliName = getCliLabel(tab.cli);
               const tabCliInfo = cliStatus?.[tab.cli] ?? null;
-              const tabActive = Boolean(tab.session && tab.sessionState !== 'exited');
+              const tabActive = Boolean(tab.session && tab.sessionState !== 'exited' && tab.sessionState !== 'closing');
+              const canSend = tabActive && tab.controllerReady && !tab.takenOver;
 
               if (!isVisible && !tab.session) return null;
+              const menu = menus[tab.id];
+              const sendQuick: QuickSender = async (raw, id, expected = menu?.screen ?? null) => {
+                const send = terminalRawSendersByTabRef.current.get(tab.id);
+                const result = canSend && send ? await send(raw, id, expected) : 'blocked';
+                if (result !== 'sent') {
+                  const message = result === 'busy' ? 'Đang xử lý phím hoặc cập nhật màn hình. Hãy kiểm tra TUI.'
+                    : result === 'blocked' ? 'Phiên chưa kết nối hoặc đã mất quyền điều khiển.'
+                    : result === 'stale' ? 'Menu đã thay đổi hoặc chưa rõ lựa chọn. Hãy kiểm tra trong TUI.'
+                    : 'Chưa rõ CLI đã nhận phím hay chưa. Hãy kiểm tra TUI trước khi gửi lại.';
+                  if (tab.session) setQuickNotice({ sessionId: tab.session.sessionId, message });
+                }
+                // Only the next rendered screen can confirm that the menu closed.
+                return result;
+              };
 
               return (
                 <div
@@ -2076,12 +2108,31 @@ export function App() {
                 >
                   {tab.session ? (
                     <>
+                      {tabActive && !canSend && (
+                        <div className="banner" role="status">
+                          <span>{tab.takenOver ? 'Cửa sổ khác đang điều khiển phiên này.' : 'Đang chờ kết nối terminal…'}</span>
+                          {(tab.takenOver || tab.sessionState === 'detached') && (
+                            <button className="btn btn-icon-mini" onClick={() =>
+                              updateTab(tab.id, prev => ({ ...prev, reconnectKey: prev.reconnectKey + 1 }))
+                            }>
+                              {tab.takenOver ? 'Chiếm lại quyền' : 'Kết nối lại'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       <div className={tab.viewMode === 'structured' ? 'terminal-slot-hidden' : 'terminal-slot-visible'}>
                         <TerminalView
+                          layout={!isVisible || tab.viewMode === 'structured' ? 'hidden' : splitTabId && splitTabId !== activeTab.id ? 'split' : 'full'}
+                          onMenuChange={next => setMenus(prev => ({ ...prev, [tab.id]: next }))}
+                          cli={tab.session.cli}
                           sessionId={tab.session.sessionId}
                           reconnectKey={tab.reconnectKey}
                           appearance={appearance}
-                          onStateChange={(st) => updateTab(tab.id, { sessionState: st })}
+                          onStateChange={(st) => updateTab(tab.id, {
+                            sessionState: st,
+                            controllerReady: st === 'running',
+                            takenOver: false,
+                          })}
                           onDimensionsChange={(cols, rows) =>
                             updateTab(tab.id, (prev) =>
                               prev.dims?.cols === cols && prev.dims?.rows === rows
@@ -2104,7 +2155,7 @@ export function App() {
                           onOutputChunk={(chunk) => handleOutputChunkForTab(tab.id, chunk)}
                           onOpenCommandPalette={() => setPaletteOpen(true)}
                           onExit={(code) => {
-                            updateTab(tab.id, { sessionState: 'exited' });
+                            updateTab(tab.id, { sessionState: 'exited', controllerReady: false });
                             setBannerMsg(`Phiên ${tabCliName} đã thoát (exit code: ${code ?? 'null'}).`);
                             if (tab.cli === 'agy' && tab.agyConversationId && code !== 0 && code !== null) {
                               refreshAgyConversations();
@@ -2112,7 +2163,7 @@ export function App() {
                               setConfirmAction('stale-agy-direct');
                             }
                           }}
-                          onTakenOver={() => updateTab(tab.id, { takenOver: true })}
+                          onTakenOver={() => updateTab(tab.id, { takenOver: true, controllerReady: false })}
                           onError={(msg) => setBannerMsg(msg)}
                         />
                       </div>
@@ -2121,11 +2172,8 @@ export function App() {
                           cards={tab.structuredCards}
                           cliName={tabCliName}
                           isStreaming={Boolean(streamingByTab[tab.id])}
-                          needsConfirm={Boolean(confirmByTab[tab.id])}
-                          onQuickConfirm={(raw) => {
-                            setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
-                            terminalRawSendersByTabRef.current.get(tab.id)?.(raw);
-                          }}
+                          menu={menu}
+                          onQuickConfirm={canSend ? sendQuick : undefined}
                           onClear={() => {
                             pendingStructuredByTabRef.current.delete(tab.id);
                             updateTab(tab.id, { structuredCards: [] });
@@ -2138,22 +2186,23 @@ export function App() {
                         workspacePath={tab.session.workspaceRoot}
                         cli={tab.session.cli}
                         gitBranch={tab.id === activeTab.id ? gitBranch : undefined}
-                        disabled={!tabActive || tab.sessionState === 'detached'}
+                        disabled={!canSend}
                         checkpointRefreshKey={checkpointRefreshKey}
-                        onSendToTerminal={(promptText) => {
-                          setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
+                        onSendToTerminal={async (promptText, saveCheckpoint) => {
+                          const send = terminalSendersByTabRef.current.get(tab.id);
+                          if (!canSend || !send) return 'blocked';
+                          const result = await send(promptText, saveCheckpoint);
+                          if (result !== 'sent') return result;
                           // Output buffered before this prompt must come before it in the log
                           flushStructuredChunksForTab(tab.id);
                           updateTab(tab.id, (prev) => ({
                             ...prev,
                             structuredCards: appendUserPromptCard(prev.structuredCards, promptText, structuredIdRef),
                           }));
-                          terminalSendersByTabRef.current.get(tab.id)?.(promptText);
+                          return result;
                         }}
-                        onSendRawToTerminal={(raw) => {
-                          setConfirmByTab((prev) => (prev[tab.id] ? { ...prev, [tab.id]: false } : prev));
-                          terminalRawSendersByTabRef.current.get(tab.id)?.(raw);
-                        }}
+                        quickNotice={quickNotice?.sessionId === tab.session.sessionId ? quickNotice.message : undefined}
+                        onSendRawToTerminal={sendQuick}
                         onGrabTerminalError={() => {
                           const raw = terminalReadersByTabRef.current.get(tab.id)?.() ?? '';
                           const lines = raw.split(/\r?\n/).filter((l) => l.trim());
@@ -2161,7 +2210,7 @@ export function App() {
                         }}
                         externalDraftInjection={tab.id === activeTab.id ? composerDraftInjection : null}
                         isAiStreaming={Boolean(streamingByTab[tab.id])}
-                        promptNeedsConfirm={Boolean(confirmByTab[tab.id])}
+                        menu={menu}
                         onRequestUndo={(st) => {
                           setActiveTabId(tab.id);
                           setUndoPreviewStatus(st);
@@ -2207,6 +2256,7 @@ export function App() {
                                 label="Model"
                                 value={getActiveModelForCli(tab.cli)}
                                 options={getModelOptionsForCli(tab.cli)}
+                                onOpen={tab.cli === 'codex' ? refreshCliModels : undefined}
                                 disabled={restarting}
                                 variant="ghost"
                                 placement="up"
@@ -2396,6 +2446,7 @@ export function App() {
                               label="Model"
                               value={getActiveModelForCli(tab.cli)}
                               options={getModelOptionsForCli(tab.cli)}
+                              onOpen={tab.cli === 'codex' ? refreshCliModels : undefined}
                               disabled={restarting}
                               variant="ghost"
                               menuMaxHeight="min(230px, 36vh)"
@@ -2450,6 +2501,9 @@ export function App() {
                                   }`,
                                   description: t.kind === 'ssh' ? `SSH: ${t.username}@${t.host}:${t.port}` : `Proxy: ${t.proxyUrl}`,
                                 })),
+                                ...(missingTunnel(tab) && tab.tunnelId
+                                  ? [{ value: tab.tunnelId, label: 'Đường hầm đã lưu không còn', description: 'Chọn đường hầm khác hoặc Mặc định để khởi chạy' }]
+                                  : []),
                               ]}
                               variant="ghost"
                               title="Chọn đường hầm riêng (SSH/Proxy) chỉ áp dụng cho Tab này"
@@ -2569,13 +2623,16 @@ export function App() {
                               </button>
                             )}
                           </div>
+                          {missingTunnel(tab) && (
+                            <span className="badge warn">Chọn lại đường hầm hoặc chọn Mặc định.</span>
+                          )}
                           <button
                             className="btn btn-primary btn-sm"
                             onClick={() => {
                               setActiveTabId(tab.id);
                               void handleStart();
                             }}
-                            disabled={!tabCliInfo?.available || !tab.workspacePath}
+                            disabled={!tabCliInfo?.available || !tab.workspacePath || missingTunnel(tab)}
                           >
                             <PlayIcon size={13} />
                             <span>Start {tabCliName}</span>
@@ -2773,12 +2830,12 @@ export function App() {
               ? splitModelEffort(agyModels.find((m) => m.id === agyModel)?.label || agyModel || 'Mặc định').base
               : selectedCli === 'claude'
                 ? cliModels.claude || 'Mặc định'
-                : cliModels.codex || 'Mặc định'}
+                : selectedCliModels[selectedCli] || (selectedCli === 'codex' && cliModels.codex) || 'Mặc định'}
           </span>
-          {selectedCli === 'claude' && tokenReady && (
-            <ClaudeQuotaPill
+          {(selectedCli === 'claude' || selectedCli === 'codex') && tokenReady && (
+            <CliQuotaPill key={selectedCli} cli={selectedCli}
               onClick={() => {
-                setCliSettingsTab('claude');
+                setCliSettingsTab(selectedCli);
                 setShowCliSettings(true);
               }}
             />
@@ -3517,7 +3574,7 @@ export function App() {
           initialTab={cliSettingsTab}
           agyModel={agyModel}
           onAgyModelChange={handleAgyModelChange}
-          canLaunchAgy={Boolean(workspacePath && !isSessionActive && cliStatus?.agy?.available)}
+          canLaunchAgy={Boolean(workspacePath && !missingTunnel(activeTab) && !isSessionActive && cliStatus?.agy?.available)}
           onAgyAccountUpdated={setAgyAccount}
           onConversationsChanged={() => {
             refreshAgyConversations();
@@ -3530,6 +3587,7 @@ export function App() {
             localStorage.setItem('aicli_selected_cli', 'agy');
             const initDims = estimateInitialTerminalDims();
             const res = await api.createSession('agy', workspacePath, initDims.cols, initDims.rows, {
+              tunnelId: activeTab.tunnelId || undefined,
               permissionMode,
               reasoningEffort,
             });

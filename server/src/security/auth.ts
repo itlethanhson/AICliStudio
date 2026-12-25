@@ -13,7 +13,7 @@ export class AuthService {
   private readonly port: number;
   private readonly tickets = new Map<string, WsTicketRecord>();
 
-  constructor(port: number, tokenOverride?: string) {
+  constructor(port: number, tokenOverride?: string, private readonly viteDev = false) {
     this.port = port;
     this.sessionToken = tokenOverride ?? crypto.randomBytes(32).toString('hex');
   }
@@ -27,6 +27,7 @@ export class AuthService {
   isValidOrigin(originHeader: string | undefined, requireOrigin: boolean): boolean {
     if (!originHeader) return !requireOrigin;
     const normalized = originHeader.toLowerCase();
+    if (this.viteDev && normalized === 'http://127.0.0.1:5173') return true;
     return normalized === `http://127.0.0.1:${this.port}` || normalized === `http://localhost:${this.port}`;
   }
 

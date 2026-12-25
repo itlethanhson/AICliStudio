@@ -91,6 +91,7 @@ export class WsGateway {
     });
 
     ws.on('message', (data, isBinary) => {
+      if (!session.isController(ws)) return;
       if (isBinary) {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
         session.writeInput(buf);

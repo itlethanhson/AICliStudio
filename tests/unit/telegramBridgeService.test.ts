@@ -15,6 +15,9 @@ import {
   stripAnsiForTelegram,
 } from '../../server/src/services/telegramBridgeService.js';
 
+const codexMenu = '› 1. Yes, proceed (y)\n  2. Yes, and don’t ask again (p)\n  3. No, and tell Codex what to do differently (esc)\n Press enter to confirm or esc to cancel';
+const claudeMenu = '❯ 1. Yes\n  2. Yes, allow always\n  3. No\n tab to amend · esc to cancel';
+
 describe('telegramBridgeService', () => {
   const tempDirs: string[] = [];
 
@@ -38,6 +41,118 @@ describe('telegramBridgeService', () => {
     expect(
       formatTuiResponseChunk('\x1b[32m⠋\nWorking...\rDone!\x1b[0m\n\n\nResult: OK')
     ).toBe('Done!\n\nResult: OK');
+  });
+
+  it('recognizes only current, complete choices including wrapped and reordered labels', () => {
+    expect(detectPromptKind(codexMenu)).toBe('numbered');
+    expect(detectPromptKind(claudeMenu)).toBe('numbered');
+    expect(detectPromptKind(codexMenu.replace('what to', 'what\nto'))).toBe('numbered');
+    expect(detectPromptKind('❯ 1. Từ chối\n2. Đồng ý một lần')).toBe('numbered');
+    expect(detectPromptKind('❯ 1. Yes\n2. Yes, always')).toBeNull();
+    expect(detectPromptKind('Allow once? [y/')).toBeNull();
+    expect(detectPromptKind('Proceed?')).toBeNull();
+    expect(detectPromptKind(codexMenu + '\n› New prompt')).toBeNull();
+    expect(detectPromptKind('Allow? [y/n]\nfinished')).toBeNull();
+  });
+
+  function fixture() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-menu-'));
+    tempDirs.push(dir);
+    const sessions = new PtySessionManager(new ProcessRegistry(path.join(dir, 'run')), 2);
+    const bridge = new TelegramBridgeService(sessions, path.join(dir, 'test.json'));
+    const calls: any[] = [];
+    const writes: string[] = [];
+    const tabs = ['same1234-a', 'same1234-b'].map((sessionId, i) => ({
+      sessionId, state: 'running', cli: i ? 'codex' : 'claude', workspaceRoot: dir,
+      screen: i ? codexMenu : claudeMenu, inputRevision: 0,
+      visibleScreen() { return this.screen; },
+      writeInput(bytes: Buffer) { this.inputRevision++; writes.push(sessionId + ':' + bytes.toString()); return true; },
+    }));
+    Object.assign(sessions, { getSession: (id: string) => tabs.find(t => t.sessionId === id) });
+    const svc = bridge as any;
+    svc.config.chatId = '1';
+    svc.running = true;
+    svc.callTelegram = async (method: string, body: any) => {
+      if (method === 'sendMessage') calls.push(body);
+      return { message_id: calls.length };
+    };
+    const click = (data: string, message_id = 1) => svc.handleUpdate({
+      callback_query: { id: 'mock', data, message: { chat: { id: 1 }, message_id } },
+    });
+    const key = (text: string, reply?: number) => svc.handleUpdate({
+      message: { chat: { id: 1 }, text, message_id: 90, reply_to_message: reply && { message_id: reply } },
+    });
+    const refresh = (i = 0) => svc.refreshPermission(tabs[i]);
+    return { tabs, calls, writes, click, key, refresh, bridge };
+  }
+
+  it('binds each inline action to one live session and menu and rejects legacy or repeated buttons', async () => {
+    const { refresh, click, calls, writes, tabs, bridge } = fixture();
+    try {
+      await refresh(); await refresh(1);
+      const deny = calls[0].reply_markup.inline_keyboard[0][1].callback_data;
+      const yes = calls[1].reply_markup.inline_keyboard[0][0].callback_data;
+      await click('d2:same1234'); await click(yes, 1);
+      expect(writes).toEqual([]);
+      await Promise.all([click(deny), click(deny)]);
+      await refresh();
+      await click(deny);
+      await click(yes, 2);
+      expect(writes).toEqual(['same1234-a:\x1b', 'same1234-b:y']);
+      tabs[0].screen = 'another file\n' + claudeMenu;
+      await click(deny);
+      expect(writes).toHaveLength(2);
+    } finally { bridge.dispose(); }
+  });
+
+  it('requires an explicit keyboard reply and revalidates the screen, local input and session', async () => {
+    const { refresh, key, writes, tabs, bridge } = fixture();
+    try {
+      tabs[0].screen = '❯ 1. Yes\n2. Yes, always\n3. No';
+      await refresh(); await refresh(1);
+      await key('❌ Từ chối');
+      await key('❌ Từ chối', 1);
+      await key('✅ Đồng ý', 1);
+      expect(writes).toEqual(['same1234-a:3']);
+      tabs[1].screen = 'other\n' + codexMenu;
+      await key('✅ Đồng ý', 2);
+      tabs[1].screen = codexMenu;
+      tabs[1].inputRevision++;
+      await key('✅ Đồng ý', 2);
+      tabs[1].state = 'exited';
+      await key('✅ Đồng ý', 2);
+      expect(writes).toHaveLength(1);
+    } finally { bridge.dispose(); }
+  });
+
+  it('uses explicit y/n and never assumes option one means yes', async () => {
+    const { refresh, key, writes, tabs, bridge } = fixture();
+    try {
+      tabs[0].screen = '❯ 1. Yes, always\n 2. No\n 3. Yes, allow once';
+      tabs[1].screen = 'Continue? [Y/n]';
+      await refresh(); await refresh(1);
+      await key('✅ Đồng ý', 1);
+      await key('❌ Từ chối', 2);
+      expect(writes).toEqual(['same1234-a:3', 'same1234-b:n\r']);
+    } finally { bridge.dispose(); }
+  });
+
+  it('sends no action buttons for a partial prompt and expires a replaced message', async () => {
+    const { refresh, click, calls, tabs, writes, bridge } = fixture();
+    try {
+      await refresh();
+      const old = calls[0].reply_markup.inline_keyboard[0][0].callback_data;
+      tabs[0].screen = '❯ 1. Yes\n2. Yes, always';
+      await refresh();
+      expect(calls[1].reply_markup).toBeUndefined();
+      tabs[0].screen = claudeMenu;
+      await refresh();
+      await click(old);
+      await click(old, 3);
+      expect(writes).toEqual([]);
+      await click(calls[2].reply_markup.inline_keyboard[0][0].callback_data, 3);
+      expect(writes).toEqual(['same1234-a:1']);
+    } finally { bridge.dispose(); }
   });
 
   it('masks bot tokens and persists config safely without exposing raw token', () => {

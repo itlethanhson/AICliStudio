@@ -1,3 +1,5 @@
+import { PermissionButtons } from './PermissionButtons';
+import type { QuickSender, ActiveMenu } from '../terminal/terminalSend';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StructuredEventKind, StructuredLogCard } from '../utils/structuredLogParser';
 import {
@@ -14,8 +16,8 @@ interface StructuredLogPanelProps {
   cards: StructuredLogCard[];
   cliName: string;
   isStreaming?: boolean;
-  needsConfirm?: boolean;
-  onQuickConfirm?: (raw: string) => void;
+  menu?: ActiveMenu | null;
+  onQuickConfirm?: QuickSender;
   onClear: () => void;
   onSwitchToTerminal: () => void;
 }
@@ -66,7 +68,7 @@ export function StructuredLogPanel({
   cards,
   cliName,
   isStreaming = false,
-  needsConfirm = false,
+  menu,
   onQuickConfirm,
   onClear,
   onSwitchToTerminal,
@@ -266,34 +268,12 @@ export function StructuredLogPanel({
         </div>
       </div>
 
-      {needsConfirm && onQuickConfirm && (
+      {menu && onQuickConfirm && (
         <div className="chat-confirm-bar">
-          <span>{cliName} đang chờ xác nhận thao tác:</span>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-icon-mini"
-              style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
-              onClick={() => onQuickConfirm('y\r')}
-            >
-              Đồng ý (y)
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon-mini"
-              style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
-              onClick={() => onQuickConfirm('\r')}
-            >
-              Enter
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon-mini"
-              style={{ height: 26, padding: '0 10px', fontSize: 11.5, color: '#fca5a5' }}
-              onClick={() => onQuickConfirm('\x1b')}
-            >
-              Esc / Hủy
-            </button>
+          <span>{cliName} đang chờ lựa chọn</span>
+          <div className="composer-quick-group">
+            <PermissionButtons menu={menu} send={onQuickConfirm} />
+            <button type="button" className="composer-chip" onClick={onSwitchToTerminal}>Mở TUI</button>
           </div>
         </div>
       )}

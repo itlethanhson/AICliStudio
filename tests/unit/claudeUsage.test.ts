@@ -73,6 +73,18 @@ describe('Claude usage', () => {
     expect(getClaudeQuota(NOW)[0].usedPercentage).toBe(3);
   });
 
+  it('keeps both windows usable when one reading is malformed', () => {
+    runStatusLine({ rate_limits: {
+      five_hour: { used_percentage: 85, resets_at: RESET },
+      seven_day: { used_percentage: 10, resets_at: RESET + 86400 },
+    } });
+    expect(getClaudeQuota(NOW).map(q => q.usedPercentage)).toEqual([85, 10]);
+    const saved = JSON.parse(fs.readFileSync(limitsFile, 'utf8'));
+    saved.windows.five_hour.capturedAt = 'bad date';
+    fs.writeFileSync(limitsFile, JSON.stringify(saved));
+    expect(getClaudeQuota(NOW)).toMatchObject([{ key: 'seven_day', usedPercentage: 10 }]);
+  });
+
   it("forwards the payload to the user's own status line and keeps its output", () => {
     const user = path.join(tmp, 'user.mjs').replace(/\\/g, '/');
     fs.writeFileSync(

@@ -184,8 +184,8 @@ export function TelegramBridgeModal({
         {tab === 'connect' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              Đẩy thông báo khi CLI xin quyền (<code>y/n</code> hoặc <code>1/2</code>) và cho phép gõ chat trực tiếp
-              hoặc dùng Menu 2 hàng từ xa (chỉ chấp nhận đúng <strong>Chat ID</strong> đã cấu hình).
+              Khi CLI xin quyền, dùng nút trong đúng thông báo hoặc trả lời tin đó bằng <code>y</code> hay <code>n</code>.
+              Chỉ nhận yêu cầu từ <strong>Chat ID</strong> đã cấu hình.
             </div>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>

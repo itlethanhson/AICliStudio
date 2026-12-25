@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,6 +128,26 @@ function getClaudeSettingsPath(): string {
 
 function getCodexConfigPath(): string {
   return path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml');
+}
+
+// Codex refreshes this cache itself. Only expose selectable IDs, never model instructions.
+export async function listCodexModels(home = path.dirname(getCodexConfigPath())): Promise<string[]> {
+  try {
+    const raw = await fs.promises.readFile(path.join(home, 'models_cache.json'), 'utf8');
+    const catalog = JSON.parse(raw);
+    if (!Array.isArray(catalog?.models)) return [];
+    const ids = new Set<string>();
+    for (const item of catalog.models) {
+      if (item?.visibility != null && item.visibility !== 'list') continue;
+      if (typeof item?.slug !== 'string') continue;
+      const slug = item.slug.trim();
+      if (slug) ids.add(slug);
+    }
+    return [...ids];
+  } catch {
+    // First run, or the CLI is replacing the file. The configured model still works.
+    return [];
+  }
 }
 
 export function getCliSettingsView(): { claude: ClaudeSettingsView; codex: CodexSettingsView } {
@@ -1389,14 +1410,13 @@ function getDirSizeBytes(dirPath: string): number {
 
 function readIdeConversations(
   baseDir: string,
-  existingIds: Set<string>,
   summaryMap: Map<string, IdeSummaryEntry>,
   pinnedIds: Set<string>
 ): AgyConversationItem[] {
   const convDir = path.join(baseDir, 'conversations');
   const brainDir = path.join(baseDir, 'brain');
   const items: AgyConversationItem[] = [];
-  const added = new Set<string>(existingIds);
+  const added = new Set<string>();
 
   // 1. Add all conversations present in conversation_summaries.db
   for (const [idLower, summary] of summaryMap.entries()) {
@@ -1462,6 +1482,33 @@ function readIdeConversations(
   return items;
 }
 
+// SQLite, protobuf parsing and recursive brain size calculations run together off the HTTP thread.
+export function readIdeIndex(base: string) {
+  const summaryMap = readIdeSummaryMap(base);
+  const pinnedIds = readPinnedConversationIds(base);
+  const items = readIdeConversations(base, summaryMap, pinnedIds);
+  return { summaryMap, pinnedIds, items };
+}
+
+type IdeIndex = ReturnType<typeof readIdeIndex>;
+const pendingIndexes = new Map<string, Promise<IdeIndex>>();
+
+function loadIdeIndex(base: string): Promise<IdeIndex> {
+  const pending = pendingIndexes.get(base);
+  if (pending) return pending;
+  const task = new Promise<IdeIndex>((resolve, reject) => {
+    const worker = new Worker(new URL('../../scripts/agy-index.mjs', import.meta.url), {
+      workerData: { base, moduleUrl: import.meta.url },
+      execArgv: [],
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', code => reject(new Error(`Agy index worker exited before responding (${code})`)));
+  }).finally(() => pendingIndexes.delete(base));
+  pendingIndexes.set(base, task);
+  return task;
+}
+
 export interface ListAgyConversationsOptions {
   workspace?: string;
   includeAll?: boolean;
@@ -1476,8 +1523,7 @@ export async function listAgyConversations(
 ): Promise<AgyConversationItem[]> {
   const base = options.baseDir || getAntigravityBaseDir();
   const exe = options.skipCli ? null : resolveAgyEntry();
-  const summaryMap = readIdeSummaryMap(base);
-  const pinnedIds = readPinnedConversationIds(base);
+  const { summaryMap, pinnedIds, items } = await loadIdeIndex(base);
   const byId = new Map<string, AgyConversationItem>();
 
   if (exe) {
@@ -1528,8 +1574,9 @@ export async function listAgyConversations(
     }
   }
 
-  for (const ideItem of readIdeConversations(base, new Set(byId.keys()), summaryMap, pinnedIds)) {
-    byId.set(ideItem.id.toLowerCase(), ideItem);
+  for (const ideItem of items) {
+    const key = ideItem.id.toLowerCase();
+    if (!byId.has(key)) byId.set(key, ideItem);
   }
 
   const importedMap = readImportedConversationMeta();

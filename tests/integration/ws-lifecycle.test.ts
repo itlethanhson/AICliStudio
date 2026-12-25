@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
@@ -8,7 +11,24 @@ import { PtySessionManager } from '../../server/src/pty/PtySessionManager.js';
 import { AuthService } from '../../server/src/security/auth.js';
 import { WsGateway } from '../../server/src/ws/WsGateway.js';
 
+function temporaryRegistry() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ws-'));
+  const file = path.join(dir, 'sessions.json');
+  const registry = new ProcessRegistry(file);
+  return {
+    registry,
+    dispose() {
+      try {
+        if (fs.existsSync(file)) expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual([]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
 describe('WsGateway & PtySessionManager Lifecycle', () => {
+  const fixture = temporaryRegistry();
   let server: http.Server;
   let port: number;
   let auth: AuthService;
@@ -20,7 +40,7 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     port = (server.address() as { port: number }).port;
     auth = new AuthService(port, 'integration-token');
-    sessions = new PtySessionManager(new ProcessRegistry(), 2);
+    sessions = new PtySessionManager(fixture.registry, 2);
 
     const mockAdapter: PtyCliAdapter = {
       id: 'codex',
@@ -39,8 +59,9 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
   });
 
   afterAll(async () => {
-    sessions.killAll();
+    await sessions.killAll();
     gateway.close();
+    fixture.dispose();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -92,6 +113,8 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     });
 
     expect(await ws1Closed).toBe(WS_CLOSE_CODES.TAKEN_OVER);
+    ws2.send(JSON.stringify({ type: 'resize', cols: 97, rows: 26 }));
+    await expect.poll(() => sessions.getSession(info.sessionId)?.info().cols).toBe(97);
     ws2.close();
     sessions.killSession(info.sessionId);
   });
@@ -282,3 +305,54 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     sessions.killSession(info.sessionId);
   });
 });
+
+it('handles a fast exit, an immediate double close and four PTYs with children at shutdown', async () => {
+  const fixture = temporaryRegistry();
+  const { registry } = fixture;
+  const manager = new PtySessionManager(registry, 4);
+  const children = new Set<number>();
+  const output = new Map<string, string>();
+  const stopListening = manager.onSessionData((info, data) => {
+    const text = (output.get(info.sessionId) || '') + data;
+    output.set(info.sessionId, text);
+    const match = text.match(/CHILD=(\d+)/);
+    if (match) children.add(Number(match[1]));
+  });
+  const parents: number[] = [];
+  const record = registry.register.bind(registry);
+  registry.register = (id, pid) => {
+    parents.push(pid);
+    return record(id, pid);
+  };
+  const create = (script: string) => {
+    manager.registerAdapter({
+      id: 'codex', supportsModelFlag: false, supportsResume: false,
+      detectAvailability: async () => ({ available: true }),
+      buildPtyLaunchConfig: ({ cwd }) => ({
+        command: process.execPath, args: ['-e', script], cwd, env: { ...process.env } as Record<string, string>,
+      }),
+    });
+    return manager.createSession('codex', process.cwd(), 80, 24);
+  };
+  try {
+    const fast = create('process.exit(0)');
+    const closed = create('setTimeout(() => {}, 15000)');
+    manager.killSession(closed.sessionId);
+    manager.killSession(closed.sessionId);
+    for (const item of [fast, closed]) {
+      await expect.poll(() => manager.getSession(item.sessionId)?.state, { timeout: 5000 }).toBe('exited');
+    }
+    const script = `const child = require('node:child_process').spawn(process.execPath,
+      ['-e', 'setTimeout(() => {}, 15000)'], { windowsHide: true, stdio: 'inherit' });
+      console.log('CHILD=' + child.pid);`.replace(/\s+/g, ' ');
+    for (let i = 0; i < 4; i++) create(script);
+    await expect.poll(() => children.size, { timeout: 6000 }).toBe(4);
+    await manager.killAll();
+    expect(manager.listSessions().every(item => item.state === 'exited')).toBe(true);
+    for (const pid of [...parents, ...children]) expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    stopListening();
+    await manager.killAll();
+    fixture.dispose();
+  }
+}, 20_000);

@@ -78,6 +78,18 @@ export default function MonacoCodeEditor({
       height="100%"
       theme="vs-dark"
       language={language}
+      // The React wrapper normally disposes both models before detaching the diff widget.
+      keepCurrentOriginalModel
+      keepCurrentModifiedModel
+      onMount={(editor) => {
+        const models = editor.getModel();
+        editor.onDidDispose(() => {
+          queueMicrotask(() => {
+            models?.original.dispose();
+            models?.modified.dispose();
+          });
+        });
+      }}
       original={diffOriginal}
       modified={content}
       options={{

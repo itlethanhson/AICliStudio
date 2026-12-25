@@ -1,4 +1,4 @@
-import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+import type { CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 
 const TOKEN_STORAGE_KEY = 'aiclistudio_session_token';
 
@@ -308,34 +308,6 @@ export interface SharedContextData {
   handoffUpdatedAt: string | null;
 }
 
-export interface ClaudeQuotaWindow {
-  key: 'five_hour' | 'seven_day';
-  usedPercentage: number | null;
-  resetsAt: string;
-  capturedAt: string;
-}
-
-export interface ClaudeModelUsage {
-  model: string;
-  messages: number;
-  input: number;
-  output: number;
-  cacheWrite: number;
-  cacheRead: number;
-}
-
-export interface ClaudeUsageView {
-  plan: {
-    loggedIn: boolean;
-    authMethod: string | null;
-    email: string | null;
-    subscriptionType: string | null;
-  } | null;
-  quota: ClaudeQuotaWindow[];
-  today: ClaudeModelUsage[];
-  last7Days: ClaudeModelUsage[];
-}
-
 export interface ClaudeSettingsView {
   path: string;
   exists: boolean;
@@ -346,6 +318,7 @@ export interface ClaudeSettingsView {
 }
 
 export interface CodexSettingsView {
+  models?: string[];
   path: string;
   exists: boolean;
   model: string;
@@ -680,9 +653,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(patch),
     }),
-  getClaudeQuota: () => apiFetch<{ quota: ClaudeQuotaWindow[] }>('/api/cli/claude/quota'),
+  getCodexQuota: () => apiFetch<{ quota: CliQuotaWindow[] }>('/api/cli/codex/quota'),
+  getCodexUsage: (forceRefresh = false) =>
+    apiFetch<CliUsageView>(`/api/cli/codex/usage${forceRefresh ? '?refresh=1' : ''}`),
+  getClaudeQuota: () => apiFetch<{ quota: CliQuotaWindow[] }>('/api/cli/claude/quota'),
   getClaudeUsage: (forceRefresh = false) =>
-    apiFetch<ClaudeUsageView>(`/api/cli/claude/usage${forceRefresh ? '?refresh=1' : ''}`),
+    apiFetch<CliUsageView>(`/api/cli/claude/usage${forceRefresh ? '?refresh=1' : ''}`),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
   logoutAgyAccount: () =>

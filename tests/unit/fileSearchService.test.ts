@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearWorkspaceSearchCache,
   searchWorkspaceEntries,
@@ -19,7 +19,30 @@ describe('fileSearchService', () => {
     tempDirs.length = 0;
   });
 
-  it('indexes both directories and files including dot-folders while ignoring heavy/git dirs', () => {
+  it('shares scans and discards an invalidated scan even when it finishes last', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-search-'));
+    tempDirs.push(root);
+    const read = vi.spyOn(fs.promises, 'readdir');
+    try {
+      let finish!: () => void;
+      const pending = new Promise<never[]>(resolve => { finish = () => resolve([]); });
+      read.mockImplementationOnce(() => pending);
+      const first = searchWorkspaceEntries(root, '');
+      const second = searchWorkspaceEntries(root, 'a');
+      expect(read).toHaveBeenCalledTimes(1);
+      clearWorkspaceSearchCache(root);
+      fs.writeFileSync(path.join(root, 'dấu.txt'), '');
+      expect(await searchWorkspaceFiles(root, 'dấu')).toEqual(['dấu.txt']);
+      finish();
+      await Promise.all([first, second]);
+      expect(await searchWorkspaceFiles(root, '')).toEqual(['dấu.txt']);
+      expect(await searchWorkspaceEntries(path.join(root, 'missing'), '')).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('indexes both directories and files including dot-folders while ignoring heavy/git dirs', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-filesearch-'));
     tempDirs.push(root);
 
@@ -34,7 +57,7 @@ describe('fileSearchService', () => {
     fs.writeFileSync(path.join(root, 'node_modules', 'pkg', 'index.js'), 'module.exports={};\n');
     fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
 
-    const all = searchWorkspaceEntries(root, '');
+    const all = await searchWorkspaceEntries(root, '');
     const paths = all.map((e) => e.path);
 
     expect(paths).toContain('src/');
@@ -45,12 +68,12 @@ describe('fileSearchService', () => {
     expect(paths.some((p) => p.includes('node_modules'))).toBe(false);
     expect(paths.some((p) => p.includes('.git'))).toBe(false);
 
-    const dirsOnly = searchWorkspaceEntries(root, 'comp', { kind: 'dir' });
+    const dirsOnly = await searchWorkspaceEntries(root, 'comp', { kind: 'dir' });
     expect(dirsOnly).toEqual([{ path: 'src/components/', kind: 'dir' }]);
 
-    const filesOnly = searchWorkspaceEntries(root, 'button', { kind: 'file' });
+    const filesOnly = await searchWorkspaceEntries(root, 'button', { kind: 'file' });
     expect(filesOnly).toEqual([{ path: 'src/components/Button.tsx', kind: 'file' }]);
 
-    expect(searchWorkspaceFiles(root, 'rules')).toContain('.agents/rules.md');
+    expect(await searchWorkspaceFiles(root, 'rules')).toContain('.agents/rules.md');
   });
 });

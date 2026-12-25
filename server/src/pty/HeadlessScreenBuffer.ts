@@ -1,12 +1,19 @@
+import { visibleTerminalText } from '@aiclistudio/shared';
+import os from 'node:os';
 import xtermHeadless from '@xterm/headless';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 
 const { Terminal: HeadlessTerminal } = xtermHeadless;
 
+/** e.g. 19045 from "10.0.19045". Before 21376, ConPTY needs reflow off and its own wrap detection. */
+export const WINDOWS_BUILD =
+  process.platform === 'win32' ? Number(os.release().split('.')[2]) || undefined : undefined;
+
 export class HeadlessScreenBuffer {
   private readonly term: InstanceType<typeof HeadlessTerminal>;
   private readonly serializeAddon: SerializeAddon;
+  private pending = 0;
   private disposed = false;
 
   constructor(cols: number, rows: number, scrollback = 20000) {
@@ -15,7 +22,7 @@ export class HeadlessScreenBuffer {
       rows,
       scrollback,
       allowProposedApi: true,
-      windowsPty: { backend: 'conpty' },
+      windowsPty: { backend: 'conpty', buildNumber: WINDOWS_BUILD },
     });
     this.serializeAddon = new SerializeAddon();
     const unicode11Addon = new Unicode11Addon();
@@ -26,7 +33,12 @@ export class HeadlessScreenBuffer {
 
   write(data: string | Uint8Array): void {
     if (this.disposed) return;
-    this.term.write(data);
+    this.pending++;
+    this.term.write(data, () => { this.pending--; });
+  }
+
+  visibleScreen(): string | null {
+    return this.disposed || this.pending ? null : visibleTerminalText(this.term);
   }
 
   resize(cols: number, rows: number): void {

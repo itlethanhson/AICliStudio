@@ -20,6 +20,7 @@ import {
   getAgyAccountStatus,
   getAgyCreditsSetting,
   getCliSettingsView,
+  listCodexModels,
   listAgyConversations,
   listTrashedAgyConversations,
   loadAgyAccountsCache,
@@ -108,6 +109,9 @@ describe('CliSettingsService & AgyAdapter', () => {
     expect(cfg.args).toContain('--effort');
     expect(cfg.args).toContain('high');
     expect(cfg.args).toContain('--conversation');
+    const settings = cfg.args.indexOf('--settings');
+    expect(settings).toBeGreaterThanOrEqual(0);
+    expect(JSON.parse(cfg.args[settings + 1])).toEqual({ altScreenMode: 'never' });
   });
 
   it('parses agy usage lines into structured weekly and 5-hour quotas', () => {
@@ -489,5 +493,54 @@ describe('CliSettingsService & AgyAdapter', () => {
     expect(emptied.removedCount).toBe(1);
     active = await listAgyConversations({ baseDir, skipCli: true, includeAll: true, trashDir, deletedFile });
     expect(active.map((c) => c.id)).toEqual([idWithPb]);
+  });
+});
+
+it('keeps timers responsive while listing a conversation with nested brain files', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-brain-'));
+  const id = '12345678-0000-0000-0000-123456789abc';
+  try {
+    fs.mkdirSync(path.join(base, 'conversations'));
+    fs.mkdirSync(path.join(base, 'brain', id, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(base, 'conversations', id + '.pb'), 'abc');
+    fs.writeFileSync(path.join(base, 'brain', id, 'sub', 'example.txt'), Buffer.alloc(2048));
+    let ticked = false;
+    setImmediate(() => { ticked = true; });
+    const items = await listAgyConversations({ baseDir: base, skipCli: true, includeAll: true });
+    expect(ticked).toBe(true);
+    expect(items.find(item => item.id === id)?.size).toBe('2 KB');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+describe('Codex model catalog', () => {
+  it('reads visible slugs in CLI order and picks up a changed cache', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-catalog-'));
+    const cache = path.join(dir, 'models_cache.json');
+    try {
+      fs.writeFileSync(cache, JSON.stringify({ models: [
+        { slug: 'gpt-6.3-astra', visibility: 'list', instructions: 'not for the UI' },
+        { slug: 'reserved', visibility: 'hide' },
+        null, { slug: 42 }, { slug: '  ' }, { slug: 'gpt-6.3-astra' },
+        { slug: 'gpt-6.2-sol', visibility: 'list' },
+      ] }));
+      expect(await listCodexModels(dir)).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol']);
+      fs.writeFileSync(cache, JSON.stringify({ models: [{ slug: 'new-model' }] }));
+      expect(await listCodexModels(dir)).toEqual(['new-model']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows CLI settings to load with a missing or partially written cache', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-catalog-'));
+    try {
+      expect(await listCodexModels(dir)).toEqual([]);
+      fs.writeFileSync(path.join(dir, 'models_cache.json'), '{"models":');
+      expect(await listCodexModels(dir)).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

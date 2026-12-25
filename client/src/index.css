@@ -1496,6 +1496,12 @@ input[type="color"]::-moz-color-swatch {
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }
 
+.permission-choice {
+  max-width: min(36ch, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .composer-chip:hover:not(:disabled) {
   border-color: var(--border-strong);
   color: var(--text-main);
@@ -3286,6 +3292,8 @@ body.is-resizing-col .monaco-editor {
 
 .terminal-column {
   flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -3339,7 +3347,8 @@ body.is-resizing-col .monaco-editor {
 /* --- Terminal / Structured View Slot --- */
 .terminal-slot-visible {
   flex: 1 1 0;
-  min-height: 0;
+  /* Let the column scroll when even the minimum PTY rows cannot fit. */
+  min-height: min-content;
   display: flex;
   flex-direction: column;
 }
@@ -3955,7 +3964,7 @@ body.is-resizing-col .monaco-editor {
   border-color: rgba(16, 185, 129, 0.45);
 }
 
-.claude-usage-table {
+.cli-usage-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
@@ -3963,15 +3972,32 @@ body.is-resizing-col .monaco-editor {
   color: var(--text-muted);
 }
 
-.claude-usage-table th,
-.claude-usage-table td {
+.cli-usage-table th,
+.cli-usage-table td {
   padding: 4px 6px;
   text-align: right;
   font-weight: 400;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.claude-usage-table th:first-child,
-.claude-usage-table td:first-child {
+.cli-usage-table th:first-child,
+.cli-usage-table td:first-child {
   text-align: left;
 }
+
+.cli-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+}
+.cli-window, .cli-quota-pill {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cli-window-head { display: flex; justify-content: space-between; gap: 8px; }
+.cli-window .quota-fill { background: var(--accent); }
+.cli-window.is-high { border-color: rgba(239, 68, 68, 0.42); }
+.cli-window.is-high .quota-fill { background: #ef4444; }
+.cli-window.is-high > span, .cli-quota-pill.warn { color: #fca5a5; }
+.cli-window small, .cli-usage-note { color: var(--text-muted); font-size: 11.5px; line-height: 1.5; }
+.cli-quota-pill { cursor: pointer; }

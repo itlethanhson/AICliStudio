@@ -37,6 +37,7 @@ interface PillSelectProps<T extends string> {
   };
   footer?: ReactNode | ((close: () => void) => ReactNode);
   menuMaxHeight?: number | string;
+  onOpen?: () => void;
   onChange: (next: T) => void;
 }
 
@@ -55,6 +56,7 @@ export function PillSelect<T extends string>({
   filterToggle,
   footer,
   menuMaxHeight,
+  onOpen,
   onChange,
 }: PillSelectProps<T>) {
   const [open, setOpen] = useState(false);
@@ -129,7 +131,10 @@ export function PillSelect<T extends string>({
         title={title}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen(!open);
+        }}
       >
         {current?.icon ?? icon}
         <span className="pill-label">{label}:</span>

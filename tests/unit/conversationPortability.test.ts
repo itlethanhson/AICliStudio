@@ -2,13 +2,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   exportConversationBundle,
   exportPinnedConversationsBatch,
   importConversationBundle,
   readImportedConversationMeta,
 } from '../../server/src/services/conversationPortabilityService.js';
+
+// The bundle fixtures belong to a temporary Agy profile.
+vi.mock('../../server/src/adapters/AgyAdapter.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../server/src/adapters/AgyAdapter.js')>(),
+  resolveAgyEntry: () => null,
+}));
 
 describe('conversationPortabilityService', () => {
   const tempDirs: string[] = [];

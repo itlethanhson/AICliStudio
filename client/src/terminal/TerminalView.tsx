@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { bottomKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
+import { fitSafeDimensions } from './terminalDimensions';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { CanvasAddon } from '@xterm/addon-canvas';
 import { FitAddon } from '@xterm/addon-fit';
@@ -6,7 +8,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { PROTOCOL_LIMITS, WS_CLOSE_CODES, type ServerMsg, type SessionState } from '@aiclistudio/shared';
+import { permissionMenu, visibleTerminalText, PROTOCOL_LIMITS, WS_CLOSE_CODES, type CliId, type ServerMsg, type SessionState } from '@aiclistudio/shared';
 import { api, ApiError } from '../api';
 import {
   ArrowDownIcon,
@@ -16,17 +18,21 @@ import {
   TrashIcon,
   XIcon,
 } from '../components/Icons';
+import { createTerminalSender, type PromptSender, type QuickSender, type ActiveMenu } from './terminalSend';
 import { reconnectDelayMs, shouldReconnect } from './reconnectPolicy';
 import { buildTerminalTheme, type TerminalAppearance } from './terminalSettings';
 
 interface TerminalViewProps {
+  cli: CliId;
   sessionId: string;
   reconnectKey: number;
   appearance: TerminalAppearance;
   onStateChange: (state: SessionState) => void;
   onDimensionsChange?: (cols: number, rows: number) => void;
-  onRegisterSender?: (sender: ((text: string) => void) | null) => void;
-  onRegisterRawSender?: (sender: ((raw: string) => void) | null) => void;
+  onRegisterSender?: (sender: PromptSender | null) => void;
+  layout: 'hidden' | 'split' | 'full';
+  onMenuChange: (menu: ActiveMenu | null) => void;
+  onRegisterRawSender?: (sender: QuickSender | null) => void;
   onRegisterBufferReader?: (reader: (() => string) | null) => void;
   onOutputChunk?: (text: string) => void;
   onOpenCommandPalette?: () => void;
@@ -36,12 +42,15 @@ interface TerminalViewProps {
 }
 
 export function TerminalView({
+  cli,
   sessionId,
   reconnectKey,
   appearance,
   onStateChange,
   onDimensionsChange,
   onRegisterSender,
+  layout,
+  onMenuChange,
   onRegisterRawSender,
   onRegisterBufferReader,
   onOutputChunk,
@@ -52,8 +61,34 @@ export function TerminalView({
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  const syncSizeRef = useRef<(() => void) | null>(null);
+  // A hidden pane retains its old column count. Refit before paint on a tab/split change.
+  useLayoutEffect(() => {
+    const term = termRef.current;
+    if (layout === 'hidden' || !term) return;
+    const previousCols = term.cols;
+    syncSizeRef.current?.();
+    const element = term.element;
+    if (!element || previousCols === term.cols) return;
+    // xterm defers canvas resizing until IntersectionObserver resumes rendering.
+    // Suppress the old narrow frame while keeping the element measurable.
+    element.style.visibility = 'hidden';
+    const reveal = () => { element.style.visibility = ''; };
+    const rendered = term.onRender(() => {
+      rendered.dispose();
+      syncVisibleScrollArea(term);
+      reveal();
+    });
+    term.refresh(0, term.rows - 1);
+    const timeout = window.setTimeout(reveal, 200);
+    return () => {
+      rendered.dispose();
+      window.clearTimeout(timeout);
+      reveal();
+    };
+  }, [layout]);
   const searchRef = useRef<SearchAddon | null>(null);
+  const inputRef = useRef<((text: string) => boolean) | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -93,7 +128,17 @@ export function TerminalView({
     const container = containerRef.current;
     if (!container) return;
 
+    // Use the same click action for labeled OSC 8 links and plain web URLs.
+    const openWebLink = (_event: MouseEvent, uri: string) => {
+      window.open(uri, '_blank', 'noopener,noreferrer');
+    };
     const term = new Terminal({
+      linkHandler: {
+        allowNonHttpProtocols: false,
+        activate: openWebLink,
+        hover: (_event, uri) => { container.title = uri; },
+        leave: () => { container.removeAttribute('title'); },
+      },
       allowProposedApi: true,
       rescaleOverlappingGlyphs: true,
       windowsPty: { backend: 'conpty' },
@@ -103,7 +148,7 @@ export function TerminalView({
       fontFamily: appearance.fontFamily,
       theme: buildTerminalTheme(appearance),
       scrollback: 20000,
-      smoothScrollDuration: 120,
+      smoothScrollDuration: cli === 'agy' ? 0 : 120,
       scrollSensitivity: 1.5,
       fastScrollSensitivity: 5,
       scrollOnUserInput: true,
@@ -111,13 +156,10 @@ export function TerminalView({
     termRef.current = term;
 
     const fitAddon = new FitAddon();
-    fitRef.current = fitAddon;
     const searchAddon = new SearchAddon();
     searchRef.current = searchAddon;
     const unicode11Addon = new Unicode11Addon();
-    const webLinksAddon = new WebLinksAddon((_event, uri) => {
-      window.open(uri, '_blank', 'noopener,noreferrer');
-    });
+    const webLinksAddon = new WebLinksAddon(openWebLink);
 
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
@@ -154,20 +196,7 @@ export function TerminalView({
       loadCanvasFallback();
     }
 
-    const fitSafeDimensions = (): { cols: number; rows: number } | null => {
-      if (container.clientWidth < 20 || container.clientHeight < 20) return null;
-      fitAddon.fit();
-      const dims = fitAddon.proposeDimensions();
-      if (!dims) return null;
-      const cols = Math.max(PROTOCOL_LIMITS.COLS_MIN, dims.cols - 1);
-      const rows = Math.max(PROTOCOL_LIMITS.ROWS_MIN, dims.rows);
-      if (term.cols !== cols || term.rows !== rows) {
-        term.resize(cols, rows);
-      }
-      return { cols, rows };
-    };
-
-    fitSafeDimensions();
+    fitSafeDimensions(container, fitAddon, term);
     term.focus();
 
     // Intercept Ctrl+C (copy when selected), Ctrl+V (paste), Ctrl+F (Search), Ctrl+K (Palette), Alt+I / Ctrl+. (Composer)
@@ -248,31 +277,38 @@ export function TerminalView({
     let reconnectTimer: number | null = null;
     let reconnectAttempt = 0;
     let sessionExited = false;
+    let takenOver = false;
     let hasBeenReady = false;
     let skipNextReplay = false;
 
-    const encoder = new TextEncoder();
     const decoder = new TextDecoder('utf-8', { fatal: false });
-
-    const sendBinaryInput = (text: string) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return;
-      const bytes = encoder.encode(text);
-      const chunkSize = PROTOCOL_LIMITS.PASTE_CHUNK_BYTES;
-      let offset = 0;
-      while (offset < bytes.length) {
-        let end = Math.min(offset + chunkSize, bytes.length);
-        // Never slice through the middle of a multi-byte UTF-8 character
-        if (end < bytes.length) {
-          let back = 0;
-          while (end > offset && back < 3 && (bytes[end] & 0xc0) === 0x80) {
-            end--;
-            back++;
-          }
-        }
-        ws.send(bytes.slice(offset, end));
-        offset = end;
-      }
+    const sender = createTerminalSender(text => term.paste(text), cli, () => term.modes.bracketedPasteMode);
+    const sendBinaryInput = sender.input;
+    inputRef.current = sendBinaryInput;
+    const setController = (socket: WebSocket | null) => {
+      wsRef.current = socket;
+      sender.setController(socket);
     };
+
+    if (cli === 'agy') {
+      let lastPage = -Infinity;
+      term.attachCustomWheelEventHandler(event => {
+        if (event.ctrlKey || event.metaKey) return false;
+        const action = wheelAction(term.buffer.active, term.modes.mouseTrackingMode !== 'none', event.deltaY);
+        if (!action) return true;
+        event.preventDefault();
+        if (action === 'local') {
+          const rowHeight = container.clientHeight / term.rows;
+          const distance = event.deltaMode === 2 ? term.rows :
+            event.deltaMode === 1 ? Math.abs(event.deltaY) : Math.abs(event.deltaY) / rowHeight;
+          term.scrollLines(Math.sign(event.deltaY) * Math.max(1, Math.round(distance)));
+        } else if (event.timeStamp - lastPage >= 120) {
+          lastPage = event.timeStamp;
+          sendBinaryInput(action);
+        }
+        return false;
+      });
+    }
 
     const termDataDisp = term.onData((data) => {
       sendBinaryInput(data);
@@ -335,18 +371,29 @@ export function TerminalView({
     };
     container.addEventListener('mousedown', handleAltClickMouseDown, { capture: true });
 
-    onRegisterSender?.((promptText: string) => {
-      term.paste(promptText);
-      const pasteDelayMs = Math.min(120, 20 + Math.ceil(promptText.length / 80));
-      window.setTimeout(() => {
-        sendBinaryInput('\r');
-        term.focus();
-      }, pasteDelayMs);
+    onRegisterSender?.(async (promptText, saveCheckpoint) => {
+      const result = await sender.prompt(promptText, saveCheckpoint);
+      if (result === 'sent' && !disposed) term.focus();
+      return result;
     });
 
-    onRegisterRawSender?.((raw: string) => {
-      sendBinaryInput(raw);
-      term.focus();
+    let lastMenu: string | null = null;
+    let menuTimer: number | undefined;
+    function updateMenu() {
+      if (disposed || pendingBytes) return;
+      const screen = visibleTerminalText(term);
+      const menu = permissionMenu(screen);
+      const next = menu ? screen : null;
+      if (lastMenu === next) return;
+      lastMenu = next;
+      if (!menu) sender.resetAnswer();
+      onMenuChange(menu ? { ...menu, screen } : null);
+    }
+    onRegisterRawSender?.(async (raw, id, expected) => {
+      const result = await sender.quickReply(raw, id,
+        () => pendingBytes ? null : visibleTerminalText(term), expected);
+      if (!disposed && result === 'sent') term.focus();
+      return result;
     });
 
     onRegisterBufferReader?.(() => {
@@ -364,14 +411,19 @@ export function TerminalView({
     let lastSentCols = 0;
     let lastSentRows = 0;
 
-    const sendResize = (force = false) => {
-      const dims = fitSafeDimensions();
+    const sendResize = (serverGrid?: { cols: number; rows: number }) => {
+      if (serverGrid) {
+        lastSentCols = serverGrid.cols;
+        lastSentRows = serverGrid.rows;
+      }
+      const dims = fitSafeDimensions(container, fitAddon, term, serverGrid);
       if (!dims) return;
+      syncVisibleScrollArea(term);
       onDimensionsChange?.(dims.cols, dims.rows);
       if (
-        ws &&
+        ws && wsRef.current === ws &&
         ws.readyState === WebSocket.OPEN &&
-        (force || dims.cols !== lastSentCols || dims.rows !== lastSentRows)
+        (dims.cols !== lastSentCols || dims.rows !== lastSentRows)
       ) {
         lastSentCols = dims.cols;
         lastSentRows = dims.rows;
@@ -379,9 +431,11 @@ export function TerminalView({
       }
     };
 
+    syncSizeRef.current = () => sendResize();
+
     const resizeObserver = new ResizeObserver(() => {
       if (resizeTimer) window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(sendResize, 50);
+      resizeTimer = window.setTimeout(() => sendResize(), 50);
     });
     resizeObserver.observe(container);
 
@@ -413,14 +467,10 @@ export function TerminalView({
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(sessionId)}&ticket=${encodeURIComponent(ticket)}`;
         ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
         ws.binaryType = 'arraybuffer';
 
-        ws.onopen = () => {
-          sendResize(true);
-        };
-
         ws.onmessage = (ev) => {
+          if (disposed || ev.currentTarget !== ws) return;
           if (ev.data instanceof ArrayBuffer) {
             const chunk = new Uint8Array(ev.data);
             pendingBytes += chunk.byteLength;
@@ -441,6 +491,10 @@ export function TerminalView({
 
             term.write(chunk, () => {
               pendingBytes = Math.max(0, pendingBytes - chunk.byteLength);
+              if (!disposed && !pendingBytes) {
+                window.clearTimeout(menuTimer);
+                menuTimer = window.setTimeout(updateMenu, 80);
+              }
               if (clientPaused && pendingBytes <= PROTOCOL_LIMITS.CLIENT_LOW_WATER_BYTES) {
                 clientPaused = false;
                 if (ws && ws.readyState === WebSocket.OPEN) {
@@ -461,36 +515,37 @@ export function TerminalView({
                   reconnectAttempt = 0;
                   // After a reconnect the server replays the whole screen, which was already reported
                   skipNextReplay = isReconnect && msg.replayBytes > 0;
+                  term.options.windowsPty = { backend: 'conpty', buildNumber: msg.windowsBuild };
                   term.reset();
+                  if (lastMenu) onMenuChange(null);
+                  lastMenu = null;
                   pendingBytes = 0;
                   clientPaused = false;
-                  onStateChange(msg.state);
-                  {
-                    const dims = fitSafeDimensions();
-                    if (dims) {
-                      onDimensionsChange?.(dims.cols, dims.rows);
-                      if (
-                        (dims.cols !== msg.cols || dims.rows !== msg.rows) &&
-                        ws &&
-                        ws.readyState === WebSocket.OPEN
-                      ) {
-                        lastSentCols = dims.cols;
-                        lastSentRows = dims.rows;
-                        ws.send(JSON.stringify({ type: 'resize', cols: dims.cols, rows: dims.rows }));
-                      }
-                    }
+                  if (msg.state === 'running') {
+                    setController(ws);
                   }
+                  onStateChange(msg.state);
+                  sendResize(msg);
                   if (!isReconnect) term.focus();
                   break;
                 }
                 case 'status':
+                  if (msg.state !== 'running') {
+                    setController(null);
+                  }
                   onStateChange(msg.state);
                   break;
                 case 'exit':
+                  setController(null);
                   sessionExited = true;
                   onExit(msg.exitCode);
                   break;
                 case 'error':
+                  if (msg.code === 'TAKEN_OVER') {
+                    takenOver = true;
+                    setController(null);
+                    onTakenOver();
+                  }
                   onError(msg.message);
                   break;
               }
@@ -502,10 +557,13 @@ export function TerminalView({
 
         ws.onclose = (ev) => {
           if (disposed) return;
-          if (ev.code === WS_CLOSE_CODES.TAKEN_OVER) {
+          setController(null);
+          if (takenOver || ev.code === WS_CLOSE_CODES.TAKEN_OVER) {
             onTakenOver();
           } else if (shouldReconnect(ev.code, sessionExited)) {
             scheduleReconnect();
+          } else if (!sessionExited) {
+            onStateChange(ev.code === 1008 ? 'exited' : 'detached');
           }
         };
       } catch (err) {
@@ -520,6 +578,7 @@ export function TerminalView({
           scheduleReconnect();
           return;
         }
+        onStateChange('detached');
         onError(err instanceof Error ? err.message : String(err));
       }
     };
@@ -528,20 +587,23 @@ export function TerminalView({
 
     return () => {
       disposed = true;
+      setController(null);
       onRegisterSender?.(null);
+      window.clearTimeout(menuTimer);
+      if (lastMenu) onMenuChange(null);
       onRegisterRawSender?.(null);
       onRegisterBufferReader?.(null);
       if (resizeTimer) window.clearTimeout(resizeTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });
       resizeObserver.disconnect();
+      inputRef.current = null;
       termDataDisp.dispose();
       termSelDisp.dispose();
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         ws.close(1000, 'CLIENT_UNMOUNT');
       }
-      wsRef.current = null;
-      fitRef.current = null;
+      syncSizeRef.current = null;
       searchRef.current = null;
       termRef.current = null;
       try {
@@ -556,13 +618,11 @@ export function TerminalView({
       }
       term.dispose();
     };
-  }, [sessionId, reconnectKey]);
+  }, [sessionId, reconnectKey, cli]);
 
   // Live-update font & theme without reconnecting PTY
   useEffect(() => {
     const term = termRef.current;
-    const fitAddon = fitRef.current;
-    const container = containerRef.current;
     if (!term) return;
     term.options.fontFamily = appearance.fontFamily;
     term.options.fontSize = appearance.fontSize;
@@ -573,29 +633,11 @@ export function TerminalView({
     if (term.rows > 0) {
       term.refresh(0, term.rows - 1);
     }
-    if (fitAddon && container && container.clientWidth >= 20 && container.clientHeight >= 20) {
-      fitAddon.fit();
-      const ws = wsRef.current;
-      const dims = fitAddon.proposeDimensions();
-      if (dims) {
-        const cols = Math.max(PROTOCOL_LIMITS.COLS_MIN, dims.cols - 1);
-        const rows = Math.max(PROTOCOL_LIMITS.ROWS_MIN, dims.rows);
-        if (term.cols !== cols || term.rows !== rows) {
-          term.resize(cols, rows);
-        }
-        onDimensionsChange?.(cols, rows);
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols, rows }));
-        }
-      }
-    }
+    syncSizeRef.current?.();
   }, [appearance]);
 
   const sendCtrlC = () => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(new Uint8Array([0x03]));
-    }
+    inputRef.current?.('\x03');
     termRef.current?.focus();
   };
 
@@ -608,7 +650,10 @@ export function TerminalView({
   };
 
   return (
-    <div className="terminal-shell" style={{ background: appearance.background }}>
+    <div className="terminal-shell" style={{
+      background: appearance.background,
+      minHeight: 58 + PROTOCOL_LIMITS.ROWS_MIN * Math.ceil(appearance.fontSize * 1.35),
+    }}>
       <div className="terminal-toolbar">
         <div className="terminal-toolbar-group">
           <span
@@ -636,8 +681,16 @@ export function TerminalView({
             className="btn btn-icon-mini"
             title="Cuộn xuống cuối"
             onClick={() => {
-              termRef.current?.scrollToBottom();
-              termRef.current?.focus();
+              const term = termRef.current;
+              if (!term) return;
+              const key = bottomKey(cli, term.buffer.active);
+              if (key) inputRef.current?.(key);
+              else {
+                syncVisibleScrollArea(term);
+                term.scrollToBottom();
+              }
+              term.focus();
+              containerRef.current?.scrollIntoView({ block: 'nearest' });
             }}
           >
             <ArrowDownIcon size={12} />

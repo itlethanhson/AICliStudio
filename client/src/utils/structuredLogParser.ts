@@ -1,3 +1,5 @@
+import { readStructuredOutput, type OutputTail } from './structuredOutput';
+
 export type StructuredEventKind = 'user' | 'command' | 'file' | 'error' | 'success' | 'info';
 
 export interface StructuredLogCard {
@@ -8,19 +10,8 @@ export interface StructuredLogCard {
   timestamp: string;
 }
 
-const ANSI_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const ANSI_CSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const ANSI_ESC_RE = /\x1b[@-Z\\-_]/g;
-const CONTROL_CHARS_RE = /[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]/g;
-
 export function stripAnsi(raw: string): string {
-  return raw
-    .replace(ANSI_OSC_RE, '')
-    .replace(ANSI_CSI_RE, '')
-    .replace(ANSI_ESC_RE, '')
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(CONTROL_CHARS_RE, '');
+  return readStructuredOutput(raw).rows.join('\n');
 }
 
 export function classifyStructuredLine(line: string): StructuredEventKind {
@@ -97,25 +88,43 @@ export function appendUserPromptCard(
   return cards.length > maxCards ? cards.slice(cards.length - maxCards) : cards;
 }
 
+// Each immutable card list owns its continuation, including incomplete ANSI tokens.
+// A new prompt or cleared tab starts a fresh stream and cannot be overwritten by cursor-up.
+const outputTails = new WeakMap<StructuredLogCard[], OutputTail>();
+const boxNoise = /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬▀▄█▌▐░▒▓•·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+$/;
+
+function visibleLines(rows: string[]) {
+  return rows
+    .map(line => line.replace(/^[│┃║]\s?/, '').replace(/\s?[│┃║]$/, '').trimEnd())
+    .filter(line => line.length > 0 && !boxNoise.test(line));
+}
+
 export function appendStructuredChunk(
   prevCards: StructuredLogCard[],
   rawChunk: string,
   nextIdRef: { current: number },
   maxCards = 1000
 ): StructuredLogCard[] {
-  const clean = stripAnsi(rawChunk);
-  const boxNoiseRe = /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬▀▄█▌▐░▒▓•·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+$/;
-  const rawLines = clean
-    .split('\n')
-    .map((l) => l.replace(/^[│┃║]\s?/, '').replace(/\s?[│┃║]$/, '').trimEnd())
-    .filter((l) => {
-      const t = l.trim();
-      return t.length > 0 && !boxNoiseRe.test(t);
-    });
-
-  if (rawLines.length === 0) return prevCards;
+  const previous = outputTails.get(prevCards);
+  const { rows, tail } = readStructuredOutput(rawChunk, previous);
+  const before = visibleLines(previous?.rows ?? []);
+  const after = visibleLines(rows);
+  let common = 0;
+  while (common < before.length && before[common] === after[common]) common++;
 
   const cards = [...prevCards];
+  let remove = before.length - common;
+  while (remove > 0 && cards.length) {
+    const last = cards.at(-1)!;
+    if (last.kind === 'user') break;
+    if (last.lines.length > remove) {
+      cards[cards.length - 1] = { ...last, lines: last.lines.slice(0, -remove) };
+      break;
+    }
+    remove -= last.lines.length;
+    cards.pop();
+  }
+  const rawLines = after.slice(common);
   const now = new Date().toLocaleTimeString('vi-VN', { hour12: false });
 
   for (const line of rawLines) {
@@ -139,8 +148,7 @@ export function appendStructuredChunk(
     }
   }
 
-  if (cards.length > maxCards) {
-    return cards.slice(cards.length - maxCards);
-  }
-  return cards;
+  const result = cards.length > maxCards ? cards.slice(-maxCards) : cards;
+  outputTails.set(result, tail);
+  return result;
 }

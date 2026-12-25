@@ -17,15 +17,17 @@ const LOCK_FILE = path.join(RUN_DIR, 'server.lock');
 export class ProcessRegistry {
   private entries: RegisteredProcess[] = [];
 
-  constructor() {
-    fs.mkdirSync(RUN_DIR, { recursive: true });
+  private readonly pending = new Map<string, symbol>();
+
+  constructor(private readonly file = REGISTRY_FILE) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     this.load();
   }
 
   private load(): void {
     try {
-      if (fs.existsSync(REGISTRY_FILE)) {
-        const parsed = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+      if (fs.existsSync(this.file)) {
+        const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
         this.entries = Array.isArray(parsed) ? parsed : [];
       }
     } catch {
@@ -35,7 +37,7 @@ export class ProcessRegistry {
 
   private save(): void {
     try {
-      fs.writeFileSync(REGISTRY_FILE, JSON.stringify(this.entries, null, 2), 'utf8');
+      fs.writeFileSync(this.file, JSON.stringify(this.entries, null, 2), 'utf8');
     } catch (err) {
       logger.warn('Failed to persist process registry', { error: String(err) });
     }
@@ -67,8 +69,12 @@ export class ProcessRegistry {
     }
   }
 
-  register(sessionId: string, childPid: number): void {
-    const childStartTime = getWindowsProcessStartTime(childPid);
+  async register(sessionId: string, childPid: number): Promise<void> {
+    const request = Symbol();
+    this.pending.set(sessionId, request);
+    const childStartTime = await getWindowsProcessStartTime(childPid);
+    if (this.pending.get(sessionId) !== request) return;
+    this.pending.delete(sessionId);
     if (!childStartTime) return;
     this.entries = this.entries.filter((e) => e.sessionId !== sessionId);
     this.entries.push({
@@ -81,6 +87,7 @@ export class ProcessRegistry {
   }
 
   unregister(sessionId: string): void {
+    this.pending.delete(sessionId);
     const next = this.entries.filter((e) => e.sessionId !== sessionId);
     if (next.length !== this.entries.length) {
       this.entries = next;
@@ -88,19 +95,21 @@ export class ProcessRegistry {
     }
   }
 
-  sweepOrphans(): number {
+  async sweepOrphans(): Promise<number> {
     let killed = 0;
     const remaining: RegisteredProcess[] = [];
     for (const entry of this.entries) {
       if (entry.serverPid !== process.pid && !isProcessAlive(entry.serverPid)) {
-        const currentStartTime = getWindowsProcessStartTime(entry.childPid);
+        const currentStartTime = await getWindowsProcessStartTime(entry.childPid);
         if (currentStartTime && currentStartTime === entry.childStartTime) {
           logger.warn('Killing orphaned child process tree', {
             sessionId: entry.sessionId,
             childPid: entry.childPid,
           });
-          killWindowsProcessTree(entry.childPid);
-          killed++;
+          if (await killWindowsProcessTree(entry.childPid)) killed++;
+          else if (isProcessAlive(entry.childPid)) remaining.push(entry);
+        } else if (!currentStartTime && isProcessAlive(entry.childPid)) {
+          remaining.push(entry);
         }
         continue;
       }

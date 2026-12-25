@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CliId } from '@aiclistudio/shared';
+import { randomUUID } from 'node:crypto';
+import { permissionMenu, type CliId } from '@aiclistudio/shared';
 import { APP_DATA_DIR, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
 import type { PtySessionInfo, PtySessionManager } from '../pty/PtySessionManager.js';
@@ -79,18 +80,8 @@ export function stripAnsiForTelegram(raw: string): string {
 }
 
 export function detectPromptKind(cleanText: string): PermissionPromptKind | null {
-  const tail = cleanText.slice(-500);
-  if (!tail.trim()) return null;
-  if (/❯\s*1\.\s*Yes\b/i.test(tail) || /\b1\.\s*Yes\b[\s\S]{0,120}\b2\.\s*No\b/i.test(tail)) {
-    return 'numbered';
-  }
-  if (
-    /\((?:y\/n|yes\/no)\)|\[(?:y\/n|Y\/n|y\/N)\]/i.test(tail) ||
-    /\b(?:Allow once|Allow always|Do you want to proceed|Do you want to run|Proceed\?|Continue\?|Approve\?)/i.test(tail)
-  ) {
-    return 'yn';
-  }
-  return null;
+  const menu = permissionMenu(cleanText);
+  return menu && menu.kind !== 'unknown' ? menu.kind : null;
 }
 
 export function detectPermissionPrompt(cleanText: string): boolean {
@@ -145,6 +136,7 @@ interface TelegramUpdate {
   update_id: number;
   message?: {
     message_id: number;
+    reply_to_message?: { message_id: number };
     chat?: { id: number | string };
     text?: string;
   };
@@ -170,8 +162,10 @@ export class TelegramBridgeService {
   private unsubExit: (() => void) | null = null;
 
   private readonly outputBuffers = new Map<string, string>();
-  private readonly lastPromptNotifyAt = new Map<string, number>();
-  private readonly sessionPromptKind = new Map<string, PermissionPromptKind>();
+  private readonly permissionTimers = new Map<string, NodeJS.Timeout>();
+  private readonly requests = new Map<string, {
+    token: string; screen: string; revision: number; messageId?: number; consumed: boolean;
+  }>();
   private readonly awaitingReplySessions = new Set<string>();
   private readonly pendingReplyChunks = new Map<string, string>();
   private readonly idleReplyTimers = new Map<string, NodeJS.Timeout>();
@@ -314,6 +308,9 @@ export class TelegramBridgeService {
 
   stop(): void {
     this.running = false;
+    for (const timer of this.permissionTimers.values()) clearTimeout(timer);
+    this.permissionTimers.clear();
+    this.requests.clear();
     if (this.pollAbort) {
       this.pollAbort.abort();
       this.pollAbort = null;
@@ -341,6 +338,7 @@ export class TelegramBridgeService {
 
   private attachSessionHooks(): void {
     this.unsubData = this.sessions.onSessionData((info, raw) => {
+      if (this.running && this.config.notifyOnPermission) this.schedulePermission(info);
       const clean = stripAnsiForTelegram(raw);
       if (!clean) return;
       const prev = this.outputBuffers.get(info.sessionId) ?? '';
@@ -353,23 +351,6 @@ export class TelegramBridgeService {
         this.scheduleIdleReplyFlush(info);
       }
 
-      if (!this.running || !this.config.notifyOnPermission) return;
-
-      const kind = detectPromptKind(combined);
-      if (kind) {
-        const now = Date.now();
-        const last = this.lastPromptNotifyAt.get(info.sessionId) ?? 0;
-        if (now - last < 8000) return;
-        this.lastPromptNotifyAt.set(info.sessionId, now);
-        this.sessionPromptKind.set(info.sessionId, kind);
-        this.lastPromptedSessionId = info.sessionId;
-        this.clearIdleReplyTimer(info.sessionId);
-        this.pendingReplyChunks.delete(info.sessionId);
-        const snippet = combined.trim().slice(-500);
-        void this.sendPermissionAlert(info, snippet, kind).catch((err) => {
-          this.lastError = err instanceof Error ? err.message : String(err);
-        });
-      }
     });
 
     this.unsubExit = this.sessions.onSessionExit((info, exitCode) => {
@@ -377,8 +358,9 @@ export class TelegramBridgeService {
       this.awaitingReplySessions.delete(info.sessionId);
       this.pendingReplyChunks.delete(info.sessionId);
       this.outputBuffers.delete(info.sessionId);
-      this.lastPromptNotifyAt.delete(info.sessionId);
-      this.sessionPromptKind.delete(info.sessionId);
+      clearTimeout(this.permissionTimers.get(info.sessionId));
+      this.permissionTimers.delete(info.sessionId);
+      this.requests.delete(info.sessionId);
       if (this.selectedSessionId === info.sessionId) this.selectedSessionId = null;
       if (this.lastPromptedSessionId === info.sessionId) this.lastPromptedSessionId = null;
       if (!this.running || !this.config.notifyOnComplete) return;
@@ -658,42 +640,11 @@ export class TelegramBridgeService {
         return;
       }
 
-      if (
-        action === 'ay' ||
-        action === 'dn' ||
-        action === 'a1' ||
-        action === 'd2' ||
-        action === 'approve' ||
-        action === 'deny' ||
-        action === 'approve_num' ||
-        action === 'deny_num'
-      ) {
-        const answer =
-          action === 'a1' || action === 'approve_num'
-            ? '1'
-            : action === 'd2' || action === 'deny_num'
-              ? '2'
-              : action === 'ay' || action === 'approve'
-                ? 'y'
-                : 'n';
-        const target = arg1 ? this.resolveSessionByPrefix(arg1) : this.resolveTargetSession(undefined, false);
-        if (!target) {
-          await this.answerCallback(
-            cb.id,
-            arg1 ? 'Phiên này đã kết thúc hoặc mã không hợp lệ' : 'Hãy chọn tab (/tabs) trước khi xác nhận'
-          );
-          return;
-        }
-        const sent = this.sendInputToTargetSession(target.sessionId, `${answer}\r`);
-        await this.answerCallback(
-          cb.id,
-          sent ? `Đã gửi "${answer}" vào terminal` : 'Không tìm thấy phiên đang chạy'
-        );
-        if (sent) {
-          await this.sendTelegramMessage(
-            `⌨️ Đã gửi <code>${answer}</code> tới <b>${sent.cli.toUpperCase()}</b> (<code>${sent.sessionId.slice(0, 8)}</code>)`
-          ).catch(() => {});
-        }
+      if (action === 'once' || action === 'reject') {
+        const result = this.answerPermission(messageId, action === 'once', arg1);
+        await this.answerCallback(cb.id, result);
+      } else if (['ay', 'dn', 'a1', 'd2', 'approve', 'deny', 'approve_num', 'deny_num'].includes(action)) {
+        await this.answerCallback(cb.id, 'Nút cũ đã hết hạn. Hãy kiểm tra TUI.');
       }
       return;
     }
@@ -812,8 +763,7 @@ export class TelegramBridgeService {
       lower === 'yes' ||
       lower === 'n' ||
       lower === 'no' ||
-      lower === '1' ||
-      lower === '2' ||
+      /^[1-9]$/.test(lower) ||
       text === '✅ Đồng ý' ||
       text === '❌ Từ chối' ||
       text === '✅ Đồng ý (y)' ||
@@ -821,41 +771,21 @@ export class TelegramBridgeService {
       text === '✅ Chọn 1' ||
       text === '❌ Chọn 2'
     ) {
-      const target = this.resolveTargetSession(undefined, false);
-      if (!target) {
-        const activeCount = this.sessions
-          .listSessions()
-          .filter((s) => s.state === 'running' || s.state === 'detached').length;
-        await this.sendTelegramMessage(
-          activeCount > 1
-            ? '⚠️ Đang có nhiều phiên CLI chạy cùng lúc. Hãy gõ <code>/tabs</code> và chọn phiên đích trước khi gửi lệnh xác nhận.'
-            : '⚠️ Không có phiên CLI nào đang chạy để nhận lệnh.'
-        );
-        return;
-      }
-      let replyChar = 'y';
-      if (text === '✅ Đồng ý' || text === '❌ Từ chối') {
-        const isApprove = text === '✅ Đồng ý';
-        const kind = this.sessionPromptKind.get(target.sessionId);
-        replyChar = kind === 'numbered' ? (isApprove ? '1' : '2') : isApprove ? 'y' : 'n';
-      } else if (text === '✅ Đồng ý (y)') {
-        replyChar = 'y';
-      } else if (text === '❌ Từ chối (n)') {
-        replyChar = 'n';
-      } else if (text === '✅ Chọn 1') {
-        replyChar = '1';
-      } else if (text === '❌ Chọn 2') {
-        replyChar = '2';
-      } else {
-        replyChar = lower === '1' || lower === '2' ? lower : lower.startsWith('y') ? 'y' : 'n';
-      }
-      const sent = this.sendInputToTargetSession(target.sessionId, `${replyChar}\r`);
-      await this.sendTelegramMessage(
-        sent ? `⌨️ Đã gửi <code>${replyChar}</code> tới <b>${sent.cli.toUpperCase()}</b>.` : '⚠️ Không có phiên CLI nào đang chạy.'
-      );
+      const approve = lower === 'y' || lower === 'yes' || text.startsWith('✅ Đồng ý');
+      const numbered = /^[1-9]$/.test(text) || text.includes('Chọn');
+      const result = numbered ? 'Hãy chọn số trực tiếp trong TUI.'
+        : this.answerPermission(msg.reply_to_message?.message_id, approve);
+      await this.sendTelegramMessage(result);
       return;
     }
 
+    if (lower.startsWith('/send ') || !text.startsWith('/')) {
+      const target = this.resolveTargetSession();
+      if (target && this.requests.has(target.sessionId)) {
+        await this.sendTelegramMessage('Hãy dùng nút trong tin xin quyền hoặc kiểm tra trực tiếp trong TUI.');
+        return;
+      }
+    }
     if (lower.startsWith('/send ')) {
       const payload = text.slice('/send '.length);
       if (payload) {
@@ -1034,8 +964,9 @@ export class TelegramBridgeService {
   private sendInputToTargetSession(preferredSessionId: string | undefined, text: string): PtySessionInfo | null {
     const target = this.resolveTargetSession(preferredSessionId);
     if (!target) return null;
+    if (text !== '\x03' && this.requests.has(target.sessionId)) return null;
+    if (!target.writeInput(Buffer.from(text, 'utf8'))) return null;
     this.armReplyWatcher(target.sessionId);
-    target.writeInput(Buffer.from(text, 'utf8'));
     return target.info();
   }
 
@@ -1074,36 +1005,77 @@ export class TelegramBridgeService {
     this.idleReplyTimers.set(info.sessionId, timer);
   }
 
-  private async sendPermissionAlert(
-    info: PtySessionInfo,
-    snippet: string,
-    kind: PermissionPromptKind
-  ): Promise<void> {
+  private schedulePermission(info: PtySessionInfo): void {
+    const id = info.sessionId;
+    clearTimeout(this.permissionTimers.get(id));
+    this.permissionTimers.set(id, setTimeout(() => {
+      this.permissionTimers.delete(id);
+      void this.refreshPermission(info).catch(err => {
+        this.lastError = err instanceof Error ? err.message : String(err);
+      });
+    }, 150));
+  }
+
+  private async refreshPermission(info: PtySessionInfo): Promise<void> {
+    const id = info.sessionId;
+    const session = this.sessions.getSession(id);
+    if (!this.running || !session || !['running', 'detached'].includes(session.state)) return;
+    const screen = session.visibleScreen();
+    if (screen === null) return this.schedulePermission(info);
+    const current = this.requests.get(id);
+    if (current?.screen === screen) return;
+    this.requests.delete(id);
+    const menu = permissionMenu(screen);
+    if (!menu) return;
+
+    const request = {
+      token: randomUUID(), screen, revision: session.inputRevision, consumed: false,
+      messageId: undefined as number | undefined,
+    };
+    this.requests.set(id, request);
+    this.lastPromptedSessionId = id;
+    this.clearIdleReplyTimer(id);
+    this.pendingReplyChunks.delete(id);
     const project = path.basename(info.workspaceRoot) || info.workspaceRoot;
-    const shortId = info.sessionId.slice(0, 8);
-    const text =
-      `🔐 <b>${info.cli.toUpperCase()} đang xin quyền</b> (${this.escapeHtml(project)})\n` +
-      `<pre>${this.escapeHtml(snippet)}</pre>`;
+    const text = `🔐 <b>${info.cli.toUpperCase()} đang xin quyền</b> (${this.escapeHtml(project)})\n` +
+      `<pre>${this.escapeHtml(screen.slice(-500))}</pre>`;
+    try {
+      if (menu.kind === 'unknown') {
+        // Do not forward the contents of an unrecognized menu.
+        await this.sendTelegramMessage(`⚠️ ${this.escapeHtml(project)} · Chưa rõ lựa chọn. Hãy kiểm tra trực tiếp trong TUI.`);
+        return;
+      }
+      const sent = await this.callTelegram<{ message_id: number }>('sendMessage', {
+        chat_id: this.config.chatId, text, parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [[
+          { text: '✅ Đồng ý một lần', callback_data: 'once:' + request.token },
+          { text: '❌ Từ chối', callback_data: 'reject:' + request.token },
+        ]] },
+      });
+      request.messageId = sent.message_id;
+    } catch (error) {
+      if (this.requests.get(id) === request) this.requests.delete(id);
+      throw error;
+    }
+  }
 
-    const buttons =
-      kind === 'numbered'
-        ? [
-            { text: '✅ Chọn 1 (Yes)', callback_data: `a1:${shortId}` },
-            { text: '❌ Chọn 2 (No)', callback_data: `d2:${shortId}` },
-          ]
-        : [
-            { text: '✅ Đồng ý (y)', callback_data: `ay:${shortId}` },
-            { text: '❌ Từ chối (n)', callback_data: `dn:${shortId}` },
-          ];
-
-    await this.callTelegram('sendMessage', {
-      chat_id: this.config.chatId,
-      text,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [buttons],
-      },
-    });
+  private answerPermission(messageId: number | undefined, approve: boolean, token?: string): string {
+    if (!messageId) return 'Hãy trả lời đúng tin xin quyền hoặc bấm nút trong tin đó.';
+    const stale = 'Yêu cầu đã đổi hoặc hết hạn. Hãy kiểm tra trực tiếp trong TUI.';
+    const entry = [...this.requests].find(([, r]) => r.messageId === messageId);
+    if (!entry) return stale;
+    const [id, request] = entry;
+    if (request.consumed || (token !== undefined && request.token !== token)) return stale;
+    const session = this.sessions.getSession(id);
+    if (!session || !['running', 'detached'].includes(session.state) ||
+        session.inputRevision !== request.revision || session.visibleScreen() !== request.screen) return stale;
+    const menu = permissionMenu(request.screen);
+    const key = approve ? menu?.approve : menu?.deny;
+    if (!key) return stale;
+    request.consumed = true;
+    if (!session.writeInput(Buffer.from(key))) return stale;
+    this.armReplyWatcher(id);
+    return approve ? 'Đã gửi phím đồng ý một lần.' : 'Đã gửi phím từ chối.';
   }
 
   private buildQuickReplyKeyboard() {

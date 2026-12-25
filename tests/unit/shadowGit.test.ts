@@ -127,3 +127,18 @@ describe('ShadowGitService (/undo)', () => {
     expect(fs.readFileSync(path.join(realWs, '.env'), 'utf8')).toBe('SECRET=1\n');
   });
 });
+
+it('serializes simultaneous checkpoints from two tabs in a new workspace', async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'studio-tabs-')));
+  const guard = new WorkspaceGuard([root]);
+  try {
+    fs.writeFileSync(path.join(root, 'file.txt'), 'before');
+    const results = await Promise.all([createCheckpoint(root, guard, 'first'), createCheckpoint(root, guard, 'second')]);
+    expect(results.map(result => result.created)).toEqual([true, false]);
+    expect(results[1].status.latestLabel).toBe('first');
+  } finally {
+    const hash = crypto.createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 16);
+    fs.rmSync(path.join(APP_DATA_DIR, 'checkpoints', hash), { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

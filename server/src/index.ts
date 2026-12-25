@@ -33,12 +33,13 @@ async function startServer(): Promise<void> {
     process.exit(1);
   }
 
-  const swept = registry.sweepOrphans();
+  const swept = await registry.sweepOrphans();
   if (swept > 0) {
     console.log(`[AICliStudio] Swept ${swept} orphaned child process(es) from previous run.`);
   }
 
-  const auth = new AuthService(config.port);
+  const viteDev = process.argv.includes('--vite-dev');
+  const auth = new AuthService(config.port, undefined, viteDev);
   const guard = new WorkspaceGuard(config.allowedRoots);
   const sessions = new PtySessionManager(registry, 4);
   sessions.registerAdapter(new CodexAdapter(config));
@@ -61,13 +62,15 @@ async function startServer(): Promise<void> {
     shuttingDown = true;
     logger.info('Shutting down server', { reason });
     telegramBridge.dispose();
-    sessions.killAll();
+    const stopped = sessions.killAll();
     wsGateway.close();
-    registry.releaseServerLock();
-    server.close(() => {
+    const closed = new Promise<void>(resolve => server.close(() => resolve()));
+    const finish = () => {
+      registry.releaseServerLock();
       process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 2000).unref();
+    };
+    void Promise.all([stopped, closed]).then(finish);
+    setTimeout(finish, 5000).unref();
   };
 
   app.use('/api', createApiRouter({
@@ -94,13 +97,14 @@ async function startServer(): Promise<void> {
   });
 
   server.listen(config.port, config.host, () => {
-    const url = `http://${config.host}:${config.port}/#token=${auth.sessionToken}`;
+    const clientOrigin = viteDev ? 'http://127.0.0.1:5173' : `http://${config.host}:${config.port}`;
+    const url = `${clientOrigin}/#token=${auth.sessionToken}`;
     console.log(`\n========================================`);
     console.log(`AICliStudio Server running!`);
     console.log(`Open URL: ${url}`);
     console.log(`========================================\n`);
 
-    if (config.autoOpenBrowser && fs.existsSync(clientDistDir) && process.env.AICLI_NO_OPEN !== '1') {
+    if (!viteDev && config.autoOpenBrowser && fs.existsSync(clientDistDir) && process.env.AICLI_NO_OPEN !== '1') {
       // rundll32.exe is a GUI-subsystem binary, so it opens the browser without flashing a cmd.exe console window
       spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
         detached: true,

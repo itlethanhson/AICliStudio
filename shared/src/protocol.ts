@@ -10,6 +10,40 @@ export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh';
 
 export type SessionState = 'starting' | 'running' | 'detached' | 'closing' | 'exited';
 
+export interface CliQuotaWindow {
+  key: 'five_hour' | 'seven_day';
+  /** null once the window has reset and no newer number has been reported. */
+  usedPercentage: number | null;
+  resetsAt: string;
+  capturedAt: string;
+}
+
+export interface CliTokenTotals {
+  messages: number;
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+}
+
+export interface CliModelUsage extends CliTokenTotals {
+  model: string;
+}
+
+export interface CliPlan {
+  loggedIn: boolean;
+  authMethod: string | null;
+  email: string | null;
+  subscriptionType: string | null;
+}
+
+export interface CliUsageView {
+  plan: CliPlan | null;
+  quota: CliQuotaWindow[];
+  today: CliModelUsage[];
+  last7Days: CliModelUsage[];
+}
+
 export type ClientMsg =
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'flow'; action: 'pause' | 'resume' }
@@ -24,6 +58,8 @@ export type ServerMsg =
       cols: number;
       rows: number;
       replayBytes: number;
+      /** Windows build hosting ConPTY; xterm needs it to match how that build wraps and resizes. */
+      windowsBuild?: number;
     }
   | { type: 'status'; state: SessionState }
   | { type: 'exit'; exitCode: number | null; signal?: string | null }
@@ -139,3 +175,5 @@ export function normalizeWorkspacePath(raw: string): string {
 
   return value;
 }
+
+export * from './permissionMenu.js';

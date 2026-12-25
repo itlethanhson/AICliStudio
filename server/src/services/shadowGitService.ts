@@ -108,44 +108,55 @@ async function ensureShadowRepo(workspaceRoot: string, guard: WorkspaceGuard): P
   return { gitDir, workTree };
 }
 
-export async function getCheckpointStatus(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointStatus> {
+// Every operation uses the same index, including status and first-time setup.
+const workspaceQueues = new Map<string, Promise<void>>();
+
+function serialized<Args extends unknown[], Result>(
+  operation: (root: string, guard: WorkspaceGuard, ...args: Args) => Promise<Result>
+) {
+  return async (root: string, guard: WorkspaceGuard, ...args: Args): Promise<Result> => {
+    const check = guard.validateWorkspaceRoot(root);
+    if (!check.ok) throw new Error(check.reason);
+    const key = getShadowPaths(check.realPath).gitDir;
+    const previous = workspaceQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => operation(check.realPath, guard, ...args));
+    const tail = result.then(() => {}, () => {});
+    workspaceQueues.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (workspaceQueues.get(key) === tail) workspaceQueues.delete(key);
+    }
+  };
+}
+
+async function getCheckpointStatusUnlocked(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointStatus> {
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
 
-  let count = 0;
-  let latestLabel: string | null = null;
-  let latestAt: string | null = null;
-
-  try {
-    const countStr = await runShadowGit(gitDir, workTree, ['rev-list', '--count', 'HEAD']);
-    count = Number.parseInt(countStr.trim(), 10) || 0;
-    if (count > 0) {
-      const logLine = await runShadowGit(gitDir, workTree, ['log', '-1', '--format=%s%x09%cI']);
-      const [msg, iso] = logLine.trim().split('\t');
-      latestLabel = msg || null;
-      latestAt = iso || null;
-    }
-  } catch {
-    count = 0;
+  // Porcelain v2 distinguishes an unborn branch from a failed Git command.
+  const output = await runShadowGit(gitDir, workTree, ['status', '--porcelain=v2', '--branch', '-z']);
+  const records = output.split('\0');
+  const dirty = records.some(record => record.length > 0 && !record.startsWith('# '));
+  if (records.includes('# branch.oid (initial)')) {
+    return { count: 0, dirty, latestLabel: null, latestAt: null };
   }
 
-  let dirty = false;
-  try {
-    const statusOut = await runShadowGit(gitDir, workTree, ['status', '--porcelain']);
-    dirty = statusOut.trim().length > 0;
-  } catch {
-    dirty = false;
-  }
-
+  const [countText, logLine] = await Promise.all([
+    runShadowGit(gitDir, workTree, ['rev-list', '--count', 'HEAD']),
+    runShadowGit(gitDir, workTree, ['log', '-1', '--format=%s%x09%cI']),
+  ]);
+  const count = Number.parseInt(countText, 10);
+  const [latestLabel, latestAt] = logLine.trim().split('\t');
   return { count, dirty, latestLabel, latestAt };
 }
 
-export async function createCheckpoint(
+async function createCheckpointUnlocked(
   workspaceRoot: string,
   guard: WorkspaceGuard,
   label?: string
 ): Promise<CheckpointCreateResult> {
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
-  const current = await getCheckpointStatus(workTree, guard);
+  const current = await getCheckpointStatusUnlocked(workTree, guard);
 
   if (current.count > 0 && !current.dirty) {
     return { created: false, status: current };
@@ -164,7 +175,7 @@ export async function createCheckpoint(
     await runShadowGit(gitDir, workTree, ['commit', '-m', safeLabel]);
   }
 
-  const nextStatus = await getCheckpointStatus(workTree, guard);
+  const nextStatus = await getCheckpointStatusUnlocked(workTree, guard);
   return { created: true, status: nextStatus };
 }
 
@@ -179,9 +190,12 @@ const MAX_BACKUP_REFS = 20;
  */
 async function backupWorkingTree(gitDir: string, workTree: string, label: string): Promise<string> {
   await runShadowGit(gitDir, workTree, ['add', '-A']);
-  const tree = (await runShadowGit(gitDir, workTree, ['write-tree'])).trim();
-  const head = (await runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD'])).trim();
-  const headTree = (await runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD^{tree}'])).trim();
+  const [treeText, revisions] = await Promise.all([
+    runShadowGit(gitDir, workTree, ['write-tree']),
+    runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD', 'HEAD^{tree}']),
+  ]);
+  const tree = treeText.trim();
+  const [head, headTree] = revisions.trim().split(/\r?\n/);
   const commit =
     tree === headTree
       ? head
@@ -204,9 +218,9 @@ async function backupWorkingTree(gitDir: string, workTree: string, label: string
   return commit;
 }
 
-export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointUndoResult> {
+async function undoCheckpointUnlocked(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointUndoResult> {
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
-  const before = await getCheckpointStatus(workTree, guard);
+  const before = await getCheckpointStatusUnlocked(workTree, guard);
 
   if (before.count === 0) {
     return { restored: false, mode: 'none', restoredLabel: null, status: before };
@@ -215,7 +229,7 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
   if (before.dirty) {
     await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi Undo');
     await runShadowGit(gitDir, workTree, ['read-tree', '--reset', '-u', 'HEAD']);
-    const after = await getCheckpointStatus(workTree, guard);
+    const after = await getCheckpointStatusUnlocked(workTree, guard);
     return {
       restored: true,
       mode: 'working-tree',
@@ -227,7 +241,7 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
   if (before.count >= 2) {
     await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi Undo');
     await runShadowGit(gitDir, workTree, ['reset', '--hard', 'HEAD~1']);
-    const after = await getCheckpointStatus(workTree, guard);
+    const after = await getCheckpointStatusUnlocked(workTree, guard);
     return {
       restored: true,
       mode: 'previous-commit',
@@ -241,13 +255,13 @@ export async function undoCheckpoint(workspaceRoot: string, guard: WorkspaceGuar
 
 const VALID_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
-export async function listCheckpointTimeline(
+async function listCheckpointTimelineUnlocked(
   workspaceRoot: string,
   guard: WorkspaceGuard,
   limit = 40
 ): Promise<CheckpointTimelineResult> {
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
-  const status = await getCheckpointStatus(workTree, guard);
+  const status = await getCheckpointStatusUnlocked(workTree, guard);
   if (status.count === 0) {
     return { status, entries: [] };
   }
@@ -288,7 +302,7 @@ export async function listCheckpointTimeline(
   return { status, entries };
 }
 
-export async function getCheckpointCommitDiff(
+async function getCheckpointCommitDiffUnlocked(
   workspaceRoot: string,
   guard: WorkspaceGuard,
   hash: string
@@ -298,17 +312,12 @@ export async function getCheckpointCommitDiff(
   }
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
   const resolved = (await runShadowGit(gitDir, workTree, ['rev-parse', '--verify', `${hash}^{commit}`])).trim();
-  const metaRaw = (await runShadowGit(gitDir, workTree, ['log', '-1', '--format=%h%x09%s%x09%cI', resolved])).trim();
-  const [shortHash, label, createdAt] = metaRaw.split('\t');
-
-  const filesRaw = await runShadowGit(gitDir, workTree, [
-    'diff-tree',
-    '--root',
-    '--no-commit-id',
-    '--name-status',
-    '-r',
-    resolved,
+  const [metaRaw, filesRaw, fullPatch] = await Promise.all([
+    runShadowGit(gitDir, workTree, ['log', '-1', '--format=%h%x09%s%x09%cI', resolved]),
+    runShadowGit(gitDir, workTree, ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', resolved]),
+    runShadowGit(gitDir, workTree, ['show', '--root', '--format=', '--no-color', resolved]),
   ]);
+  const [shortHash, label, createdAt] = metaRaw.trim().split('\t');
   const files = filesRaw
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -318,7 +327,7 @@ export async function getCheckpointCommitDiff(
       return { status: st || 'M', path: rest.join(' ') };
     });
 
-  let patch = await runShadowGit(gitDir, workTree, ['show', '--root', '--format=', '--no-color', resolved]);
+  let patch = fullPatch;
   if (patch.length > 64_000) {
     patch = `${patch.slice(0, 64_000)}\n\n... (Diff đã được rút gọn ở 64 KB)`;
   }
@@ -333,7 +342,7 @@ export async function getCheckpointCommitDiff(
   };
 }
 
-export async function restoreCheckpointByHash(
+async function restoreCheckpointByHashUnlocked(
   workspaceRoot: string,
   guard: WorkspaceGuard,
   hash: string
@@ -348,7 +357,7 @@ export async function restoreCheckpointByHash(
   await backupWorkingTree(gitDir, workTree, 'Sao lưu tự động trước khi khôi phục');
   await runShadowGit(gitDir, workTree, ['read-tree', '--reset', '-u', resolved]);
 
-  const status = await getCheckpointStatus(workTree, guard);
+  const status = await getCheckpointStatusUnlocked(workTree, guard);
   return {
     restored: true,
     restoredHash: resolved,
@@ -356,3 +365,10 @@ export async function restoreCheckpointByHash(
     status,
   };
 }
+
+export const getCheckpointStatus = serialized(getCheckpointStatusUnlocked);
+export const createCheckpoint = serialized(createCheckpointUnlocked);
+export const undoCheckpoint = serialized(undoCheckpointUnlocked);
+export const listCheckpointTimeline = serialized(listCheckpointTimelineUnlocked);
+export const getCheckpointCommitDiff = serialized(getCheckpointCommitDiffUnlocked);
+export const restoreCheckpointByHash = serialized(restoreCheckpointByHashUnlocked);

@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import type { CliQuotaWindow, CliUsageView, CliPlan } from '@aiclistudio/shared';
+import { getTokenUsage, type UsageEntry } from './tokenUsageService.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,43 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
-const DAY_MS = 24 * 60 * 60 * 1000;
-const PLAN_TTL_MS = 5 * 60 * 1000;
+const PLAN_TTL_MS = 55_000;
 const STATUSLINE_SCRIPT = fileURLToPath(new URL('../../scripts/claude-statusline.mjs', import.meta.url));
-
-export interface ClaudeQuotaWindow {
-  key: 'five_hour' | 'seven_day';
-  /** null once the window has reset and no newer number has been reported. */
-  usedPercentage: number | null;
-  resetsAt: string;
-  capturedAt: string;
-}
-
-export interface ClaudeTokenTotals {
-  messages: number;
-  input: number;
-  output: number;
-  cacheWrite: number;
-  cacheRead: number;
-}
-
-export interface ClaudeModelUsage extends ClaudeTokenTotals {
-  model: string;
-}
-
-export interface ClaudePlan {
-  loggedIn: boolean;
-  authMethod: string | null;
-  email: string | null;
-  subscriptionType: string | null;
-}
-
-export interface ClaudeUsageView {
-  plan: ClaudePlan | null;
-  quota: ClaudeQuotaWindow[];
-  today: ClaudeModelUsage[];
-  last7Days: ClaudeModelUsage[];
-}
 
 function dataDir(): string {
   return process.env.AICLI_DATA_DIR || path.join(os.homedir(), '.aiclistudio');
@@ -105,7 +72,7 @@ function hasGitBash(): boolean {
   );
 }
 
-export function getClaudeQuota(now = Date.now()): ClaudeQuotaWindow[] {
+export function getClaudeQuota(now = Date.now()): CliQuotaWindow[] {
   const stored = readJson(rateLimitsFile());
   if (!stored?.windows) return [];
   const accountFile = path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
@@ -113,11 +80,13 @@ export function getClaudeQuota(now = Date.now()): ClaudeQuotaWindow[] {
   // Numbers captured for another login would be misleading.
   if (stored.account !== account) return [];
 
-  const quota: ClaudeQuotaWindow[] = [];
+  const quota: CliQuotaWindow[] = [];
   for (const key of ['five_hour', 'seven_day'] as const) {
     const win = stored.windows[key];
     if (!Number.isFinite(win?.usedPercentage) || !Number.isFinite(win?.resetsAt)) continue;
     const resetsAtMs = win.resetsAt * 1000;
+    if (win.usedPercentage < 0 || !Number.isFinite(new Date(resetsAtMs).getTime()) ||
+        !Number.isFinite(new Date(win.capturedAt).getTime())) continue;
     quota.push({
       key,
       usedPercentage: resetsAtMs > now ? win.usedPercentage : null,
@@ -127,14 +96,6 @@ export function getClaudeQuota(now = Date.now()): ClaudeQuotaWindow[] {
   }
   return quota;
 }
-
-interface UsageEntry extends Omit<ClaudeTokenTotals, 'messages'> {
-  id: string;
-  ts: number;
-  model: string;
-}
-
-const fileCache = new Map<string, { mtimeMs: number; size: number; entries: UsageEntry[] }>();
 
 async function readUsageEntries(file: string): Promise<UsageEntry[]> {
   const byId = new Map<string, UsageEntry>();
@@ -166,67 +127,13 @@ async function readUsageEntries(file: string): Promise<UsageEntry[]> {
   return [...byId.values()];
 }
 
-function sumByModel(entries: Iterable<UsageEntry>, since: number): ClaudeModelUsage[] {
-  const totals = new Map<string, ClaudeModelUsage>();
-  for (const e of entries) {
-    if (e.ts < since) continue;
-    let t = totals.get(e.model);
-    if (!t) {
-      t = { model: e.model, messages: 0, input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
-      totals.set(e.model, t);
-    }
-    t.messages += 1;
-    t.input += e.input;
-    t.output += e.output;
-    t.cacheWrite += e.cacheWrite;
-    t.cacheRead += e.cacheRead;
-  }
-  return [...totals.values()].sort((a, b) => b.output - a.output);
+export function getClaudeTokenUsage(now = Date.now()) {
+  return getTokenUsage([path.join(claudeConfigDir(), 'projects')], readUsageEntries, now);
 }
 
-export async function getClaudeTokenUsage(
-  now = Date.now()
-): Promise<Pick<ClaudeUsageView, 'today' | 'last7Days'>> {
-  const root = path.join(claudeConfigDir(), 'projects');
-  const weekAgo = now - 7 * DAY_MS;
-  const names = await fs.promises.readdir(root, { recursive: true }).catch(() => [] as string[]);
-  const merged = new Map<string, UsageEntry>();
-  const seen = new Set<string>();
+let planCache: { at: number; plan: CliPlan } | null = null;
 
-  for (const name of names) {
-    if (!name.endsWith('.jsonl')) continue;
-    const file = path.join(root, name);
-    try {
-      const stat = await fs.promises.stat(file);
-      if (stat.mtimeMs < weekAgo) continue;
-      seen.add(file);
-      let cached = fileCache.get(file);
-      if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
-        cached = { mtimeMs: stat.mtimeMs, size: stat.size, entries: await readUsageEntries(file) };
-        fileCache.set(file, cached);
-      }
-      // Forked and resumed sessions copy earlier messages, so the same id can appear in several files.
-      for (const entry of cached.entries) {
-        const other = merged.get(entry.id);
-        if (!other || entry.output > other.output) merged.set(entry.id, entry);
-      }
-    } catch {
-      // A session file can disappear while we scan.
-    }
-  }
-  for (const file of fileCache.keys()) {
-    if (!seen.has(file)) fileCache.delete(file);
-  }
-
-  return {
-    today: sumByModel(merged.values(), new Date(now).setHours(0, 0, 0, 0)),
-    last7Days: sumByModel(merged.values(), weekAgo),
-  };
-}
-
-let planCache: { at: number; plan: ClaudePlan } | null = null;
-
-export async function getClaudePlan(claudeExe: string | null, forceRefresh = false): Promise<ClaudePlan | null> {
+export async function getClaudePlan(claudeExe: string | null, forceRefresh = false): Promise<CliPlan | null> {
   if (!forceRefresh && planCache && Date.now() - planCache.at < PLAN_TTL_MS) return planCache.plan;
   if (!claudeExe) return null;
   let stdout: string;
@@ -239,7 +146,7 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
   try {
     const raw = JSON.parse(stdout);
     const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
-    const plan: ClaudePlan = {
+    const plan: CliPlan = {
       loggedIn: raw.loggedIn === true,
       authMethod: text(raw.authMethod),
       email: text(raw.email),
@@ -252,7 +159,7 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
   }
 }
 
-export async function getClaudeUsage(claudeExe: string | null, forceRefresh = false): Promise<ClaudeUsageView> {
+export async function getClaudeUsage(claudeExe: string | null, forceRefresh = false): Promise<CliUsageView> {
   const [plan, tokens] = await Promise.all([getClaudePlan(claudeExe, forceRefresh), getClaudeTokenUsage()]);
-  return { plan, quota: getClaudeQuota(), ...tokens };
+  return { plan, quota: plan?.loggedIn === false ? [] : getClaudeQuota(), ...tokens };
 }

@@ -34,8 +34,8 @@ describe('Milestone 2: Multi-CLI & Composer Services', () => {
     expect(aRes.available).toBe(true);
   });
 
-  it('searches workspace files while ignoring node_modules', () => {
-    const files = searchWorkspaceFiles(tmpDir, 'index');
+  it('searches workspace files while ignoring node_modules', async () => {
+    const files = await searchWorkspaceFiles(tmpDir, 'index');
     expect(files).toContain('src/index.ts');
     expect(files.some((f) => f.includes('node_modules'))).toBe(false);
   });

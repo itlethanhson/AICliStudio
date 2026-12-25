@@ -70,7 +70,8 @@ export class AgyAdapter implements PtyCliAdapter {
       throw new Error('Antigravity CLI (agy.exe) is not installed');
     }
 
-    const cliArgs: string[] = [];
+    // Keep chat history in xterm even if the user's desktop CLI prefers full screen.
+    const cliArgs = ['--settings', JSON.stringify({ altScreenMode: 'never' })];
     if (options.resume?.kind === 'latest') {
       cliArgs.push('--continue');
     } else if (options.resume?.kind === 'id') {

@@ -1,6 +1,6 @@
 # Kế Hoạch Triển Khai AICliStudio (v4 — Giao Thức WS, Vòng Đời Phiên, Bảo Mật & Dọn Tiến Trình)
 
-> **Cập nhật 24/12/2026** · [Kế hoạch đang thực hiện ở mục 12](#ke-hoach-on-dinh). Bắt đầu từ **12.1** để xử lý lỗi hết chỗ khi mở CLI. Mục 1–11 lưu thiết kế và các mốc trước đây.
+> **Cập nhật 25/12/2026** · [Kế hoạch đang thực hiện](#ke-hoach-on-dinh). Đã hoàn thành gói A–C (§12.1–12.9). [Gói D](#goi-d) đã triển khai, còn xác minh trên Agy đăng nhập thật. Tiếp theo là [gói E](#goi-e) về Playwright. Mục 1–11 lưu thiết kế và các mốc trước đây.
 
 > **Ngày lập & kiểm chứng môi trường:** `2026-12-02`
 > **Tài liệu tham chiếu:** `E:\REPO_GITHUB\thuvien_kienthuc.txt`, đặc tả `node-pty` (Windows ConPTY & flow control), tài liệu `xterm.js` flow control, và kiểm tra trực tiếp CLI trên máy cục bộ.
@@ -86,7 +86,7 @@ AICliStudio/
 │   ├── ws/
 │   │   └── WsGateway.ts         # Upgrade, auth, heartbeat, takeover, giới hạn payload, định tuyến frame
 │   ├── pty/
-│   │   ├── PtySessionManager.ts # Vòng đời + state machine, ring buffer, flow control, process-tree cleanup
+│   │   ├── PtySessionManager.ts # Vòng đời + state machine, HeadlessScreenBuffer, flow control, process-tree cleanup
 │   │   ├── windowsSpawn.ts      # Wrapper xử lý .ps1 vs .exe, quoting, ExecutionPolicy, UTF-8 trên Windows
 │   │   └── processRegistry.ts   # pid registry (~/.aiclistudio/run) + quét tiến trình mồ côi khi khởi động
 │   ├── adapters/
@@ -116,6 +116,8 @@ AICliStudio/
 ---
 
 ## 4. Kiến Trúc Phân Lớp & Tách Biệt Giao Thức Phiên
+
+> **Hiện trạng** — Terminal và Structured dùng chung phiên PTY. `structuredLogParser.ts` phân tích output để dựng thẻ hội thoại. `StructuredCliAdapter` và `stream-json` dưới đây là phương án thiết kế ban đầu.
 
 ### Nguyên tắc tách chế độ (Không trộn lẫn PTY và Stream-JSON)
 Hai chế độ chạy CLI được thiết kế thành **2 kiểu phiên, 2 giao thức và 2 interface adapter hoàn toàn độc lập**:
@@ -248,7 +250,7 @@ Vì `node-pty` chạy tiến trình con với **cùng quyền OS của người 
 * Output/input của PTY không bao giờ được ghi vào log (có thể chứa secret do người dùng gõ hoặc CLI in ra).
 
 ### 5.6. Vòng đời phiên, Mất kết nối & Dọn Tiến Trình
-* Khi trình duyệt mất kết nối WebSocket đột ngột: **giữ phiên sống trong Grace Period (mặc định 30 giây)** để cho phép F5/reconnect (chi tiết ở Mục 6.3).
+* Khi trình duyệt mất kết nối WebSocket đột ngột: **giữ phiên sống trong Grace Period (mặc định 10 phút)** để cho phép F5/reconnect (chi tiết ở Mục 6.3).
 * Nếu quá Grace Period hoặc người dùng bấm **Đóng phiên**: dọn dẹp triệt để cây tiến trình con trên Windows (`ptyProcess.kill()` kết hợp `taskkill /PID <pid> /T /F` nếu còn tiến trình cháu).
 * **Shutdown êm:** xử lý `SIGINT`, `SIGTERM`, `SIGBREAK`, `beforeExit` và `POST /api/shutdown`: kill toàn bộ phiên rồi thoát.
 * **Shutdown cứng / crash (không có handler nào chạy được):** dùng **pid registry** (`~/.aiclistudio/run/sessions.json`) lưu `{ serverPid, childPid, childStartTime }` cho từng phiên đang sống. Khi server khởi động:
@@ -304,18 +306,18 @@ starting ──(spawn ok)──▶ running ◀──(attach/takeover)── deta
     │                       │  │                            ▲
     │                       │  └──(WS mất/heartbeat chết)───┘
     │                       │                    │
-    │                       │          (quá Grace 30s)
+    │                       │          (quá Grace 10 phút)
     ▼                       ▼                    ▼
  exited ◀──(PTY thoát)── running            closing ──▶ exited
                          (kill/Đóng phiên) ──▶ closing
 ```
-* `detached`: PTY vẫn chạy, output vẫn ghi vào ring buffer; **không** áp dụng pause (buffer có giới hạn nên không phình).
+* `detached`: PTY vẫn chạy, output tiếp tục cập nhật màn hình headless trong thời gian giữ phiên.
 * `exited`: giữ metadata (exit code) ~60 giây để UI hiện kết quả; attach vào phiên `exited` chỉ nhận `exit` + replay, không nhận input.
 
-### 6.4. Replay khi reconnect (Ring Buffer)
-* Mỗi phiên giữ **ring buffer output** (mặc định 1 MiB, cấu hình được). Khi attach: gửi `ready` → phát buffer dạng binary → chuyển live.
-* Hạn chế đã biết: cắt buffer giữa chừng có thể làm vỡ chuỗi escape; TUI dùng alternate screen có thể replay chưa hoàn hảo. Giảm thiểu bằng cách sau replay **ép CLI vẽ lại** (resize `cols-1` rồi `cols` ngay sau đó) và/hoặc cắt buffer tại ranh giới an toàn. Cách chọn cuối cùng được chốt ở POC 2.
-* Phía client luôn `term.reset()` trước khi nhận replay.
+### 6.4. Khôi phục màn hình khi kết nối lại
+
+* Mỗi phiên dùng `HeadlessScreenBuffer` với 20.000 dòng lịch sử cuộn. Khi kết nối lại, `PtySessionManager` lấy ảnh chụp trạng thái bằng `snapshotAsync()`, gửi `ready` kèm kích thước và `replayBytes`, rồi gửi dữ liệu nhị phân nếu có.
+* Sau đó server gửi theo thứ tự các phần output phát sinh trong lúc khôi phục rồi tiếp tục truyền trực tiếp. Tab ẩn dùng kích thước server khi chưa đo được vùng hiển thị. Tránh ép vẽ lại bằng cách thu rồi tăng số cột.
 
 ### 6.5. Giới hạn & Validate
 * `ws` `maxPayload`: **1 MiB**/frame. Client chia nhỏ paste lớn thành chunk ≤ 64 KiB.
@@ -368,7 +370,7 @@ starting ──(spawn ok)──▶ running ◀──(attach/takeover)── deta
 * **Deliverables:**
   * Server Express + WebSocket: Token + Ticket Auth, kiểm tra Host/Origin, bind `127.0.0.1`, security headers.
   * `shared/protocol.ts`, `WsGateway` (heartbeat, takeover, giới hạn payload).
-  * `workspaceGuard` + API chọn workspace + `PtySessionManager` (state machine, ring buffer replay, end-to-end flow control, grace period 30s, process-tree cleanup) + `processRegistry` (pid registry, quét mồ côi).
+  * `workspaceGuard` + API chọn workspace + `PtySessionManager` (state machine, replay từ HeadlessScreenBuffer, end-to-end flow control, grace period 10 phút, process-tree cleanup) + `processRegistry` (pid registry, quét mồ côi).
   * `CodexAdapter` (`PtyCliAdapter`) + `windowsSpawn`.
   * `logger` có redaction.
   * UI tối giản: Chọn workspace, 1 cửa sổ `xterm.js` full-height, nút Start / Stop / Reconnect / Shutdown, modal xác nhận khi kill phiên hoặc shutdown server.
@@ -398,7 +400,7 @@ starting ──(spawn ok)──▶ running ◀──(attach/takeover)── deta
 ### Milestone 3: Multi-Tab + Split View + Session Resume & Persistent Context
 * **Phụ thuộc:** Milestone 2.
 * **Deliverables:**
-  * Hỗ trợ nhiều tab phiên song song + Split View 2 khung (mỗi phiên có state machine, ring buffer/@xterm/headless và flow control riêng; nâng giới hạn kết nối WS tương ứng).
+  * Hỗ trợ nhiều tab phiên song song + Split View 2 khung (mỗi phiên có state machine, @xterm/headless và flow control riêng; nâng giới hạn kết nối WS tương ứng).
   * **Hướng 1 — Resume Session gốc của từng CLI:** Nút Resume Session (`codex resume --last`, `claude --continue`, `agy --continue` / `--conversation <id>`) qua `ResumeTarget`.
   * **Hướng 2 — Ngữ cảnh xuyên suốt & Transcript sạch:**
     * **Project Memory (`<workspace>/AGENTS.md`):** Đọc/sửa trực tiếp `AGENTS.md` ở root dự án (fallback đọc `.aiclistudio/context.md` cũ nếu chưa có `AGENTS.md`) — dùng chung trực tiếp cho Codex, Claude (`CLAUDE.md`) và Agy mà không phải bảo trì nhiều file song song.
@@ -417,10 +419,10 @@ starting ──(spawn ok)──▶ running ◀──(attach/takeover)── deta
   * File Explorer.
   * **Monaco Editor (lazy-loaded)** + Diff Viewer xem thay đổi do CLI tạo ra (`git diff`).
 
-### Milestone 5: Structured Mode (`stream-json`) & Tiện ích nâng cao
+### Milestone 5: Structured từ output PTY và tiện ích nâng cao
 * **Phụ thuộc:** Milestone 4.
 * **Deliverables:**
-  * `StructuredCliAdapter` cho Claude (`-p --output-format stream-json`) tách biệt khỏi PTY mode; chốt schema `StructuredEvent` sau khi khảo sát output thật.
+  * Phân tích output PTY cho Structured, ghép chuỗi ANSI bị chia nhỏ và cập nhật các dòng tiến độ. Phương án stream-json được lưu tại mục 4.
   * Giao diện Chat Card (Thinking / Tool Call / Code Block) + Command Palette (`Ctrl+K`).
 
 ---
@@ -436,7 +438,7 @@ starting ──(spawn ok)──▶ running ◀──(attach/takeover)── deta
 | **Resize liên tục** | Kéo thay đổi kích thước cửa sổ trình duyệt liên tục; gửi `resize` ngoài khoảng cho phép | Không crash PTY/UI, layout khớp lại sạch sẽ; giá trị sai bị bỏ qua |
 | **Backpressure & Soak** | Chạy tải liên tục 10–15 phút, theo dõi RAM/CPU/buffer | Watermark kích hoạt `pty.pause/resume` nhịp nhàng, không rò rỉ RAM |
 | **Hợp nhất pause** | Mô phỏng đồng thời `clientPaused` và `socketPaused` đổi trạng thái xen kẽ | PTY chỉ resume khi cả hai cùng `false`; không treo vĩnh viễn |
-| **Reconnect & Replay** | Đóng/mở lại tab hoặc F5 khi phiên còn sống (<30s) | Khôi phục đúng phiên PTY cũ, màn hình hiển thị lại nội dung (replay); quá 30s tiến trình bị kill sạch |
+| **Reconnect & Replay** | Ngắt WS dưới và trên 10 phút, thử F5 với ticket mới | Khi còn hạn, khôi phục đúng PTY và màn hình. Sau khi dọn phiên, báo hết hạn. Ticket một lần vẫn có hạn tối đa 30 giây. |
 | **Takeover** | Mở tab thứ 2 vào cùng phiên khi tab 1 còn kết nối; và khi tab 1 bị ngắt mạng "treo" | Tab 2 điều khiển được, tab 1 nhận `4409` và hiện thông báo; không bị khóa bởi socket chết |
 | **Heartbeat** | Chặn pong của client | Sau ~25s server đóng `4408`, phiên chuyển `detached` |
 | **Orphan sweep** | `taskkill /F` server khi có phiên sống, khởi động lại | Tiến trình mồ côi bị dọn; PID tái sử dụng (start time khác) không bị kill |
@@ -476,7 +478,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | **Lịch sử Phiên & `AGENTS.md`** | Thêm checkbox từng dòng + **Chọn tất cả** + **Xóa đã chọn** + **Xóa tất cả** (`DELETE /api/context/history`); gộp **Project Memory** sang đọc/ghi trực tiếp `AGENTS.md`; lọc Bridge Agy trong tab Handoff theo workspace (hiển thị `Tên thư mục · Tiêu đề`). |
 
 ### 11.2. Kế hoạch mở rộng tiếp theo (Backlog)
-- [x] **Đổi nóng Model/CLI trong Terminal:** Hiển thị bộ chọn Model/CLI trên topbar ngay cả khi `isSessionActive` (gửi `/model` trong cùng CLI hoặc Auto-Handoff sang `.agents/context_handoff.md` khi đổi chéo CLI).
+- [x] **Đổi nóng Model/CLI trong Terminal:** Hiển thị bộ chọn Model/CLI trên topbar ngay cả khi `isSessionActive` (gửi `/model` trong cùng CLI hoặc đồng bộ thủ công qua `SharedContextModal` khi đổi CLI).
 - [x] **Phím tắt điều hướng nhanh:** `Ctrl+Shift+G` bật/tắt tab Git Diff trong `CodeWorkspaceDrawer`; `Ctrl+1..4` / `Alt+1..9` chuyển Tab nhanh.
 - [x] **Dòng thời gian Checkpoint trực quan (`/timeline`):** Tận dụng Shadow Git liệt kê từng lượt tương tác (`git log` + `diff --stat`), xem trước Diff bằng Monaco và tua ngược / tạo nhánh thử nghiệm từ mốc bất kỳ.
 - [x] **Telegram Bridge Toggle (Remote Mode):** Nút bật/tắt trên Status Bar để đẩy hộp thoại xin quyền / thông báo hoàn thành qua Telegram Bot và nhận `y`/`n` từ xa.
@@ -485,7 +487,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 
 <a id="ke-hoach-on-dinh"></a>
 
-## 12. Kế hoạch ổn định và bảo trì AICliStudio · 24/12/2026
+## 12. Kế hoạch ổn định và bảo trì AICliStudio · 25/12/2026
 
 **Mục tiêu** là giữ đúng phiên, bảo toàn nội dung người dùng và duy trì phản hồi khi chạy 4 CLI trên Windows. Giữ kiến trúc React + Xterm, Express + WebSocket, ConPTY và giao thức chung trong `shared/src/protocol.ts`.
 
@@ -493,8 +495,13 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | --- | --- | --- |
 | 1 · 12.1–12.5 | Vòng đời phiên, gửi prompt, khôi phục tab, môi trường dev và đóng PTY | Các ca lỗi có kiểm thử hồi quy. Xác minh quyền điều khiển bằng hai cửa sổ. |
 | 2 · 12.6–12.9 | Resize, PowerShell, tìm file và tải Monaco | Có số đo trước và sau trên cùng máy, cùng tải. |
-| 3 · 12.10–12.11 | Tự động hóa các luồng chính rồi tách file theo chức năng | Kiểm thử trình duyệt chạy được trước lần tách file đầu tiên và sau từng lần tách. |
-| 4 · 12.12 | Chạy tải dài và nghiệm thu trên Windows | Có báo cáo kết quả, lỗi còn mở và các tình huống chưa thử. |
+| 3 · [D · §12.10](#goi-d) | Xác nhận quyền, thanh nhanh, kích thước TUI | Từ chối đúng thao tác, không gửi nhầm phiên hoặc dư Enter. |
+| 4 · [E · §12.11](#goi-e) | Playwright | Chạy đạt hai lượt liên tiếp trên môi trường tạm. |
+| 5 · [F · §12.12](#goi-f) | Độ bền Windows và Shadow Git | Có số đo, báo cáo và bước tái hiện các lỗi còn mở. |
+| 6 · [G · §12.13](#goi-g) | Tách mã theo chức năng | Kiểm thử hồi quy đạt sau mỗi nhóm thay đổi. |
+| 7 · [H · §12.14](#goi-h) | Tiện ích đề xuất | Chọn từng tiện ích dựa trên nhu cầu và phần đã có. |
+
+**Kết quả gần nhất trước khi cập nhật kế hoạch · 25/12/2026.** Build đạt. Khi chạy cùng build, Vitest đạt 163/167, có lỗi Git và Undo. Chạy riêng với tối đa 3 worker, timeout 20 giây cho test và hook đạt 167/167 trong 39 tệp. Vẫn cần tìm nguyên nhân tại §12.12. Các số liệu dưới đây là kết quả ở từng thời điểm.
 
 **Mốc đối chiếu.** Node 24.22.3, build thành công, Vitest đạt 31 file và 107 test. Đã tái hiện lỗi giữ chỗ phiên, mất lựa chọn tunnel, tab thừa và HTTP 403 qua Vite. Log có `AttachConsole failed` dù 5 test WebSocket đều qua. Nguy cơ mất prompt khi bị chiếm quyền mới được xác định qua mã nguồn. Chưa chạy thử liên tục 8–24 giờ.
 
@@ -507,86 +514,169 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 - Với mỗi lỗi, viết test trước, chạy `npm test -- <đường-dẫn-test>` để ghi nhận lỗi, sửa rồi chạy lại cùng lệnh. Với thay đổi cấu trúc, ghi nhận hành vi trước khi tách và giữ nguyên kết quả sau khi tách.
 - Sau từng hạng mục, chạy `npm run build` và `npm test`. Chỉ đánh dấu hoàn thành khi kiểm tra riêng cũng đạt. Ghi kết quả, phiên bản và cảnh báo còn lại. Rà lại `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu thay đổi cách dùng, API hoặc cấu trúc.
 
+**Gói A · 25/12/2026.** Build đạt, chạy riêng Vitest đạt 35 file và 127 test trên Node 24.22.3. Lần chạy đồng thời với build có 2 test lỗi. Còn 4 lỗi `AttachConsole failed` trong lần chạy Vitest đạt, theo dõi tại §12.5.
+
+Đã kiểm tra bằng Edge và CLI Node thử trên server riêng. Sau 4 lần tạo phiên lỗi, server cho phép mở 4 PTY rồi trả HTTP 409 cho lần thứ 5. Lỗi ghi cấu hình sau spawn vẫn trả HTTP 201. Phiên HTTP chờ kết nối đầu tiên 60 giây, sau đó áp dụng thời gian giữ phiên 10 phút khi mất kết nối. Phiên do Telegram tạo trực tiếp được miễn thời hạn kết nối đầu.
+
+Hai cửa sổ chuyển quyền, giữ nháp tiếng Việt, tệp và hai mục chờ. CLI nhận mỗi prompt một lần. Ngắt giữa paste và Enter giữ lại nháp. F5 hai lần sau khi thoát và tải lại sau thời hạn lưu 60 giây đều đúng số tab. Split View khôi phục đúng hai ID proxy thử.
+
 ### 12.1. P0 · Trả lại chỗ khi CLI khởi động thất bại
 
-- [ ] Tạo `tests/unit/ptySessionManager.test.ts`. Cho adapter giả ném lỗi ở `buildPtyLaunchConfig()` và mô phỏng lỗi `spawnWindowsPty()`. Sau mỗi lần thất bại, kiểm tra `activeSessionCount() === 0` và `listSessions()` rỗng.
-- [ ] Tái hiện 4 lần lỗi liên tiếp rồi mở một phiên hợp lệ. Ghi nhận lỗi hiện tại ở lần thứ 5 là `MAX_SESSIONS_REACHED`.
-- [ ] Sửa `createSession()` trong `server/src/pty/PtySessionManager.ts`. Khi `start()` lỗi, xóa đúng session, giải phóng screen, input writer, timer và dọn PTY nếu đã tạo. Trả lại lỗi gốc cho bên gọi.
-- [ ] Đối chiếu `POST /sessions` trong `server/src/http/routes.ts`. Đảm bảo tunnel được dọn đúng một lần. Thử riêng trường hợp lưu tùy chọn thất bại sau khi PTY đã chạy để tránh để lại phiên người dùng không thấy.
-- [ ] Chạy test mới và `tests/integration/ws-lifecycle.test.ts`. Sau 4 lần lỗi vẫn mở được 4 phiên hợp lệ. Chỉ lần mở thứ 5 khi cả 4 đang hoạt động mới trả HTTP 409.
+- [x] Tạo `tests/unit/ptySessionManager.test.ts`. Cho adapter giả ném lỗi ở `buildPtyLaunchConfig()` và mô phỏng lỗi `spawnWindowsPty()`. Sau mỗi lần thất bại, kiểm tra `activeSessionCount() === 0` và `listSessions()` rỗng.
+- [x] Tái hiện 4 lần lỗi liên tiếp rồi mở một phiên hợp lệ. Ghi nhận lỗi hiện tại ở lần thứ 5 là `MAX_SESSIONS_REACHED`.
+- [x] Sửa `createSession()` trong `server/src/pty/PtySessionManager.ts`. Khi `start()` lỗi, xóa đúng session, giải phóng screen, input writer, timer và dọn PTY nếu đã tạo. Trả lại lỗi gốc cho bên gọi.
+- [x] Đối chiếu `POST /sessions` trong `server/src/http/routes.ts`. Đảm bảo tunnel được dọn đúng một lần. Thử riêng trường hợp lưu tùy chọn thất bại sau khi PTY đã chạy để tránh để lại phiên người dùng không thấy.
+- [x] Chạy test mới và `tests/integration/ws-lifecycle.test.ts`. Sau 4 lần lỗi vẫn mở được 4 phiên hợp lệ. Chỉ lần mở thứ 5 khi cả 4 đang hoạt động mới trả HTTP 409.
 
 ### 12.2. P0 · Bảo toàn prompt khi mất quyền hoặc mất kết nối
 
-- [ ] Trong `tests/integration/ws-lifecycle.test.ts`, mở hai kết nối cùng phiên. Xác nhận cửa sổ cũ nhận 4409, cửa sổ mới điều khiển được và cửa sổ cũ không tự kết nối lại.
-- [ ] Tạo `tests/unit/terminalSend.test.ts` cho các ca WS chưa mở, chưa nhận `ready`, đã bị chiếm quyền, đóng giữa lúc paste và gửi thành công. Dùng đồng hồ giả để kiểm tra Enter gửi trễ.
-- [ ] Trong `client/src/terminal/TerminalView.tsx`, cho hàm gửi trả `Promise<'sent' | 'blocked' | 'uncertain'>`. Chỉ gửi khi đúng socket đã nhận `ready`. Kiểm tra lại socket trước Enter và hủy timer khi tháo component. `sent` chỉ xác nhận client đã gửi cả nội dung lẫn Enter vào socket.
-- [ ] Trong `client/src/App.tsx`, khóa gửi khi chưa sẵn sàng hoặc `takenOver`. Hiện trạng thái và nút **Chiếm lại quyền** tại tab bị ảnh hưởng. Giữ banner toàn cục đang ẩn. Chỉ mở lại khi kết nối mới nhận `ready`.
-- [ ] Trong `client/src/components/SmartPromptComposer.tsx`, chờ kết quả trước khi xóa bản nháp, file và phần tử hàng đợi. Chỉ thêm thẻ đã gửi vào Structured khi thành công. Nếu gửi dở, dừng hàng đợi và để người dùng kiểm tra trước khi thử lại.
-- [ ] Thử hai cửa sổ với prompt tiếng Việt, một file và hai mục chờ. Khi cửa sổ thứ hai chiếm quyền, cửa sổ cũ giữ nguyên dữ liệu. Sau khi lấy lại quyền, mỗi prompt chỉ xuất hiện một lần ở PTY.
+- [x] Trong `tests/integration/ws-lifecycle.test.ts`, mở hai kết nối cùng phiên. Xác nhận cửa sổ cũ nhận 4409, cửa sổ mới điều khiển được và cửa sổ cũ không tự kết nối lại.
+- [x] Tạo `tests/unit/terminalSend.test.ts` cho các ca WS chưa mở, chưa nhận `ready`, đã bị chiếm quyền, đóng giữa lúc paste và gửi thành công. Dùng đồng hồ giả để kiểm tra Enter gửi trễ.
+- [x] Trong `client/src/terminal/TerminalView.tsx`, cho hàm gửi trả `Promise<'sent' | 'blocked' | 'uncertain' | 'pending-edit'>`. Chỉ gửi khi đúng socket đã nhận `ready`. Kiểm tra lại socket trước Enter và hủy timer khi tháo component. `sent` chỉ xác nhận client đã gửi cả nội dung lẫn Enter vào socket.
+- [x] Trong `client/src/App.tsx`, khóa gửi khi chưa sẵn sàng hoặc `takenOver`. Hiện trạng thái và nút **Chiếm lại quyền** tại tab bị ảnh hưởng. Giữ banner toàn cục đang ẩn. Chỉ mở lại khi kết nối mới nhận `ready`.
+- [x] Dán prompt ngay và lưu checkpoint song song với thời gian chờ Enter. Nếu lưu thất bại, giữ nháp và tránh dán lại khi thử đúng prompt trên cùng kết nối. Chờ lưu trước khi dán nhiều dòng nếu thiếu bracketed paste.
+- [x] Trong `client/src/components/SmartPromptComposer.tsx`, chờ kết quả trước khi xóa bản nháp, file và phần tử hàng đợi. Chỉ thêm thẻ đã gửi vào Structured khi thành công. Nếu gửi dở, dừng hàng đợi và để người dùng kiểm tra trước khi thử lại.
+- [x] Thử hai cửa sổ với prompt tiếng Việt, một file và hai mục chờ. Khi cửa sổ thứ hai chiếm quyền, cửa sổ cũ giữ nguyên dữ liệu. Sau khi lấy lại quyền, mỗi prompt chỉ xuất hiện một lần ở PTY.
 
 ### 12.3. P1 · Khôi phục đúng tab và tunnel sau F5
 
-- [ ] Tạo `tests/unit/workspaceTabs.test.ts` với bộ nhớ giả cho `localStorage`. Bao phủ tab trống, tab đang chạy, phiên đã thoát còn lưu 60 giây, tab chia đôi và dữ liệu cũ thiếu `tunnelId`.
-- [ ] Trong `client/src/types/workspaceTabs.ts`, lưu `tunnelId` ở `saveTabsState()`. Khi khôi phục, lấy cấu hình thực tế của phiên còn chạy. Với tab chưa chạy, dùng ID đã lưu hoặc chuỗi rỗng. Không lưu mật khẩu.
-- [ ] Trong `restoreTabsState()`, loại phiên `exited` và `closing` khỏi tập phiên có thể gắn lại. Giữ tab đã lưu, tránh thêm hai tab cho cùng session và kiểm tra lại `activeTabId`, `splitTabId`.
-- [ ] Kiểm tra kiểu `SessionInfo` trong `client/src/api.ts` và các đường khởi chạy trong `client/src/App.tsx`. Nếu tunnel đã bị xóa, yêu cầu chọn lại trước khi chạy qua mạng trực tiếp.
-- [ ] Thử F5 hai lần ngay sau khi CLI thoát và sau 60 giây. Một tab vẫn là một tab. Thử tiếp với hai tab dùng hai tunnel khác nhau và kiểm tra ID gửi trong từng yêu cầu tạo phiên.
+- [x] Tạo `tests/unit/workspaceTabs.test.ts` với bộ nhớ giả cho `localStorage`. Bao phủ tab trống, tab đang chạy, phiên đã thoát còn lưu 60 giây, tab chia đôi và dữ liệu cũ thiếu `tunnelId`.
+- [x] Trong `client/src/types/workspaceTabs.ts`, lưu `tunnelId` ở `saveTabsState()`. Khi khôi phục, lấy cấu hình thực tế của phiên còn chạy. Với tab chưa chạy, dùng ID đã lưu hoặc chuỗi rỗng. Không lưu mật khẩu.
+- [x] Trong `restoreTabsState()`, loại phiên `exited` và `closing` khỏi tập phiên có thể gắn lại. Giữ tab đã lưu, tránh thêm hai tab cho cùng session và kiểm tra lại `activeTabId`, `splitTabId`.
+- [x] Kiểm tra kiểu `SessionInfo` trong `client/src/api.ts` và các đường khởi chạy trong `client/src/App.tsx`. Nếu tunnel đã bị xóa, yêu cầu chọn lại trước khi chạy qua mạng trực tiếp.
+- [x] Thử F5 hai lần ngay sau khi CLI thoát và sau 60 giây. Một tab vẫn là một tab. Thử tiếp với hai tab dùng hai tunnel khác nhau và kiểm tra ID gửi trong từng yêu cầu tạo phiên.
 
 ### 12.4. P1 · Cho phép Vite dev kết nối đúng backend
 
-- [ ] Tạo `tests/integration/devProxy.test.ts` với Vite proxy và backend tạm. Gửi POST có token hợp lệ và Origin `http://127.0.0.1:5173`, sau đó thử WS bằng ticket một lần. Ghi nhận riêng kết quả HTTP và WS.
-- [ ] Kiểm tra Host và Origin thực nhận ở `client/vite.config.ts` và `server/src/security/auth.ts`. Cấu hình proxy chuyển đúng Host đích. Chỉ cho phép Origin dev cụ thể khi chạy `dev:server`, dùng cùng quy tắc cho HTTP và WS.
-- [ ] Mở rộng `tests/unit/auth.test.ts`. Production vẫn từ chối Origin 5173. Cả hai chế độ đều từ chối Origin lạ, token thiếu và ticket đã dùng. Giữ giới hạn 30 giây của ticket.
-- [ ] Cập nhật phần dev trong `README.md` với cách mở `http://127.0.0.1:5173/#token=<token>` từ token của server. Chạy `npm run dev:server` và `npm run dev:client` trong hai terminal. Xác minh tạo phiên, nhập lệnh và reconnect.
+- [x] Tạo `tests/integration/devProxy.test.ts` với Vite proxy và backend tạm. Gửi POST có token hợp lệ và Origin `http://127.0.0.1:5173`, sau đó thử WS bằng ticket một lần. Ghi nhận riêng kết quả HTTP và WS.
+- [x] Kiểm tra Host và Origin thực nhận ở `client/vite.config.ts` và `server/src/security/auth.ts`. Cấu hình proxy chuyển đúng Host đích. Chỉ cho phép Origin dev cụ thể khi chạy `dev:server`, dùng cùng quy tắc cho HTTP và WS.
+- [x] Mở rộng `tests/unit/auth.test.ts`. Production vẫn từ chối Origin 5173. Cả hai chế độ đều từ chối Origin lạ, token thiếu và ticket đã dùng. Giữ giới hạn 30 giây của ticket.
+- [x] Cập nhật phần dev trong `README.md` với cách mở `http://127.0.0.1:5173/#token=<token>` từ token của server. Chạy `npm run dev:server` và `npm run dev:client` trong hai terminal. Xác minh tạo phiên, nhập lệnh và reconnect.
+
+**Gói C · 25/12/2026** — Trước sửa, POST qua proxy trả 403. Sau sửa, tạo phiên trả 201, cấp hai ticket trả 200. WS nhận được dữ liệu nhập và kết nối lại bằng ticket mới. Chỉ backend có cờ `--vite-dev` chấp nhận thêm Origin `http://127.0.0.1:5173`.
+
+**Gói B · 25/12/2026** — Windows 10 build 19045, Node 24.22.3, node-pty 1.1.0. Build đạt. Chạy toàn bộ 5 lần liên tiếp, mỗi lần 137/137 test trong 37 file. Từng lượt kiểm tra WS trước sửa ghi 4 lỗi `AttachConsole failed`, sau sửa cả 5 lượt đều 0 lỗi. Trong lần đo riêng, 4 PTY mở xong tại mốc 80, 164, 256, 352 ms. Gọi `killAll` ở 1.258 ms, nhận exit ở 1.327–1.344 ms. Sau 1,5 giây không còn MessagePort của worker.
+
+Đo một lượt trên cùng máy bằng CLI Node thử, một WS đang hoạt động, 20.100 file và 201 hội thoại Agy giả. Ping đo từ lúc gửi đến khi nhận pong trong lúc thực hiện thao tác.
+
+| Tác vụ | Thời gian trước → sau (ms) | Ping WS trước → sau (ms) |
+|---|---:|---:|
+| Mở thêm 3 PTY | 1.172 → 276 | 1.173 → 278 |
+| Quét file lần đầu | 265 → 203 | 267 → 2 |
+| Truy vấn có cache | 2 → 1 | 3 → 3 |
+| Đọc danh sách Agy | 1.464 → 1.398 | 1.464 → 2 |
+
+Bốn lần tra PID mất tổng cộng 1.394 → 484 ms. Edge đã thử chuyển tab, đổi cỡ chữ và đổi kích thước với 8 frame resize, không lặp liên tiếp. Split View chia đều hai pane. Bài riêng với xterm headless phát lại đủ 35/35 dòng tiếng Việt có emoji sát mép sau thu hẹp rồi mở rộng.
+
+**Shadow Git** — Đã thử CLI sửa file ngay khi nhận prompt và Undo về nội dung trước khi gửi. Hai tab tạo checkpoint đồng thời cùng workspace chỉ tạo một commit khi nội dung giống nhau. Đã sửa lỗi gọi lồng hàng đợi khi đọc lại trạng thái sau restore. Đo trên workspace thử một file, tạo mốc đầu mất 520 ms, Undo 532 ms. Chạy riêng 7/7 test Shadow Git, ca đầu mất 1.201 ms, so với 3.051–3.746 ms trong 5 lần chạy toàn bộ. Giữ timeout 5 giây.
 
 ### 12.5. P1 · Xác minh dọn tiến trình ConPTY
 
-- [ ] Chạy `npm test -- tests/integration/ws-lifecycle.test.ts` 5 lần trên Windows. Ghi phiên bản Node, node-pty, Windows, thời điểm spawn, exit, kill và số lỗi `AttachConsole failed` hoặc `Get-Process`.
-- [ ] Thêm ca CLI tự thoát nhanh, đóng tab ngay sau spawn, gọi kill hai lần và tắt server khi còn 4 PTY thử. Kiểm tra PID con, registry và timer sau mỗi ca.
-- [ ] Lần theo `kill()`, `onExit` và `killAll()` trong `server/src/pty/PtySessionManager.ts`, đối chiếu `windowsSpawn.ts` và `processRegistry.ts`. Xác định lỗi ở ứng dụng hay tiến trình phụ của node-pty trước khi sửa.
-- [ ] Đảm bảo dọn tài nguyên đúng một lần và không kết thúc PID đã được tái sử dụng. Chạy lại 5 lần, đối chiếu stderr và danh sách PID. Nếu lỗi thư viện còn xuất hiện, ghi ca tái hiện và giữ hạng mục mở.
+- [x] Chạy `npm test -- tests/integration/ws-lifecycle.test.ts` 5 lần trên Windows. Ghi phiên bản Node, node-pty, Windows, thời điểm spawn, exit, kill và số lỗi `AttachConsole failed` hoặc `Get-Process`.
+- [x] Thêm ca CLI tự thoát nhanh, đóng tab ngay sau spawn, gọi kill hai lần và tắt server khi còn 4 PTY thử. Kiểm tra PID con, registry và timer sau mỗi ca.
+- [x] Lần theo `kill()`, `onExit` và `killAll()` trong `server/src/pty/PtySessionManager.ts`, đối chiếu `windowsSpawn.ts` và `processRegistry.ts`. Xác định lỗi ở ứng dụng hay tiến trình phụ của node-pty trước khi sửa.
+- [x] Đảm bảo dọn tài nguyên đúng một lần và không kết thúc PID đã được tái sử dụng. Chạy lại 5 lần, đối chiếu stderr và danh sách PID. Nếu lỗi thư viện còn xuất hiện, ghi ca tái hiện và giữ hạng mục mở.
 
 ### 12.6. P2 · Giảm resize và kiểm tra hiển thị ConPTY
 
-- [ ] Tạo `tests/unit/terminalDimensions.test.ts` cho container ẩn, kích thước tối thiểu, thay đổi font và hai lần đo giống nhau. Kiểm tra số lần gọi `resize` và số frame WS gửi đi.
-- [ ] Trong `client/src/terminal/TerminalView.tsx`, dùng `fitAddon.proposeDimensions()`, trừ một cột an toàn, giới hạn theo `PROTOCOL_LIMITS` rồi resize tối đa một lần. Giữ lần đồng bộ bắt buộc khi WS mới mở.
-- [ ] Đọc build Windows của máy chạy PTY và truyền `windowsPty.buildNumber` nhất quán cho client và `server/src/pty/HeadlessScreenBuffer.ts`. Giữ cách cũ khi không xác định được build.
-- [ ] Chạy `tests/unit/headlessReplay.test.ts`. Kéo thanh chia, đổi font, chuyển tab và reconnect với tiếng Việt, emoji, dòng dài sát mép phải. Kiểm tra không mất ký tự, nhảy dòng hay gửi lặp cùng kích thước.
+- [x] Tạo `tests/unit/terminalDimensions.test.ts` cho container ẩn, kích thước tối thiểu, thay đổi font và hai lần đo giống nhau. Kiểm tra số lần gọi `resize` và số frame WS gửi đi.
+- [x] Trong `client/src/terminal/TerminalView.tsx`, dùng `fitAddon.proposeDimensions()`, trừ một cột an toàn, giới hạn theo `PROTOCOL_LIMITS` rồi resize tối đa một lần. Giữ lần đồng bộ bắt buộc khi WS mới mở.
+- [x] Đọc build Windows của máy chạy PTY và truyền `windowsPty.buildNumber` nhất quán cho client và `server/src/pty/HeadlessScreenBuffer.ts`. Giữ cách cũ khi không xác định được build.
+- [x] Chạy `tests/unit/headlessReplay.test.ts`. Thay đổi kích thước cửa sổ và bật/tắt Split View, đổi font, chuyển tab và reconnect với tiếng Việt, emoji, dòng dài sát mép phải. Kiểm tra không mất ký tự, nhảy dòng hay gửi lặp cùng kích thước.
 
 ### 12.7. P2 · Giảm thời gian chặn khi đăng ký PID
 
-- [ ] Ghi lại thời gian tra PID và độ trễ WebSocket khi mở 4 phiên. Ba lần đo đồng bộ trong đợt rà soát mất 249, 206 và 207 ms.
-- [ ] Tạo `tests/unit/processRegistry.test.ts` cho trường hợp truy vấn trả về sau khi phiên đã thoát, PID đổi thời điểm tạo, PowerShell hết hạn và server đang tắt.
-- [ ] Trong `server/src/pty/windowsSpawn.ts`, đổi `getWindowsProcessStartTime(pid: number)` sang `Promise<string | null>` bằng `execFile`, giữ giới hạn 3 giây. Cập nhật `processRegistry.ts`, `PtySessionManager.ts` và `server/src/index.ts` theo kết quả bất đồng bộ.
-- [ ] Chỉ ghi registry khi phiên và PID còn khớp. Chờ quét tiến trình cũ xong trước khi nhận phiên mới. Đo lại cùng tải, kiểm tra các tab khác vẫn nhận output trong lúc truy vấn và registry không có mục đã hết hạn.
+- [x] Ghi lại thời gian tra PID và độ trễ WebSocket khi mở 4 phiên. Ba lần đo đồng bộ trong đợt rà soát mất 249, 206 và 207 ms.
+- [x] Tạo `tests/unit/processRegistry.test.ts` cho trường hợp truy vấn trả về sau khi phiên đã thoát, PID đổi thời điểm tạo, PowerShell hết hạn và server đang tắt.
+- [x] Trong `server/src/pty/windowsSpawn.ts`, đổi `getWindowsProcessStartTime(pid: number)` sang `Promise<string | null>` bằng `execFile`, giữ giới hạn 3 giây. Cập nhật `processRegistry.ts`, `PtySessionManager.ts` và `server/src/index.ts` theo kết quả bất đồng bộ.
+- [x] Chỉ ghi registry khi phiên và PID còn khớp. Chờ quét tiến trình cũ xong trước khi nhận phiên mới. Đo lại cùng tải, kiểm tra các tab khác vẫn nhận output trong lúc truy vấn và registry không có mục đã hết hạn.
 
 ### 12.8. P2 · Tìm file và liệt kê phiên Agy khi terminal đang chạy
 
-- [ ] Dùng workspace thử có hơn 20.000 mục và bộ dữ liệu Agy giả. Ghi thời gian tìm lần đầu, lần có cache và độ trễ terminal trong lúc tìm.
-- [ ] Mở rộng `tests/unit/fileSearchService.test.ts` cho thư mục không đọc được, hai truy vấn đồng thời và xóa cache khi đang quét. Giữ thứ tự kết quả, bộ lọc và trần 20.000 mục.
-- [ ] Chuyển duyệt thư mục trong `server/src/services/fileSearchService.ts` sang `fs.promises.readdir` với số tác vụ đồng thời hữu hạn. Đổi hai hàm tìm kiếm sang trả Promise và cập nhật các nơi gọi, kể cả xử lý lỗi trong Express 4.
-- [ ] Đo riêng khâu liệt kê Agy trong `server/src/services/cliSettingsService.ts`. Chuyển phần I/O đồng bộ gây chậm sang async, giữ lọc workspace, pinned và dung lượng thư mục brain. Dùng dữ liệu giả trong `tests/unit/cliSettings.test.ts`, không sửa cơ sở dữ liệu Agy thật.
-- [ ] Đối chiếu kết quả trước và sau, gồm truy vấn rỗng, tên tiếng Việt và thao tác gõ nhanh. Kết quả cũ không được ghi đè truy vấn mới.
+- [x] Dùng workspace thử có hơn 20.000 mục và bộ dữ liệu Agy giả. Ghi thời gian tìm lần đầu, lần có cache và độ trễ terminal trong lúc tìm.
+- [x] Mở rộng `tests/unit/fileSearchService.test.ts` cho thư mục không đọc được, hai truy vấn đồng thời và xóa cache khi đang quét. Giữ thứ tự kết quả, bộ lọc và trần 20.000 mục.
+- [x] Chuyển duyệt thư mục trong `server/src/services/fileSearchService.ts` sang `fs.promises.readdir` với số tác vụ đồng thời hữu hạn. Đổi hai hàm tìm kiếm sang trả Promise và cập nhật các nơi gọi, kể cả xử lý lỗi trong Express 4.
+- [x] Đo riêng khâu liệt kê Agy trong `server/src/services/cliSettingsService.ts`. Chuyển phần I/O đồng bộ gây chậm sang async, giữ lọc workspace, pinned và dung lượng thư mục brain. Dùng dữ liệu giả trong `tests/unit/cliSettings.test.ts`, không sửa cơ sở dữ liệu Agy thật.
+- [x] Đối chiếu kết quả trước và sau, gồm truy vấn rỗng, tên tiếng Việt và thao tác gõ nhanh. Kết quả cũ không được ghi đè truy vấn mới.
 
 ### 12.9. P2 · Chỉ tải Monaco khi cần trình soạn thảo
 
-- [ ] Build và kiểm tra `client/dist/index.html` cùng Network khi tắt cache. Mốc cũ có preload `monaco-vendor` khoảng 4,74 MB trước gzip.
-- [ ] Tìm import tĩnh trong `client/src/App.tsx`, `components/CodeWorkspaceDrawer.tsx`, `components/MonacoCodeEditor.tsx` và cấu hình chia bundle ở `client/vite.config.ts`. Giữ editor, worker và CSS Monaco sau điểm import động.
-- [ ] Build lại và mở riêng terminal. Xác nhận chưa tải Monaco. Mở file, Git Diff và Timeline để kiểm tra editor, worker, tô màu và việc mở lại. Ghi số byte tải ban đầu trước và sau.
+- [x] Build và kiểm tra `client/dist/index.html` cùng Network khi tắt cache. Mốc cũ có preload `monaco-vendor` khoảng 4,74 MB trước gzip.
+- [x] Tìm import tĩnh trong `client/src/App.tsx`, `components/CodeWorkspaceDrawer.tsx`, `components/MonacoCodeEditor.tsx` và cấu hình chia bundle ở `client/vite.config.ts`. Giữ editor, worker và CSS Monaco sau điểm import động.
+- [x] Build lại và mở riêng terminal. Xác nhận chưa tải Monaco. Mở file, Git Diff và Timeline để kiểm tra editor, worker, tô màu và việc mở lại. Ghi số byte tải ban đầu trước và sau.
 
-### 12.10. P2 · Tạo bộ kiểm thử trình duyệt trước khi tách file
+**Gói C · 25/12/2026** — Edge tải ban đầu 1.228.076 byte JS và CSS sau giải nén, giảm 80,1% từ 6.155.894 byte. Tách helper dùng chung của Vite khỏi Monaco. Đã kiểm tra cây thư mục, editor TypeScript, worker, Git Diff, mở lại editor và Timeline trên workspace tạm.
+
+<a id="goi-d"></a>
+
+### 12.10. Gói D · Xác nhận quyền và tương tác TUI
+
+**P0 · Telegram trước khi sửa.** Khi thử `detectPromptKind()` với menu ba mục có dấu ❯, hàm trả về `numbered`. Nhánh Từ chối mặc định chọn 2, có thể trùng lựa chọn cho phép lâu dài. Với mẫu Codex có dấu › và lựa chọn 3 là No, hàm trả về `null`. Đây là kết quả thử bộ nhận diện, chưa ghi nhận trường hợp cấp quyền nhầm trên tài khoản thật.
+
+- [x] Tạo test trong `tests/unit/telegramBridgeService.test.ts` cho menu Yes/No, Yes/Always/No, Codex có phím y/Esc, câu hỏi y/n, output bị cắt và menu chưa xác định. Kiểm tra cả nút trong tin nhắn và bàn phím Telegram.
+- [x] Sửa `telegramBridgeService.ts` để xác định thao tác từ nhãn và phím thực tế. Từ chối không được chọn mục cho phép. Đồng ý chỉ duyệt một lần. Nếu chưa chắc chắn, giữ nguyên trạng thái và yêu cầu chọn trực tiếp trong TUI.
+- [x] Gắn yêu cầu xác nhận với đúng phiên và đúng menu còn hiệu lực. Bỏ qua thao tác lặp, tin nhắn cũ, phiên đã đóng hoặc menu đã đổi. Kiểm tra với hai tab cùng chờ xác nhận.
+
+**P1 · Thanh nhanh.** Đã thử Codex 0.180.0 và Claude 2.1.358 với API cục bộ. Trong chat, nút mặc định tách Enter khoảng 350 ms. Với menu đã nhận diện, chỉ gửi phím chọn. Edge đã kiểm tra dữ liệu gửi cho ba CLI bằng phiên mô phỏng. Agy còn cần thử trên phiên đăng nhập thật.
+
+- [x] Dùng chung quy tắc nhận diện và chọn phím cho Terminal, Structured và Telegram. Giữ nguyên phím tự cấu hình. Hiển thị lựa chọn theo menu thực tế, phân biệt duyệt một lần và cho phép lâu dài. Thử menu khác ngôn ngữ, đổi thứ tự, xuống dòng và lịch sử còn chứa menu cũ.
+- [x] Trả kết quả gửi từ `terminalSend.ts` lên `App.tsx`. Chỉ xóa trạng thái chờ khi phù hợp, báo rõ khi đang bận, mất quyền hoặc chưa rõ kết quả. Chặn nhấp đúp và không tự gửi lại.
+- [ ] Thử Đồng ý, Từ chối, số, Enter, Esc, Tab, Ctrl+C, Ctrl+U và các nút sửa bản nháp trên Codex, Claude và Agy. Đối chiếu phím nhận được và hành động thực tế của CLI. Kiểm tra không gửi dư Enter, xóa nhầm bản nháp hoặc chạy prompt ghim khi chỉ muốn chèn.
+- [x] Tái hiện lỗi nội dung dồn trái khi đổi tab, thoát Split View, thay zoom, F5 hoặc mở lại tab ẩn có output dài. So sánh số cột xterm và PTY sau khi bố cục ổn định. Kiểm tra dòng mới, tiếng Việt, emoji và ký tự sát mép phải. Lưu ảnh trước và sau trong workspace thử.
+
+**Kết quả gói D · 25/12/2026**
+
+- Đã thay lựa chọn số cố định bằng `shared/src/permissionMenu.ts`. Bot đối chiếu tin nhắn, mã yêu cầu, phiên, màn hình đã vẽ và thao tác nhập. Bàn phím yêu cầu trả lời tin gốc. Đã thử hai tab và tin cũ với Telegram mô phỏng. Chưa gửi tin qua bot thật.
+- Edge kiểm tra các nút với ba phiên mô phỏng. Dùng Codex 0.180.0 và Claude 2.1.358 thật với API cục bộ để thử duyệt một lần, Esc, Enter, Ctrl+U, Tab và Ctrl+C. Agy trong hồ sơ tạm chỉ hiện màn hình đăng nhập, nên mục kiểm tra CLI thật vẫn mở.
+- Ở chiều rộng pane 1.626 px, trước sửa xterm còn rộng 760 px ngay khi chuyển tab. Sau sửa, thoát Split View đồng bộ lên 1.576 px, tab vừa hiện ẩn khung hẹp tới khi xterm vẽ lại. Đo được 95 cột khi chia đôi, 197 cột khi mở rộng, 155 cột ở zoom CSS 125%, 197 cột sau F5 và đổi tab. Đã thử thêm 50 dòng dài vào tab ẩn. Dòng mới giữ tiếng Việt, emoji và ký tự cuối. Windows 10 có thể giữ ngắt dòng cũ trong lịch sử.
+- Ảnh thử Edge ở `%TEMP%/studioC-8x8pqI` (trước) và `%TEMP%/studioC-bl5x5u` (sau), gồm `back-first.png`, `switched-first.png` và `restored.png`. Để chụp khung đầu, bài thử kéo dài riêng timer 50 ms. Số đo trước sửa cũng đã được kiểm tra với timer mặc định.
+- Build đạt, `npm test` đạt 178/178 trong 39 tệp khi chạy riêng, không tăng timeout. Cảnh báo kích thước bundle Monaco vẫn còn.
+
+**Bổ sung cuộn Agy · 25/12/2026.** Đã xử lý bánh xe khi Agy bắt chuột, nút Cuối trong màn hình riêng và lỗi cắt hàng khi cửa sổ thấp. Phiên mới dùng chế độ inline. Edge với PTY thử cuộn hết 220 dòng. Agy 1.6.4 xác nhận buffer thường ở màn hình đăng nhập. Build và 181/181 kiểm thử đạt. Giữ mục kiểm tra hội thoại thật ở trên.
+
+**Kiểm tra Browser MCP · 25/12/2026.** Đã sửa lỗi xterm tính thiếu một màn hình khi tab ẩn nhận output. Trong ca thử 25 hàng, vị trí cuối tăng từ 1.121 lên đúng 1.146. Giữ dòng 173 khi tab ẩn nhận thêm 50 dòng. Sau khi tải lại giao diện, 4 phiên kết nối và hai tab Agy thật cuộn tới 265/265 và 1.025/1.025. Build đạt, Vitest 183/183. Chưa kiểm thử toàn bộ phím xác nhận trên hội thoại thật.
+
+<a id="goi-e"></a>
+
+### 12.11. P1 · Gói E · Kiểm thử trình duyệt tự động
+
+**Chưa tích hợp Playwright vào dự án.** Chạy đạt hai lượt liên tiếp trước khi tách mã ở §12.13.
 
 - [ ] Thêm Playwright vào devDependencies, `playwright.config.ts` và script `npm run test:e2e` ở thư mục gốc. Tạo `tests/e2e/fixtures/` chạy server riêng với CLI Node giả, dữ liệu tạm, cổng riêng và dọn tiến trình sau test.
 - [ ] Viết `tests/e2e/session.spec.ts` cho tạo 4 tab, giới hạn tab thứ 5 đang chạy, chia đôi, F5, đóng phiên và mở lại. Xác minh mỗi tab giữ đúng workspace và tunnel.
 - [ ] Viết `tests/e2e/composer.spec.ts` cho hai cửa sổ chiếm quyền, mất kết nối khi gửi, hàng đợi, file đính kèm và prompt dài có dấu. So sánh dữ liệu CLI giả nhận được với đầu vào.
+- [ ] Tự động hóa các ca hồi quy ở §12.10 bằng menu mô phỏng và ghi nhận phím tại CLI giả. Kiểm tra thao tác chỉnh bản nháp, đổi tab khi đang gửi, chuyển Split View và phục hồi kích thước sau F5.
 - [ ] Viết `tests/e2e/editor.spec.ts` cho tải Monaco theo nhu cầu, mở file và xem diff. Chạy `npm run test:e2e` hai lần liên tiếp, kiểm tra không còn tiến trình thử và không cần tài khoản AI thật.
 
-### 12.11. P3 · Tách file theo trách nhiệm, mỗi lần một nhóm
+<a id="goi-f"></a>
+
+### 12.12. P1 · Gói F · Hiệu năng và độ bền trên Windows
+
+**Kiểm tra sau gói C ngày 25/12/2026.** Bản build khởi động được với hồ sơ tạm. Trang chủ và `GET /api/sessions` có xác thực trả HTTP 200. Server thử đã dừng với mã 0. Chưa kiểm thử toàn diện với tài khoản thật của Codex, Claude và Agy.
+
+Lần kiểm tra đầu đạt 144/145 do ca khôi phục checkpoint theo hash vượt 5 giây. Chạy riêng Shadow Git đạt 7/7, ca này mất 1.734 ms. Chạy lại toàn bộ đạt 145/145 trong 38 file, cùng ca mất 4.560 ms.
+
+- [ ] Đo thời gian tạo checkpoint trên repo lớn, thử hai CLI cùng sửa một workspace, dừng đột ngột server thử và kiểm tra khôi phục. Theo dõi dung lượng checkpoint qua nhiều lượt.
+- [ ] Đo độ trễ từ khi bấm gửi tới lúc CLI nhận nội dung và Enter. Ghi riêng thời gian chờ Shadow Git và thử khi 4 PTY cùng xuất dữ liệu.
+- [ ] Theo dõi lỗi timeout tái xuất hiện ở `tests/unit/shadowGit.test.ts`. Đo riêng thời gian đọc Timeline, lấy diff và khôi phục khi chạy cùng các test khác trước khi quyết định điều chỉnh timeout.
+
+- [x] Chạy riêng `npm test -- tests/unit/shadowGit.test.ts` và so với 5 lần chạy toàn bộ. Đo thời gian tạo checkpoint và Undo trên repo tạm. Xác định bước gây vượt 5 giây trước khi điều chỉnh timeout, giữ kiểm tra nội dung file sau khôi phục.
+- [ ] Chạy `npm run build`, `npm test` và `npm run test:e2e` trên cùng bản mã. Ghi phiên bản, kết quả và log lỗi còn tồn tại vào `docs/STABILITY_REPORT.md`.
+- [ ] Chạy 4 PTY thử trong 15 phút. Ghi RSS, CPU, số WS, PID và dung lượng buffer từng phút. Đo p95 phản hồi Ctrl+C. Đối chiếu mục tiêu ban đầu ở mục 8 là p95 ≤ 200 ms và RSS phút 15 ≤ 1,25 lần phút 2.
+- [ ] Mở và đóng 50 lượt tab trên workspace thử. Sau khi hết thời gian giữ phiên, đối chiếu số process, session, WS và bộ nhớ với mốc đầu. Điều tra nếu tài nguyên tăng qua từng đợt.
+- [ ] Ngắt WS dưới và trên 10 phút, thử sleep/wake Windows riêng. Kiểm tra reconnect đúng phiên khi còn hạn, báo phiên hết hạn khi server đã dọn và không tự gửi lại prompt dở dang.
+- [ ] Thử thủ công với Codex, Claude, Agy và một CLI tùy chỉnh nếu có sẵn. Kiểm tra Telex/VNI, paste dài, scrollback, đổi kích thước và chuyển Terminal/Structured. Đánh dấu rõ môi trường thiếu CLI hoặc chưa đăng nhập.
+- [ ] Chạy tải 8 giờ bằng CLI giả, mở rộng đến 24 giờ nếu cần kiểm tra xu hướng bộ nhớ. Ghi các lần mất kết nối, độ trễ, tài nguyên sau khi đóng hết tab và khả năng mở phiên mới.
+- [ ] Tổng kết từng ca theo **Đạt / Lỗi / Chưa chạy**. Đính kèm bước tái hiện cho lỗi còn mở và cập nhật trạng thái mục 12 theo bằng chứng thực tế.
+
+<a id="goi-g"></a>
+### 12.13. P3 · Gói G · Tách file theo trách nhiệm, mỗi lần một nhóm
 
 Sau mỗi dòng dưới đây, chạy build, Vitest và nhóm Playwright liên quan trước khi chuyển sang dòng kế tiếp. Giữ đường dẫn API, định dạng dữ liệu lưu và hành vi phím tắt.
 
 - [ ] Tách quản lý tab và phiên từ `client/src/App.tsx` sang `client/src/hooks/useWorkspaceTabs.ts` và `useCliSession.ts`. Kiểm tra không remount `TerminalView` khi chuyển tab.
-- [ ] Tách bộ đệm Structured và phím tắt sang `useStructuredLogs.ts` và `useKeyboardShortcuts.ts`. Đo số lần render khi tab ẩn nhận output. Thêm ca lệnh di chuyển con trỏ vào `tests/unit/structuredLogParser.test.ts` trước khi chỉnh parser.
+- [ ] Tách bộ đệm Structured và phím tắt sang `useStructuredLogs.ts` và `useKeyboardShortcuts.ts`. Đo số lần render khi tab ẩn nhận output.
+- [x] Thêm ca di chuyển con trỏ trong `tests/unit/structuredLogParser.test.ts`. Structured ghép ANSI bị cắt, cập nhật dòng tiến độ, giữ lịch sử ngoài 80 dòng gần nhất và bảo vệ prompt đã gửi.
 - [ ] Tách hàng đợi, file đính kèm và dự đoán prompt từ `SmartPromptComposer.tsx` sang `client/src/features/composer/`. Kiểm tra Enter, Shift+Enter, Tab, Esc, chuyển tab và hủy dự đoán cũ.
 - [ ] Tách các nhóm cài đặt CLI và Git từ `CliSettingsModal.tsx` và `GitManagerModal.tsx` vào `client/src/features/cli-settings/` và `client/src/features/git/`. Thử đóng, mở lại và hủy thay đổi.
 - [ ] Lập danh sách method và path ngay trước khi tách route (144 khai báo ở lần kiểm tra gần nhất). Tách lần lượt sessions, CLI, Git, tunnel và Telegram vào `server/src/http/routes/`. Giữ thứ tự xác thực, giới hạn JSON và xử lý lỗi. Đối chiếu danh sách route sau từng nhóm.
@@ -595,13 +685,17 @@ Sau mỗi dòng dưới đây, chạy build, Vitest và nhóm Playwright liên q
 - [ ] Chia `client/src/index.css` thành các file trong `client/src/styles/` theo biến, bố cục, terminal, composer và modal. So sánh ảnh trước và sau ở màn hình hẹp, rộng và split view.
 - [ ] Rà tài liệu ở thư mục gốc, gom tài liệu lịch sử vào `docs/` sau khi kiểm tra liên kết. Giữ nguyên vị trí các file hướng dẫn dự án và cập nhật sơ đồ thư mục trong README.
 
-### 12.12. Nghiệm thu trên Windows
+<a id="goi-h"></a>
 
-- [ ] Chạy riêng `npm test -- tests/unit/shadowGit.test.ts` và so với 5 lần chạy toàn bộ. Đo thời gian tạo checkpoint và Undo trên repo tạm. Xác định bước gây vượt 5 giây trước khi điều chỉnh timeout, giữ kiểm tra nội dung file sau khôi phục.
-- [ ] Chạy `npm run build`, `npm test` và `npm run test:e2e` trên cùng bản mã. Ghi phiên bản, kết quả và log lỗi còn tồn tại vào `docs/STABILITY_REPORT.md`.
-- [ ] Chạy 4 PTY thử trong 15 phút. Ghi RSS, CPU, số WS, PID và dung lượng buffer từng phút. Đo p95 phản hồi Ctrl+C. Đối chiếu mục tiêu ban đầu ở mục 8 là p95 ≤ 200 ms và RSS phút 15 ≤ 1,25 lần phút 2.
-- [ ] Mở và đóng 50 lượt tab trên workspace thử. Sau khi hết thời gian giữ phiên, đối chiếu số process, session, WS và bộ nhớ với mốc đầu. Điều tra nếu tài nguyên tăng qua từng đợt.
-- [ ] Ngắt WS dưới và trên 10 phút, thử sleep/wake Windows riêng. Kiểm tra reconnect đúng phiên khi còn hạn, báo phiên hết hạn khi server đã dọn và không tự gửi lại prompt dở dang.
-- [ ] Thử thủ công với Codex, Claude, Agy và một CLI tùy chỉnh nếu có sẵn. Kiểm tra Telex/VNI, paste dài, scrollback, đổi kích thước và chuyển Terminal/Structured. Đánh dấu rõ môi trường thiếu CLI hoặc chưa đăng nhập.
-- [ ] Chạy tải 8 giờ bằng CLI giả, mở rộng đến 24 giờ nếu cần kiểm tra xu hướng bộ nhớ. Ghi các lần mất kết nối, độ trễ, tài nguyên sau khi đóng hết tab và khả năng mở phiên mới.
-- [ ] Tổng kết từng ca theo **Đạt / Lỗi / Chưa chạy**. Đính kèm bước tái hiện cho lỗi còn mở và cập nhật trạng thái mục 12 theo bằng chứng thực tế.
+### 12.14. P3 · Gói H · Tiện ích đề xuất
+
+Chưa chốt phạm vi triển khai. Rà tính năng có sẵn trước khi chọn từng mục.
+
+- [ ] Tổng hợp hạn mức từ các bảng Usage hiện có. Hiển thị nguồn, thời điểm cập nhật và trạng thái thiếu dữ liệu.
+- [ ] Cho phép đặt ngưỡng cảnh báo hạn mức và tránh thông báo lặp trong cùng kỳ.
+- [ ] Hiển thị thời gian chạy theo từng lượt AI trên mỗi tab.
+- [ ] Phân biệt trạng thái đang chạy, chờ xác nhận, hoàn thành và gặp lỗi trên tab.
+- [ ] Cho phép tìm và chèn lại prompt từ lịch sử dùng chung giữa các CLI, có lọc theo workspace và xóa lịch sử.
+- [ ] Tìm nội dung trên nhiều tab TUI và mở đúng vị trí kết quả.
+- [ ] Sao lưu và khôi phục cấu hình, cho xem trước thay đổi và loại trừ thông tin đăng nhập.
+- [ ] Thêm trang chẩn đoán phiên bản CLI, kết nối và lỗi gần nhất. Che dữ liệu nhạy cảm khi xuất báo cáo.

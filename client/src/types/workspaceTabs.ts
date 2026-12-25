@@ -11,6 +11,7 @@ export interface WorkspaceTab {
   dims: { cols: number; rows: number } | null;
   reconnectKey: number;
   takenOver: boolean;
+  controllerReady: boolean;
   viewMode: 'terminal' | 'structured';
   structuredCards: StructuredLogCard[];
   agyConversationId: string;
@@ -53,6 +54,7 @@ export function createEmptyTab(
     dims: null,
     reconnectKey: 0,
     takenOver: false,
+    controllerReady: false,
     viewMode: 'terminal',
     structuredCards: [],
     agyConversationId: '',
@@ -77,6 +79,7 @@ export function saveTabsState(
         sessionId: t.session && t.sessionState !== 'exited' ? t.session.sessionId : null,
         agyConversationId: t.agyConversationId,
         viewMode: t.viewMode,
+        tunnelId: t.tunnelId || undefined,
       })),
       activeTabId,
       splitTabId,
@@ -95,7 +98,9 @@ export function restoreTabsState(
   fallbackCli: CliId,
   fallbackWorkspace: string
 ): { tabs: WorkspaceTab[]; activeTabId: string; splitTabId: string | null } {
-  const liveById = new Map(liveSessions.map((s) => [s.sessionId, s]));
+  const liveById = new Map(
+    liveSessions.filter(s => s.state !== 'closing' && s.state !== 'exited').map(s => [s.sessionId, s])
+  );
   const matchedLiveIds = new Set<string>();
 
   let persisted: PersistedWorkspaceState | null = null;
@@ -109,6 +114,7 @@ export function restoreTabsState(
   const tabs: WorkspaceTab[] = [];
   if (persisted && Array.isArray(persisted.tabs) && persisted.tabs.length > 0) {
     for (const item of persisted.tabs) {
+      if (item.sessionId && matchedLiveIds.has(item.sessionId)) continue;
       const live = item.sessionId ? liveById.get(item.sessionId) : undefined;
       if (live) matchedLiveIds.add(live.sessionId);
       tabs.push(
@@ -118,17 +124,20 @@ export function restoreTabsState(
           sessionState: live ? live.state : null,
           agyConversationId: item.agyConversationId || '',
           viewMode: item.viewMode === 'structured' ? 'structured' : 'terminal',
+          // A running session knows which tunnel it really uses
+          tunnelId: (live ? live.tunnelId : item.tunnelId) || '',
         })
       );
     }
   }
 
-  for (const live of liveSessions) {
+  for (const live of liveById.values()) {
     if (matchedLiveIds.has(live.sessionId)) continue;
     tabs.push(
       createEmptyTab(live.cli, live.workspaceRoot, {
         session: live,
         sessionState: live.state,
+        tunnelId: live.tunnelId || '',
       })
     );
   }

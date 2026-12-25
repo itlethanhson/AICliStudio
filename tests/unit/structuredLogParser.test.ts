@@ -49,3 +49,53 @@ describe('structuredLogParser', () => {
     expect(cards[1].lines).toEqual(['Here is the updated button style.']);
   });
 });
+
+it('rewrites progress and cursor-up lines without losing genuine repeated events', () => {
+  const id = { current: 1 };
+  const initial = appendStructuredChunk([], 'same\r\nsame\r\n⠋ 10%\r', id);
+  const updated = appendStructuredChunk(initial, '⠙ 50%\x1b[K\r\n\x1b[1A\r\x1b[2K✓ Done\r\n', id);
+  expect(updated.flatMap(card => card.lines)).toEqual(['same', 'same', '✓ Done']);
+  expect(updated.at(-1)?.kind).toBe('success');
+  expect(initial.at(-1)?.lines).toContain('⠋ 10%');
+});
+
+it('handles split escape sequences, partial words and mixed tab output', () => {
+  const id = { current: 1 };
+  const first = appendStructuredChunk([], 'Tiế\x1b[3', id);
+  const other = appendStructuredChunk([], 'separate', id);
+  const second = appendStructuredChunk(first, '2mng Vi\x1b]0;hidden', id);
+  const last = appendStructuredChunk(second, ' title\x07ệt 🙂\x1b[0m\r', id);
+  expect(appendStructuredChunk(last, '\n', id)[0].lines).toEqual(['Tiếng Việt 🙂']);
+  expect(other[0].lines).toEqual(['separate']);
+});
+
+it('keeps user boundaries and supports erasing and editing columns', () => {
+  const id = { current: 1 };
+  expect(stripAnsi('abc\x1b[3DZ')).toBe('Zbc');
+  const prompt = appendUserPromptCard([], 'keep me', id);
+  const cards = appendStructuredChunk(prompt, '\x1b[4AabcX\bD\x1b[2DZ\x1b[K\r\n', id);
+  expect(cards.flatMap(card => card.lines)).toEqual(['keep me', 'abZ']);
+});
+
+it('keeps completed history across screen clears and caps cursor movement', () => {
+  const id = { current: 1 };
+  const lines = Array.from({ length: 90 }, (_, n) => 'event ' + n);
+  const cards = appendStructuredChunk([], lines.join('\r\n') + '\r\n\x1b[2J\x1b[Hnew', id);
+  expect(cards[0].lines[0]).toBe('event 0');
+  expect(cards.at(-1)?.lines.at(-1)).toBe('new');
+});
+
+it('hides stale spinner text, supports CRLF split between batches and keeps real duplicates', () => {
+  const id = { current: 1 };
+  const first = appendStructuredChunk([], '⠋ Processing 90%\r', id);
+  const second = appendStructuredChunk(first, '✓ Done\r', id);
+  const cards = appendStructuredChunk(second, '\n✓ Done\r\n', id);
+  expect(cards.flatMap(c => c.lines)).toEqual(['✓ Done', '✓ Done']);
+});
+
+it('handles an OSC link terminator across frames and edits a Unicode line', () => {
+  const id = { current: 1 };
+  const first = appendStructuredChunk([], '\x1b]8;;https://example.com\x1b', id);
+  const cards = appendStructuredChunk(first, '\\X🙂Y\x1b[1D!\x1b]8;;\x1b\\', id);
+  expect(cards[0].lines).toEqual(['X🙂!']);
+});

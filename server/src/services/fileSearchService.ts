@@ -22,28 +22,47 @@ const IGNORED_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 
 const CACHE_TTL_MS = 3000;
 const MAX_SCAN_ENTRIES = 20_000;
-const workspaceIndexCache = new Map<string, { at: number; entries: WorkspaceSearchEntry[] }>();
+const workspaceIndexCache = new Map<string, {
+  expires: number;
+  scan: Promise<WorkspaceSearchEntry[]>;
+}>();
 
-function buildWorkspaceIndex(workspaceRoot: string): WorkspaceSearchEntry[] {
-  const now = Date.now();
-  const cached = workspaceIndexCache.get(workspaceRoot);
-  if (cached && now - cached.at < CACHE_TTL_MS) {
-    return cached.entries;
+function buildWorkspaceIndex(root: string): Promise<WorkspaceSearchEntry[]> {
+  const cached = workspaceIndexCache.get(root);
+  if (cached && cached.expires > Date.now()) return cached.scan;
+  if (workspaceIndexCache.size >= 10) {
+    const oldest = workspaceIndexCache.keys().next().value;
+    if (oldest) workspaceIndexCache.delete(oldest);
   }
+  const entry = { expires: Infinity, scan: scanWorkspace(root) };
+  workspaceIndexCache.set(root, entry);
+  entry.scan.then(
+    () => { entry.expires = Date.now() + CACHE_TTL_MS; },
+    () => { if (workspaceIndexCache.get(root) === entry) workspaceIndexCache.delete(root); }
+  );
+  return entry.scan;
+}
 
+async function scanWorkspace(workspaceRoot: string): Promise<WorkspaceSearchEntry[]> {
   const entries: WorkspaceSearchEntry[] = [];
   const queue: string[] = [workspaceRoot];
   let qIdx = 0;
 
   while (qIdx < queue.length && entries.length < MAX_SCAN_ENTRIES) {
-    const dir = queue[qIdx++];
-    let dirents: fs.Dirent[];
-    try {
-      dirents = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
+    // Consume batches in queue order so the entry cap remains deterministic.
+    const batch = queue.slice(qIdx, qIdx + 8);
+    qIdx += batch.length;
+    const results = await Promise.all(batch.map(async dir => ({
+      dir,
+      dirents: await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []),
+    })));
+    for (const { dir, dirents } of results) {
+      appendDirectory(dir, dirents);
     }
+  }
+  return entries;
 
+  function appendDirectory(dir: string, dirents: fs.Dirent[]) {
     // Sort directories first, then files alphabetically at each level
     dirents.sort((a, b) => {
       if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
@@ -66,13 +85,6 @@ function buildWorkspaceIndex(workspaceRoot: string): WorkspaceSearchEntry[] {
       }
     }
   }
-
-  if (workspaceIndexCache.size >= 10) {
-    const oldestKey = workspaceIndexCache.keys().next().value;
-    if (oldestKey) workspaceIndexCache.delete(oldestKey);
-  }
-  workspaceIndexCache.set(workspaceRoot, { at: now, entries });
-  return entries;
 }
 
 export function clearWorkspaceSearchCache(workspaceRoot?: string): void {
@@ -83,15 +95,15 @@ export function clearWorkspaceSearchCache(workspaceRoot?: string): void {
   }
 }
 
-export function searchWorkspaceEntries(
+export async function searchWorkspaceEntries(
   workspaceRoot: string,
   query: string,
   options?: { limit?: number; kind?: 'all' | 'file' | 'dir' }
-): WorkspaceSearchEntry[] {
+): Promise<WorkspaceSearchEntry[]> {
   const limit = Math.min(200, Math.max(1, options?.limit ?? 80));
   const kindFilter = options?.kind ?? 'all';
   const q = query.trim().toLowerCase().replace(/\\/g, '/');
-  const index = buildWorkspaceIndex(workspaceRoot);
+  const index = await buildWorkspaceIndex(workspaceRoot);
 
   const matched = index.filter((item) => {
     if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
@@ -124,6 +136,6 @@ export function searchWorkspaceEntries(
     .slice(0, limit);
 }
 
-export function searchWorkspaceFiles(workspaceRoot: string, query: string, limit = 25): string[] {
-  return searchWorkspaceEntries(workspaceRoot, query, { limit, kind: 'all' }).map((e) => e.path);
+export async function searchWorkspaceFiles(workspaceRoot: string, query: string, limit = 25): Promise<string[]> {
+  return (await searchWorkspaceEntries(workspaceRoot, query, { limit, kind: 'all' })).map((e) => e.path);
 }

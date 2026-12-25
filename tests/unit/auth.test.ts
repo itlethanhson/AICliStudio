@@ -27,3 +27,17 @@ describe('AuthService', () => {
     expect(auth.consumeWsTicket(ticket2, 'sess-1')).toBe(false); // one-time use
   });
 });
+
+it('allows only the configured loopback Vite origin during development', () => {
+  const dev = new AuthService(3456, 'test', true);
+  const production = new AuthService(3456, 'test');
+  const origin = 'http://127.0.0.1:5173';
+  expect(dev.isValidOrigin(origin, true)).toBe(true);
+  expect(production.isValidOrigin(origin, true)).toBe(false);
+  for (const service of [dev, production]) {
+    expect(service.isValidHost('127.0.0.1:5173')).toBe(false);
+    expect(service.isValidOrigin('http://localhost:5173', true)).toBe(false);
+    expect(service.isValidOrigin('http://127.0.0.1:5174', true)).toBe(false);
+    expect(service.isValidOrigin('https://evil.com', true)).toBe(false);
+  }
+});

@@ -1,3 +1,5 @@
+import { PermissionButtons } from './PermissionButtons';
+import type { PromptSender, QuickSender, ActiveMenu } from '../terminal/terminalSend';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
@@ -19,12 +21,13 @@ interface SmartPromptComposerProps {
   activeFile?: string | null;
   disabled?: boolean;
   checkpointRefreshKey?: number;
-  onSendToTerminal: (text: string) => void;
-  onSendRawToTerminal?: (raw: string) => void;
+  onSendToTerminal: PromptSender;
+  quickNotice?: string;
+  onSendRawToTerminal?: QuickSender;
   onGrabTerminalError?: () => string;
   externalDraftInjection?: { id: number; text: string } | null;
   isAiStreaming?: boolean;
-  promptNeedsConfirm?: boolean;
+  menu?: ActiveMenu | null;
   onRequestUndo: (status: CheckpointStatus | null) => void;
   onOpenTimeline?: () => void;
   onOpenGitManager?: () => void;
@@ -407,14 +410,15 @@ export function SmartPromptComposer({
   cli,
   gitBranch,
   activeFile,
-  disabled,
+  disabled: disconnected,
   checkpointRefreshKey = 0,
   onSendToTerminal,
+  quickNotice,
   onSendRawToTerminal,
   onGrabTerminalError,
   externalDraftInjection,
   isAiStreaming = false,
-  promptNeedsConfirm = false,
+  menu,
   onRequestUndo,
   onOpenTimeline,
   onOpenGitManager,
@@ -423,6 +427,11 @@ export function SmartPromptComposer({
   sessionConfigLabel,
   sessionConfigContent,
 }: SmartPromptComposerProps) {
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const disabled = disconnected || sending;
+  const [sendNotice, setSendNotice] = useState('');
+  const [waitingForOutput, setWaitingForOutput] = useState(false);
   const [showSessionConfig, setShowSessionConfig] = useState(false);
   const configMenuRef = useRef<HTMLDivElement | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -543,15 +552,45 @@ export function SmartPromptComposer({
   const [autoRunQueue, setAutoRunQueue] = useState(true);
   const queueDispatchTimerRef = useRef<number | null>(null);
 
-  const dispatchQueuedPrompt = (item: { id: string; text: string }) => {
-    setPromptQueue((prev) => prev.filter((q) => q.id !== item.id));
-    onSendToTerminal(item.text);
-    if (!item.text.startsWith('/')) {
-      void api
-        .createCheckpoint(sessionId, item.text.slice(0, 60))
-        .then((res) => setCheckpointStatus(res.status))
-        .catch(() => {});
+  const deliver = async (prompt: string, label = prompt) => {
+    if (disconnected || sendingRef.current) return false;
+    sendingRef.current = true;
+    setSending(true);
+    setSendNotice('');
+    setWaitingForOutput(!isAiStreaming);
+    try {
+      const saveCheckpoint = async () => {
+        const checkpoint = await api.createCheckpoint(sessionId, label.slice(0, 60));
+        setCheckpointStatus(checkpoint.status);
+      };
+      const result = await onSendToTerminal(prompt, label.startsWith('/') ? undefined : saveCheckpoint);
+      if (result === 'sent') return true;
+      setWaitingForOutput(false);
+      setAutoRunQueue(false);
+      setSendNotice(result === 'pending-edit'
+        ? 'Còn bản dán trước. Hãy xóa nội dung trong TUI trước khi gửi prompt khác.'
+        : result === 'uncertain'
+          ? 'Có thể đã gửi một phần. Kiểm tra terminal trước khi gửi lại.'
+          : 'Chưa gửi được. Hãy kiểm tra kết nối terminal.');
+      return false;
+    } catch (error) {
+      setWaitingForOutput(false);
+      setAutoRunQueue(false);
+      setSendNotice(`Chưa gửi Enter. Lỗi checkpoint: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
+  };
+
+  useEffect(() => {
+    if (isAiStreaming) setWaitingForOutput(false);
+  }, [isAiStreaming, waitingForOutput]);
+
+  const dispatchQueuedPrompt = async (item: { id: string; text: string }) => {
+    if (!(await deliver(item.text))) return;
+    setPromptQueue((prev) => prev.filter((q) => q.id !== item.id));
   };
 
   useEffect(() => {
@@ -559,7 +598,7 @@ export function SmartPromptComposer({
       window.clearTimeout(queueDispatchTimerRef.current);
       queueDispatchTimerRef.current = null;
     }
-    if (!isAiStreaming && !disabled && autoRunQueue && promptQueue.length > 0) {
+    if (!isAiStreaming && !waitingForOutput && !disabled && autoRunQueue && promptQueue.length > 0) {
       const nextItem = promptQueue[0];
       queueDispatchTimerRef.current = window.setTimeout(() => {
         queueDispatchTimerRef.current = null;
@@ -572,7 +611,7 @@ export function SmartPromptComposer({
         queueDispatchTimerRef.current = null;
       }
     };
-  }, [isAiStreaming, disabled, autoRunQueue, promptQueue]);
+  }, [isAiStreaming, waitingForOutput, disabled, autoRunQueue, promptQueue]);
 
   useEffect(() => {
     if (isAiStreaming && !prevStreamingRef.current) {
@@ -1223,8 +1262,7 @@ export function SmartPromptComposer({
     }
     if (parts.length === 0) return;
 
-    // Send immediately to terminal without blocking on Shadow Git commit
-    onSendToTerminal(parts.join(' '));
+    if (!(await deliver(parts.join(' '), effectiveText))) return;
     if (trimmed) {
       setPromptHistory((prev) => {
         const next = [trimmed, ...prev.filter((item) => item !== trimmed)].slice(0, 50);
@@ -1237,20 +1275,10 @@ export function SmartPromptComposer({
       });
       setHistoryIdx(-1);
     }
-    setText('');
-    setImages([]);
+    setText(current => current === text ? '' : current);
+    setImages(current => current.filter(image => !images.includes(image)));
     setFileQuery(null);
     setSlashQuery(null);
-
-    // Pre-turn Shadow Git checkpoint in background (non-blocking)
-    if (!effectiveText.startsWith('/')) {
-      void api
-        .createCheckpoint(sessionId, trimmed.slice(0, 60))
-        .then((res) => setCheckpointStatus(res.status))
-        .catch(() => {
-          // Non-fatal: still allow sending prompt
-        });
-    }
   };
 
   const handleQueueCurrent = () => {
@@ -1780,8 +1808,9 @@ export function SmartPromptComposer({
                                   onMouseLeave={() => setHoveredTip(null)}
                                   onClick={() => {
                                     setHoveredTip(null);
-                                    onSendToTerminal(g.cmd);
-                                    setShowSnippets(false);
+                                    void deliver(g.cmd).then(sent => {
+                                      if (sent) setShowSnippets(false);
+                                    });
                                   }}
                                   title="Gửi cho AI CLI"
                                 >
@@ -2212,10 +2241,13 @@ export function SmartPromptComposer({
               <button
                 type="button"
                 className={`composer-chip ${autoRunQueue ? 'active' : ''}`}
-                onClick={() => setAutoRunQueue((v) => !v)}
+                onClick={() => {
+                  setWaitingForOutput(false);
+                  setAutoRunQueue(v => !v);
+                }}
                 title="Tự động gửi prompt tiếp theo khi AI chạy xong"
               >
-                {autoRunQueue ? 'Tự chạy: Bật' : 'Tự chạy: Tắt'}
+                {autoRunQueue && waitingForOutput ? 'Chờ CLI phản hồi' : autoRunQueue ? 'Tự chạy: Bật' : 'Tự chạy: Tắt'}
               </button>
               <button
                 type="button"
@@ -2273,17 +2305,20 @@ export function SmartPromptComposer({
 
       <div className="composer-quick-bar">
         <div className="composer-quick-group">
+          {menu && onSendRawToTerminal &&
+            <PermissionButtons menu={menu} send={onSendRawToTerminal} disabled={disabled} />}
           {onSendRawToTerminal &&
             quickBarConfig.quickReplies
+              .filter(qr => !menu || !DEFAULT_QUICK_BAR_CONFIG.quickReplies.some(item => item.id === qr.id && item.raw === qr.raw))
               .filter((qr) => qr.enabled && qr.label.trim())
               .map((qr) => (
                 <button
                   key={qr.id}
                   type="button"
-                  className={`composer-chip ${promptNeedsConfirm ? 'is-urgent' : ''}`}
+                  className="composer-chip"
                   disabled={disabled}
                   title={`Gửi "${formatRawForInput(qr.raw)}" xuống CLI`}
-                  onClick={() => onSendRawToTerminal(qr.raw)}
+                  onClick={() => onSendRawToTerminal(qr.raw, qr.id)}
                 >
                   {qr.label}
                 </button>
@@ -2316,8 +2351,8 @@ export function SmartPromptComposer({
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
               disabled={disabled}
               title="Xóa nhanh toàn bộ nội dung đang nhập trong ô chat AI (Ctrl+U) và ô prompt ở dưới"
-              onClick={() => {
-                onSendRawToTerminal?.('\x15');
+              onClick={async () => {
+                if (onSendRawToTerminal && await onSendRawToTerminal('\x15') !== 'sent') return;
                 setText('');
                 setImages([]);
                 setFileQuery(null);
@@ -2901,6 +2936,9 @@ export function SmartPromptComposer({
             <span>Mẫu</span>
           </button>
 
+          {sending && <span className="badge muted" role="status">Đang chờ gửi Enter…</span>}
+          {quickNotice && <span className="badge warn" role="alert">{quickNotice}</span>}
+          {sendNotice && <span className="badge warn" role="alert">{sendNotice}</span>}
           {localNotice && (
             <span className="badge ok" style={{ fontSize: 11 }}>
               {localNotice}
@@ -2957,7 +2995,8 @@ export function SmartPromptComposer({
             ref={textareaRef}
             className="composer-textarea"
             rows={1}
-            disabled={disabled}
+            disabled={disconnected}
+            readOnly={sending}
             value={text}
             placeholder="Nhập prompt (Enter gửi · Shift+Enter xuống dòng)..."
             onScroll={(e) => {

@@ -66,9 +66,9 @@ Tính năng **Telegram Bridge (Remote Mode)** cho phép bạn theo dõi trạng 
 
 | Tình huống / Lệnh | Tác dụng |
 | :--- | :--- |
-| Bấm nút **`✅ Đồng ý (y)`** / **`❌ Từ chối (n)`** | Gửi ngay `y` hoặc `n` vào phiên CLI đang hỏi quyền `(y/n)` |
-| Bấm nút **`✅ Chọn 1 (Yes)`** / **`❌ Chọn 2 (No)`** | Tự nhận diện menu chọn số (`❯ 1. Yes / 2. No`) và gửi `1` hoặc `2` |
-| Nhắn `y`, `yes`, `n`, `no`, `1`, `2` | Trả lời nhanh prompt đang chờ trên TUI |
+| Bấm **✅ Đồng ý một lần** hoặc **❌ Từ chối** trong thông báo | Bot đối chiếu lại phiên và menu hiện tại, gửi đúng phím hiển thị. Chọn quyền lâu dài trực tiếp trong TUI nếu cần. |
+| Dùng tính năng **Trả lời** của Telegram trên tin xin quyền rồi nhắn `y`, `yes`, `n`, `no` hoặc dùng bàn phím Đồng ý/Từ chối | Tin trả lời phải gắn với thông báo gốc. Nếu ứng dụng Telegram không gắn được tin trả lời, dùng nút trong thông báo. |
+| Menu chưa rõ, tin cũ, bấm lặp, gửi số hoặc không chọn tin để trả lời | Bot không tự chọn thay người dùng. Mở TUI để kiểm tra. Nút cũ trước khi cập nhật hoặc khởi động lại đã hết hiệu lực. |
 | Nhắn `/status` hoặc `/sessions` | Liệt kê các phiên CLI đang chạy kèm nút **🎯 Chọn** tab & **📺 Tail** từng phiên |
 | Nhắn `/use <mã_phiên>` | Ghim tab CLI làm đích điều khiển (gõ `/use` không kèm mã để bỏ ghim) |
 | Nhắn `/tail` (hoặc `/tail 30`, `/tail <mã>`) | Xem nhanh 20 dòng cuối (tối đa 40 dòng) trên màn hình TUI |

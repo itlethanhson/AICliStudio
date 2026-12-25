@@ -76,6 +76,7 @@ AICliStudio/
 │   └── types/
 │       └── workspaceTabs.ts        # Quản lý state Multi-Tab, Split View & Session Resume
 │   └── utils/
+│       ├── structuredOutput.ts     # Xử lý ANSI và vị trí con trỏ giữa các đợt output
 │       └── structuredLogParser.ts  # Tách ANSI & phân loại dòng stdout thành Structured Cards
 └── tests/
     ├── unit/                       # auth, cliSettings, conversationPortability,
@@ -91,20 +92,32 @@ AICliStudio/
 ## 3. Tính năng chính
 
 ### 3.1. Điều phối đa CLI AI (Multi-CLI Studio)
+- Khi mở menu **Model** của Codex ở màn hình khởi chạy hoặc Composer, ứng dụng đọc lại danh sách từ `$CODEX_HOME/models_cache.json` (mặc định `~/.codex/models_cache.json`). Mục **Mặc định** dùng cấu hình CLI. Nếu cache chưa có, bạn vẫn có thể dùng model trong `config.toml` hoặc lựa chọn đã lưu. Danh sách thay đổi khi Codex cập nhật cache.
 - Hỗ trợ chuyển đổi mượt mà giữa **Codex CLI (`codex`)**, **Claude Code CLI (`claude`)** và **Antigravity CLI (`agy`)**.
 - Chọn **Permission Mode** (`default`, `auto-edit`, `full-auto` / bypass) và **Reasoning Effort** (`default`, `low`, `medium`, `high`) trực tiếp trên giao diện.
 - Tự động phát hiện trạng thái cài đặt và phiên bản của từng CLI trên máy (`GET /api/cli/status`).
 
 ### 3.2. Terminal thực, Multi-Tab, Split View & Khôi phục phiên (PTY + Replay)
+- Nhấp liên kết HTTP hoặc HTTPS trong terminal để mở ngay ở tab mới. Với liên kết có nhãn, rê chuột lên nhãn để xem URL đích trước khi mở.
+- Khi tải lại hoặc kết nối lại, các tab nền giữ kích thước của phiên trên server để tránh ngắt dòng sớm. Khi mở tab, terminal tự điều chỉnh theo vùng hiển thị.
+- Khi quay lại tab có thêm nội dung, thanh cuộn cập nhật theo lịch sử mới. Nếu bạn đang đọc dòng cũ, dùng **Cuối** để trở về dòng mới nhất.
+- Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, nút này gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
+- Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 350 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
+- Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để dùng bàn phím hoặc nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
 - Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, hỗ trợ tối đa 4 phiên song song), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
 - **Multi-Tab & Split View**: Thanh **Tab Bar** cho phép mở nhiều tab (`+ Tab`), chuyển qua lại không mất kết nối nền, và bật **Split View** để làm việc song song 2 khung cạnh nhau.
 - **Session Resume**: Tự động lưu bố cục tab, Split View và `sessionId` vào `localStorage`, đối soát với server khi tải lại trang để kết nối lại đúng buffer đang chạy.
 - **Restart 1-click**: Nút `Restart` trên Topbar tự động `Kill` phiên PTY cũ và `Start` phiên mới để nạp lại biến môi trường và cấu hình; nếu bước Handoff lỗi, phiên PTY đang chạy vẫn được bảo toàn.
+- Khi kết nối lại, server tạm dừng PTY nếu output chờ phát lại đạt 256 KiB. Nếu lượng chờ vượt 1 MiB, trình duyệt kết nối lại để nhận ảnh chụp màn hình mới.
 - **Headless Screen Buffer**: Server duy trì bản sao màn hình terminal bằng `@xterm/headless` và **replay** tức thì về trình duyệt khi F5 hoặc Reconnect.
-- Hỗ trợ cơ chế **Single Active Client / Takeover** khi mở ở tab mới.
+- Mỗi phiên có một cửa sổ điều khiển. Khi cửa sổ khác tiếp quản, chọn **Chiếm lại quyền** ngay trong tab để kết nối lại. Chờ terminal sẵn sàng trước khi gửi.
+- Phiên tạo qua HTTP chờ tối đa 60 giây để trình duyệt kết nối lần đầu. Sau khi đã kết nối, server giữ phiên 10 phút nếu mất mạng.
+- Khi tải lại trang, mỗi tab dùng đường hầm thực tế của phiên đang chạy hoặc lựa chọn đã lưu của tab trống. Nếu đường hầm đã bị xóa, hãy chọn lại hoặc chọn **Mặc định** để dùng IP máy.
 
 ### 3.3. Smart Prompt Composer (Soạn thảo thông minh)
-- Hỗ trợ nhập prompt đa dòng, gửi qua WebSocket xuống PTY của CLI đang chạy.
+- Nhấn **Enter** để gửi, **Shift+Enter** để xuống dòng. Với Codex và Claude, Composer chờ khoảng 0,35–1 giây sau khi dán rồi gửi một phím Enter để CLI kịp xử lý nội dung. Không cần nhấn Enter lần hai.
+- Composer giữ nháp, tệp và mục chờ trong tab cho đến khi gửi được cả nội dung và Enter qua cùng WebSocket. Nếu kết nối gián đoạn giữa chừng, **Tự chạy** sẽ tắt. Kiểm tra terminal trước khi gửi lại để tránh lặp lệnh.
+- Hàng đợi tự động chờ CLI có output rồi ngừng xuất trước khi gửi tiếp. Dùng **Chạy ngay** nếu CLI im lặng và bạn đã kiểm tra phiên.
 - **`@` File Mention**: Gõ `@` để tìm và chèn đường dẫn file trong workspace (`fileSearchService`, tự bỏ qua `node_modules`, `.git`, `dist`...).
 - **Dán / Đính kèm ảnh**: Dán trực tiếp ảnh (`Ctrl+V`) hoặc chọn file để lưu tạm vào session và chèn đường dẫn cho CLI đọc.
 - **Slash Commands tích hợp**:
@@ -113,8 +126,9 @@ AICliStudio/
   - `/snippet`: Chèn nhanh mẫu prompt tái sử dụng (`snippetService`).
 
 ### 3.4. Shadow Git Checkpoints (`/undo` an toàn)
-- Tự động tạo kho Git ẩn tại `~/.aiclistudio/shadows/<sessionId>` tách biệt hoàn toàn khỏi `.git` gốc của dự án.
-- Mỗi checkpoint chụp lại trạng thái working tree trước/sau khi agent sửa code, cho phép `/undo` quay lại ngay cả khi dự án không dùng Git hoặc chưa commit.
+- Các tab cùng workspace dùng chung kho Shadow Git tại `~/.aiclistudio/checkpoints/<hash>/.git`. Server xử lý lần lượt các thao tác checkpoint, Undo và khôi phục trong từng workspace.
+- Với prompt thông thường, Composer dán ngay vào TUI và lưu checkpoint trong lúc chờ CLI xử lý nội dung. Composer chỉ gửi Enter sau khi cả hai bước hoàn tất. Nếu terminal chưa bật chế độ dán nguyên khối, prompt nhiều dòng sẽ đợi lưu xong mới dán. Các lệnh bắt đầu bằng `/` được xử lý riêng.
+- Nếu lưu lỗi, Composer giữ nháp hoặc mục chờ và tắt **Tự chạy**. Khi vẫn điều khiển cùng phiên và chưa sửa nội dung, bạn có thể gửi lại để thử lưu mà không dán trùng. Nếu mất kết nối hay đã sửa trực tiếp trong TUI, kiểm tra dòng nhập trước khi gửi lại.
 - Trước mỗi lần Undo/khôi phục, bản hiện tại được tự động sao lưu (giữ 20 bản gần nhất) và có thể lấy lại trong `/timeline`.
 
 ### 3.5. Shared Context, Persistent Memory & Agy Handoff
@@ -125,7 +139,9 @@ AICliStudio/
 - Giao diện **CLI & API Settings** (`CliSettingsModal.tsx`):
   - Cấu hình trực tiếp **Claude** (`~/.claude/settings.json`: Base URL, Auth Token, Model) và **Codex** (`~/.codex/auth.json`, `~/.codex/config.toml`: API Key, Model, Base URL).
   - Hiển thị **Tài khoản Agy (Google)** đang đăng nhập, chọn **Model Agy**, theo dõi **Hạn mức tuần/giờ & thời gian reset**.
-  - Tab **Claude CLI** hiển thị gói đăng nhập, **hạn mức 5 giờ / 7 ngày** và token theo model; nhãn `Đã dùng 5h · 7d` nằm ở thanh trạng thái. Hạn mức chỉ có sau phản hồi đầu tiên của một phiên Claude mở trong AICliStudio (gói Pro/Max).
+  - Chọn **Codex CLI** hoặc **Claude CLI** để xem **Mức sử dụng tài khoản**. Bấm nhãn Usage trên thanh trạng thái để mở đúng tab. Mỗi kỳ 5 giờ và 7 ngày hiển thị phần trăm đã dùng, còn lại, thời gian đặt lại và cảnh báo từ 85%. Bảng tự làm mới mỗi phút khi trang hiển thị. Bấm **Làm mới** để kiểm tra ngay.
+  - Codex đọc tài khoản và hạn mức ChatGPT qua [Codex App Server](https://developers.openai.com/codex/app-server/). Claude lấy hạn mức từ [status line](https://code.claude.com/docs/en/statusline) khi CLI cung cấp sau phản hồi trong phiên mở từ AICliStudio. Dự án có status line riêng được giữ nguyên. Khi hết kỳ hoặc thiếu dữ liệu, ứng dụng chờ số liệu mới.
+  - Token theo model tính từ lịch sử trên máy của từng CLI, gồm các tài khoản từng dùng. Với Codex, Input đã bao gồm token đọc từ cache. Ứng dụng không gửi prompt để kiểm tra Usage.
   - Nút **Test kết nối** (`POST /api/cli/test`) kiểm tra trực tiếp CLI/API với `stdin` đóng (`stdio: ['ignore', 'pipe', 'pipe']`) để tránh treo CLI.
   - **Tự động Passthrough `env_key`**: `envBuilder.ts` tự đọc các `env_key` khai báo trong `~/.codex/config.toml` (như `HHTECH_API_KEY`), lấy từ `process.env` hoặc dự phòng từ `~/.codex/.env` mà không làm rò rỉ biến ngoài whitelist.
   - **Chọn & Di chuyển Conversation Antigravity (`agy` / `claude` / `codex`)**:
@@ -137,9 +153,10 @@ AICliStudio/
 - Bấm nút **Code** trên Topbar để mở **CodeWorkspaceDrawer** chia đôi màn hình cùng Terminal:
   - **Tab Files**: Duyệt cây thư mục workspace, mở file với syntax highlighting, chỉnh sửa và lưu nhanh bằng `Ctrl+S`.
   - **Tab Git Diff**: Liệt kê các file đã thay đổi (`git status`) và xem so sánh trực quan bằng Monaco `DiffEditor` (bản gốc vs bản sửa).
-- **Lazy Loading, Local Workers & Manual Chunks**: Bundle toàn bộ `monaco-editor` + 5 web workers (`editor`, `json`, `css`, `html`, `ts`) vào `dist/assets/` và tải lười bằng `React.lazy`, tuân thủ hoàn toàn CSP nội bộ. `client/vite.config.ts` tách riêng 3 vendor chunks (`react-vendor`, `xterm-vendor`, `monaco-vendor`) giúp `index.js` chỉ còn ~95 kB và trình duyệt cache độc lập các thư viện lớn.
+- Terminal và cây thư mục chưa tải Monaco. Khi mở file hoặc xem Git Diff lần đầu, trình duyệt tải editor, CSS và worker cần thiết từ `dist/assets/`.
 
 ### 3.8. Structured Mode & Command Palette (`Ctrl+K`)
+- Khi CLI vẽ lại tiến độ, Structured cập nhật dòng cũ trong phạm vi 80 dòng gần nhất. Các dòng giống nhau được in riêng vẫn giữ nguyên. Mỗi prompt mới bắt đầu một vùng riêng.
 - **Structured Mode**: Bấm nút **`Structured`** trên Topbar để chuyển sang chế độ thẻ sự kiện có cấu trúc (`Command`, `File`, `Error`, `Success`, `Output`) kèm bộ lọc, tìm kiếm log và `Auto-scroll`; `TerminalView` vẫn giữ kết nối nền nên không làm ngắt phiên PTY.
 - **Command Palette (`Ctrl+K` / `Cmd+K`)**: Hoạt động toàn cục (kể cả khi đang focus trong `xterm.js`), hỗ trợ tìm nhanh và thực thi bằng bàn phím (`↑`/`↓`/`Enter`/`Esc`) cho mọi thao tác View, Session, CLI, Settings và Slash commands.
 
@@ -211,9 +228,10 @@ flowchart TD
 | Nhóm | Method & Endpoint | Chức năng |
 | :--- | :--- | :--- |
 | **Config** | `GET /api/config`, `PUT /api/config/preferences` | Lấy cấu hình & cập nhật tùy chọn mặc định |
-| **CLI & Settings** | `GET /api/cli/status`, `GET /api/cli/settings` | Kiểm tra CLI có sẵn & đọc cấu hình hiện tại |
+| **CLI & Settings** | `GET /api/cli/status`, `GET /api/cli/settings` | Kiểm tra CLI có sẵn và đọc cấu hình, bao gồm danh sách ID trong `codex.models` |
 | | `PUT /api/cli/settings/claude`, `PUT /api/cli/settings/codex` | Lưu cài đặt Claude / Codex |
-| | `GET /api/cli/claude/quota`, `/usage` | Hạn mức 5h/7d, gói đăng nhập & token Claude theo model |
+| | `GET /api/cli/{codex,claude}/quota` | Hạn mức tài khoản 5 giờ và 7 ngày |
+| | `GET /api/cli/{codex,claude}/usage` | Thông tin đăng nhập, hạn mức và token theo model hôm nay, 7 ngày qua. Dùng `?refresh=1` để đọc lại thông tin tài khoản |
 | | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
 | | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
@@ -280,10 +298,10 @@ Phù hợp khi sửa code hoặc test nhanh giao diện/API mới:
    # Terminal 2: Frontend Vite (HMR — chạy cổng 5173, tự proxy /api & /ws sang 127.0.0.1:3456)
    npm run dev:client
    ```
-4. Mở trình duyệt tại **`http://127.0.0.1:5173`** *(không vào cổng `3456`, vì cổng `3456` chỉ phục vụ `client/dist` cũ)*.
+4. Mở nguyên liên kết `Open URL` do `dev:server` in ra, dạng `http://127.0.0.1:5173/#token=<token>`. Nếu backend khởi động lại và đổi token, dùng liên kết mới. Giữ riêng token này.
 
 > **Chuyển qua lại nhanh:**
-> - **Production → Dev:** Dừng `npm start` (`Ctrl + C`) → chạy `npm run dev:server` + `npm run dev:client` → mở `http://127.0.0.1:5173`.
+> - **Production → Dev:** Dừng `npm start` (`Ctrl + C`) → chạy `npm run dev:server` + `npm run dev:client` → mở liên kết `Open URL` của backend dev.
 > - **Dev → Production:** Dừng 2 terminal dev (`Ctrl + C`) → chạy `npm run build && npm start` → mở `http://127.0.0.1:3456`.
 
 ### Chạy kiểm thử (Tests)

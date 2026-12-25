@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch src/index.ts --vite-dev",
     "start": "node dist/index.js"
   },
   "dependencies": {

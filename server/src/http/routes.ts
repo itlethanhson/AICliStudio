@@ -12,6 +12,7 @@ import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
+import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { getClaudeQuota, getClaudeUsage } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
@@ -33,6 +34,7 @@ import {
   getAgyAccountStatus,
   getAgyConversationDetail,
   getCliSettingsView,
+  listCodexModels,
   listAgyConversations,
   listAgyModels,
   listTrashedAgyConversations,
@@ -360,8 +362,14 @@ export function createApiRouter(deps: {
     res.json(await cliStatusInflight);
   });
 
-  router.get('/cli/settings', (_req, res) => {
-    res.json(getCliSettingsView());
+  router.get('/cli/settings', async (_req, res, next) => {
+    try {
+      const settings = getCliSettingsView();
+      const models = await listCodexModels();
+      res.json({ ...settings, codex: { ...settings.codex, models } });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.put('/cli/settings/claude', (req, res) => {
@@ -378,6 +386,19 @@ export function createApiRouter(deps: {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  router.get('/cli/codex/quota', async (_req, res, next) => {
+    try {
+      const { quota } = await getCodexAccount();
+      res.json({ quota });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/cli/codex/usage', async (req, res, next) => {
+    try {
+      res.json(await getCodexUsage(req.query.refresh === '1'));
+    } catch (err) { next(err); }
   });
 
   router.get('/cli/claude/quota', (_req, res) => {
@@ -611,7 +632,7 @@ export function createApiRouter(deps: {
     res.json({ models: await listAgyModels(force) });
   });
 
-  router.get('/cli/agy/conversations', async (req, res) => {
+  router.get('/cli/agy/conversations', async (req, res, next) => {
     const rawWorkspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
     const includeAll = req.query.includeAll === 'true' || req.query.includeAll === '1';
 
@@ -625,12 +646,12 @@ export function createApiRouter(deps: {
       workspace = validation.realPath;
     }
 
-    res.json({
-      conversations: await listAgyConversations({
-        workspace: workspace || undefined,
-        includeAll,
-      }),
-    });
+    try {
+      const conversations = await listAgyConversations({ workspace: workspace || undefined, includeAll });
+      res.json({ conversations });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/cli/agy/conversations/export-pinned', async (req, res) => {
@@ -1022,6 +1043,11 @@ export function createApiRouter(deps: {
     const tunnelId = typeof body.tunnelId === 'string' && body.tunnelId.trim() ? body.tunnelId.trim() : undefined;
 
     let activeTunnel: ActiveSessionTunnel | null = null;
+    const releaseTunnel = () => {
+      const tunnel = activeTunnel;
+      activeTunnel = null;
+      tunnel?.cleanup();
+    };
     try {
       if (tunnelId) {
         activeTunnel = await startSessionTunnel(tunnelId);
@@ -1034,17 +1060,22 @@ export function createApiRouter(deps: {
         tunnelId: activeTunnel?.tunnelId,
         tunnelName: activeTunnel?.tunnelName,
         extraEnv: activeTunnel?.env,
-        onTunnelCleanup: activeTunnel?.cleanup,
+        waitForBrowser: true,
+        onTunnelCleanup: releaseTunnel,
       });
-      saveRecentWorkspace(validation.realPath);
-      saveCliPreferences({
-        defaultCli: cli,
-        defaultPermissionMode: permissionMode,
-        defaultReasoningEffort: reasoningEffort,
-      });
+      try {
+        saveRecentWorkspace(validation.realPath);
+        saveCliPreferences({
+          defaultCli: cli,
+          defaultPermissionMode: permissionMode,
+          defaultReasoningEffort: reasoningEffort,
+        });
+      } catch {
+        logger.warn('Could not persist session preferences', { sessionId: info.sessionId });
+      }
       res.status(201).json({ session: info });
     } catch (err) {
-      activeTunnel?.cleanup();
+      releaseTunnel();
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'MAX_SESSIONS_REACHED') {
         res.status(409).json({ error: 'MAX_SESSIONS_REACHED' });
@@ -1083,7 +1114,7 @@ export function createApiRouter(deps: {
     res.json({ ok: true });
   });
 
-  router.get('/sessions/:id/files', (req, res) => {
+  router.get('/sessions/:id/files', async (req, res, next) => {
     const session = deps.sessions.getSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: 'SESSION_NOT_FOUND' });
@@ -1094,8 +1125,12 @@ export function createApiRouter(deps: {
     const kind = rawKind === 'file' || rawKind === 'dir' ? rawKind : 'all';
     const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 80;
     const limit = Number.isFinite(rawLimit) ? rawLimit : 80;
-    const entries = searchWorkspaceEntries(session.workspaceRoot, q, { limit, kind });
-    res.json({ files: entries.map((e) => e.path), entries });
+    try {
+      const entries = await searchWorkspaceEntries(session.workspaceRoot, q, { limit, kind });
+      res.json({ files: entries.map(e => e.path), entries });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.post('/sessions/:id/attachments', (req, res) => {
@@ -1498,7 +1533,7 @@ export function createApiRouter(deps: {
     }
   });
 
-  router.get('/ide/search', (req, res) => {
+  router.get('/ide/search', async (req, res, next) => {
     const workspace = typeof req.query.workspace === 'string' ? req.query.workspace.trim() : '';
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const rawKind = typeof req.query.kind === 'string' ? req.query.kind : 'all';
@@ -1514,8 +1549,12 @@ export function createApiRouter(deps: {
       res.status(403).json({ error: check.reason });
       return;
     }
-    const entries = searchWorkspaceEntries(check.realPath, q, { limit, kind });
-    res.json({ entries });
+    try {
+      const entries = await searchWorkspaceEntries(check.realPath, q, { limit, kind });
+      res.json({ entries });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/ide/file', (req, res) => {
