@@ -1,6 +1,6 @@
 # Kế hoạch Thiết kế Giao diện Menu & Lệnh tắt Telegram cho AICliStudio
 
-> **Mục tiêu:** Xây dựng hệ thống Menu & Lệnh tắt điều khiển từ xa trên Telegram gọn gàng, thao tác 1 chạm, không spam khung chat, đồng thời bổ sung giao diện quản lý trên Web UI tuân thủ tuyệt đối [UI_DESIGN_SYSTEM.md](../UI_DESIGN_SYSTEM.md).
+> **Mục tiêu:** Xây dựng hệ thống Menu & Lệnh tắt điều khiển từ xa trên Telegram gọn gàng, thao tác 1 chạm, không spam khung chat, đồng thời bổ sung giao diện quản lý trên Web UI tuân thủ tuyệt đối [UI_DESIGN_SYSTEM.md](../../UI_DESIGN_SYSTEM.md).
 
 
 ## 0. Hiện trạng, phạm vi và nguyên tắc tương thích
@@ -101,7 +101,7 @@ Mọi `callback_data` đều dùng định dạng khóa ngắn + mã phiên rút
 
 ## 2. Giao diện Quản lý trên Web UI (`TelegramBridgeModal.tsx`)
 
-Tuân thủ 100% quy chuẩn tại [UI_DESIGN_SYSTEM.md](../UI_DESIGN_SYSTEM.md):
+Tuân thủ 100% quy chuẩn tại [UI_DESIGN_SYSTEM.md](../../UI_DESIGN_SYSTEM.md):
 
 ### 2.1. Quy chuẩn Màu sắc & Component bắt buộc
 - **Khung Modal:** `.modal-backdrop` (`role="dialog"`, `aria-modal="true"`) + `.modal-card` (`max-width: 620px`, nền `--bg-surface: #10151c`, viền `--border-strong: rgba(255, 255, 255, 0.16)`, `border-radius: 10px`, `padding: 20px`).

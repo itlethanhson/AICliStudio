@@ -71,5 +71,5 @@
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)
 - `.brain/brain.json`, `.brain/session.json`, `.brain/handover.md`
-- `README.md`, `UI_DESIGN_SYSTEM.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE}.md`
+- `README.md`, `UI_DESIGN_SYSTEM.md`, `docs/{GITHUB_SETUP_GUIDE,TELEGRAM_BRIDGE_GUIDE,dieucanthiet}.md`, `docs/kehoach/` (kế hoạch tính năng & sửa lỗi cũ)
 <!-- save-agent:end -->

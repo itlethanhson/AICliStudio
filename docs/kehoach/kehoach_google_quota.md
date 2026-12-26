@@ -1,6 +1,6 @@
 # Kế hoạch Quản lý Trạng thái Tài khoản Google (Agy), Usage & Thời gian hồi Quota
 
-> **Nguyên tắc tối thượng:** Tuân thủ tuyệt đối **Chính sách sử dụng & Điều khoản dịch vụ của Google (Google Terms of Service / Acceptable Use Policy)** và quy chuẩn giao diện [UI_DESIGN_SYSTEM.md](../UI_DESIGN_SYSTEM.md).
+> **Nguyên tắc tối thượng:** Tuân thủ tuyệt đối **Chính sách sử dụng & Điều khoản dịch vụ của Google (Google Terms of Service / Acceptable Use Policy)** và quy chuẩn giao diện [UI_DESIGN_SYSTEM.md](../../UI_DESIGN_SYSTEM.md).
 
 ---
 
