@@ -5,12 +5,16 @@
 //   as JSON lines in FAKE_CLI_LOG, so tests can compare what the CLI received with the input.
 // - "/menu" shows a numbered permission menu; "1" approves, "2"/Esc denies.
 // - "/slow" keeps the busy footer ("esc to interrupt") for FAKE_CLI_SLOW_MS.
+// - "/stream" prints FAKE_CLI_STREAM_LPS lines per second until Ctrl+C, which prints "^C [stopped]".
 import fs from 'node:fs';
 
 const logFile = process.env.FAKE_CLI_LOG || '';
 const busyMs = Number(process.env.FAKE_CLI_BUSY_MS || 400);
 const slowMs = Number(process.env.FAKE_CLI_SLOW_MS || 4000);
 const label = process.env.FAKE_CLI_LABEL || 'Fake CLI';
+const streamLps = Number(process.env.FAKE_CLI_STREAM_LPS || 20);
+let streamTimer;
+let streamLine = 0;
 
 function log(entry) {
   if (!logFile) return;
@@ -20,7 +24,7 @@ function log(entry) {
 const out = (s) => process.stdout.write(s);
 let buf = '';
 let pasting = false;
-let state = 'ready'; // ready | busy | menu
+let state = 'ready'; // ready | busy | menu | stream
 let pending = '';
 let escTimer;
 
@@ -54,6 +58,15 @@ function submit() {
     out('Allow the fake CLI to edit files?\r\n› 1. Yes, proceed (y)\r\n  2. No, and tell codex what to do differently (esc)\r\nPress enter to confirm or esc to cancel');
     return;
   }
+  if (text.trim() === '/stream') {
+    state = 'stream';
+    clearFooter();
+    streamTimer = setInterval(() => {
+      streamLine += 1;
+      out(`[${streamLine}] luồng thử nghiệm có dấu — ${'x'.repeat(60)}\r\n`);
+    }, Math.max(1, Math.round(1000 / streamLps)));
+    return;
+  }
   state = 'busy';
   clearFooter();
   out(`• Working (0s • esc to interrupt)`);
@@ -72,6 +85,16 @@ function handleKey(ch) {
   if (state === 'menu') {
     if (ch === '1' || ch === 'y' || ch === '\r') answerMenu('approve');
     else if (ch === '2' || ch === 'n' || ch === '\x1b') answerMenu('deny');
+    return;
+  }
+  if (state === 'stream') {
+    if (ch === '\x03') {
+      clearInterval(streamTimer);
+      log({ event: 'ctrl-c' });
+      out('^C [stopped]\r\n');
+      state = 'ready';
+      drawPrompt();
+    }
     return;
   }
   if (state === 'busy') return;

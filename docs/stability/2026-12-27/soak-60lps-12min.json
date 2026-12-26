@@ -1,0 +1,221 @@
+{
+  "mode": "soak",
+  "minutes": 12,
+  "startedAt": "2026-12-26T17:16:11.699Z",
+  "samples": [
+    {
+      "minute": 1,
+      "serverRssMb": 157.9,
+      "serverCpuPct": 3.1,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.4,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 204,
+      "ctrlC": {
+        "n": 20,
+        "p50": 4.3,
+        "p95": 15.7,
+        "max": 15.8
+      }
+    },
+    {
+      "minute": 2,
+      "serverRssMb": 190.3,
+      "serverCpuPct": 2.3,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.5,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 405.4,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.1,
+        "p95": 16.5,
+        "max": 20.7
+      }
+    },
+    {
+      "minute": 3,
+      "serverRssMb": 231.2,
+      "serverCpuPct": 2.9,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.9,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 606.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 14.8,
+        "p95": 16.1,
+        "max": 17.5
+      }
+    },
+    {
+      "minute": 4,
+      "serverRssMb": 255.5,
+      "serverCpuPct": 1.4,
+      "fakeAlive": 4,
+      "fakeRssMb": 223,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 809,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15,
+        "p95": 15.8,
+        "max": 15.9
+      }
+    },
+    {
+      "minute": 5,
+      "serverRssMb": 318.6,
+      "serverCpuPct": 1.5,
+      "fakeAlive": 4,
+      "fakeRssMb": 223.4,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 1014.6,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.5,
+        "p95": 16,
+        "max": 16
+      }
+    },
+    {
+      "minute": 6,
+      "serverRssMb": 362,
+      "serverCpuPct": 2.2,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.3,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 1217.5,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.1,
+        "p95": 16.1,
+        "max": 16.1
+      }
+    },
+    {
+      "minute": 7,
+      "serverRssMb": 376.5,
+      "serverCpuPct": 1.7,
+      "fakeAlive": 4,
+      "fakeRssMb": 225,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 1420.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 9.4,
+        "p95": 16.1,
+        "max": 16.1
+      }
+    },
+    {
+      "minute": 8,
+      "serverRssMb": 392.6,
+      "serverCpuPct": 1.9,
+      "fakeAlive": 4,
+      "fakeRssMb": 225,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 1624.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 14.6,
+        "p95": 15.6,
+        "max": 15.9
+      }
+    },
+    {
+      "minute": 9,
+      "serverRssMb": 407.8,
+      "serverCpuPct": 3.3,
+      "fakeAlive": 4,
+      "fakeRssMb": 225.6,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 1830.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 14.9,
+        "p95": 15.8,
+        "max": 15.9
+      }
+    },
+    {
+      "minute": 10,
+      "serverRssMb": 442.5,
+      "serverCpuPct": 3.3,
+      "fakeAlive": 4,
+      "fakeRssMb": 227,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 2034.1,
+      "ctrlC": {
+        "n": 24,
+        "p50": 3.2,
+        "p95": 15.7,
+        "max": 16.1
+      }
+    },
+    {
+      "minute": 11,
+      "serverRssMb": 447.6,
+      "serverCpuPct": 3.4,
+      "fakeAlive": 4,
+      "fakeRssMb": 227.1,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 2067.3,
+      "ctrlC": {
+        "n": 24,
+        "p50": 11.2,
+        "p95": 15.5,
+        "max": 15.5
+      }
+    },
+    {
+      "minute": 12,
+      "serverRssMb": 448.7,
+      "serverCpuPct": 3.4,
+      "fakeAlive": 4,
+      "fakeRssMb": 227.2,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 2069.3,
+      "ctrlC": {
+        "n": 24,
+        "p50": 14.5,
+        "p95": 16.5,
+        "max": 16.5
+      }
+    }
+  ],
+  "errors": [],
+  "ctrlC": {
+    "n": 287,
+    "p50": 14.6,
+    "p95": 16,
+    "max": 20.7
+  },
+  "rssRatioLastVsMinute2": 2.358,
+  "node": "v24.22.3",
+  "finishedAt": "2026-12-26T17:28:30.060Z"
+}

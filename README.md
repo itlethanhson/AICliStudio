@@ -321,6 +321,13 @@ npm run test:e2e
 - Bộ test gồm `session`, `composer`, `editor` và `smoke`: 4 tab, giới hạn tab thứ 5, Split View, F5, đóng tab, hàng đợi, menu quyền, file đính kèm, bản nháp, chiếm quyền hai cửa sổ, mất kết nối, Monaco và diff.
 - Dùng trình duyệt khác bằng biến `E2E_BROWSER_CHANNEL`, ví dụ `msedge`. Khi lỗi, ảnh chụp, trace và log CLI giả nằm trong `test-results/e2e/`.
 
+Đo độ bền (sau `npm run build`, dùng cùng server tách biệt và CLI giả):
+```bash
+npx tsx tests/stability/soak.ts soak 15 out.json    # 4 PTY in liên tục, đo Ctrl+C, RSS, CPU, WS, replay từng phút
+npx tsx tests/stability/soak.ts cycle 50 out.json   # 50 lượt mở/gửi/đóng phiên, đối chiếu tài nguyên sau 60 giây giữ phiên
+```
+`FAKE_CLI_STREAM_LPS` đổi tốc độ in mỗi PTY (mặc định 20 dòng/giây). Kết quả gần nhất ở `docs/STABILITY_REPORT.md`. Mỗi tab đầy scrollback 20.000 dòng chiếm khoảng 90 MB RAM trong server (khoảng 450 MB khi 4 tab).
+
 ---
 
 ## 8. Checklist thiết lập máy mới (Môi trường, Tài khoản, Key, Skills & MCP)

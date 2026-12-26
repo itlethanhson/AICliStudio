@@ -1,6 +1,13 @@
 # Biên Bản Bàn Giao — AICliStudio
 
-> **Cập nhật:** 2026-12-26
+> **Cập nhật:** 2026-12-27
+
+### Gói F · Đo độ bền · 27/12/2026
+- `tests/stability/soak.ts`: chế độ `soak` (4 PTY in liên tục, Ctrl+C mỗi 10 giây, mỗi phút ghi RSS/CPU server, CLI giả, TCP, replay của 1 PTY xoay vòng) và `cycle` (50 lượt mở/gửi/đóng, chụp sau mỗi 10 lượt, +5 giây và +70 giây). `tests/stability/package.json` đặt `type: module` cho `tsx`.
+- `fake-cli.mjs` thêm `/stream` (`FAKE_CLI_STREAM_LPS`). `studio.ts` thêm `pid` và tham số `fakeCliEnv` (env PTY đi qua `buildWhitelistedPtyEnv`, phải truyền qua `custom_clis.json`).
+- Kết quả: build/192 unit/14 e2e đạt; p95 Ctrl+C 16 ms; 50 lượt về 0 process, 0 phiên, 0 WS (phiên thoát giữ 60 giây rồi dọn); RSS 2,49× phút 2, dừng ở khoảng 448 MB khi đầy scrollback. Chi tiết `docs/STABILITY_REPORT.md`.
+- Bẫy khi đo: Windows dùng lại PID nên phải đối chiếu `CommandLine`; bộ hẹn giờ 15,6 ms làm tốc độ stream thực thấp hơn tham số.
+- Alt+Q (điều tra, chưa sửa): hoạt động với Agy thật khi terminal có focus. Không chạy khi bộ gõ báo `key = 'Process'`, khi focus ở ô chat, và thanh xanh không hiện lại nếu chọn đúng vùng cũ (xterm chỉ báo khi vùng chọn đổi). Đề xuất dùng `ev.code === 'KeyQ'`, bắt Alt+Q ở cấp trang cho tab đang hiện và đọc lại vùng chọn khi nhả chuột.
 
 ### Gói E · Playwright · 26/12/2026
 - Thêm `@playwright/test`, `playwright.config.ts`, script `test:e2e`. Fixture `tests/e2e/fixtures/studio.ts` dựng server từ bản build với HOME tạm, cổng ngẫu nhiên và CLI tùy chỉnh `fake-cli.mjs`; `test.ts` ghi log CLI giả khi test lỗi.

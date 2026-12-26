@@ -1,0 +1,272 @@
+{
+  "mode": "soak",
+  "minutes": 15,
+  "startedAt": "2026-12-26T16:48:20.755Z",
+  "samples": [
+    {
+      "minute": 1,
+      "serverRssMb": 138.5,
+      "serverCpuPct": 3.2,
+      "fakeAlive": 4,
+      "fakeRssMb": 221.7,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 100.9,
+      "ctrlC": {
+        "n": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      }
+    },
+    {
+      "minute": 2,
+      "serverRssMb": 156.3,
+      "serverCpuPct": 4.1,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.9,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 200.7,
+      "ctrlC": {
+        "n": 20,
+        "p50": 3.3,
+        "p95": 14.5,
+        "max": 15
+      }
+    },
+    {
+      "minute": 3,
+      "serverRssMb": 176.4,
+      "serverCpuPct": 0.7,
+      "fakeAlive": 4,
+      "fakeRssMb": 223,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 301.3,
+      "ctrlC": {
+        "n": 24,
+        "p50": 3.8,
+        "p95": 15.6,
+        "max": 15.6
+      }
+    },
+    {
+      "minute": 4,
+      "serverRssMb": 188.2,
+      "serverCpuPct": 0.6,
+      "fakeAlive": 4,
+      "fakeRssMb": 223,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 402,
+      "ctrlC": {
+        "n": 24,
+        "p50": 14.8,
+        "p95": 15.8,
+        "max": 16
+      }
+    },
+    {
+      "minute": 5,
+      "serverRssMb": 223.2,
+      "serverCpuPct": 2.1,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.7,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 503.9,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.2,
+        "p95": 16,
+        "max": 17.2
+      }
+    },
+    {
+      "minute": 6,
+      "serverRssMb": 245.3,
+      "serverCpuPct": 1,
+      "fakeAlive": 4,
+      "fakeRssMb": 222.9,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 603.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 6.7,
+        "p95": 16,
+        "max": 16
+      }
+    },
+    {
+      "minute": 7,
+      "serverRssMb": 303.6,
+      "serverCpuPct": 0.6,
+      "fakeAlive": 4,
+      "fakeRssMb": 223.3,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 704.6,
+      "ctrlC": {
+        "n": 24,
+        "p50": 4,
+        "p95": 15.9,
+        "max": 16.5
+      }
+    },
+    {
+      "minute": 8,
+      "serverRssMb": 320.2,
+      "serverCpuPct": 1.5,
+      "fakeAlive": 4,
+      "fakeRssMb": 223.3,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 804.9,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.1,
+        "p95": 15.8,
+        "max": 16.1
+      }
+    },
+    {
+      "minute": 9,
+      "serverRssMb": 329.6,
+      "serverCpuPct": 1,
+      "fakeAlive": 4,
+      "fakeRssMb": 224,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 906.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.1,
+        "p95": 16,
+        "max": 16.4
+      }
+    },
+    {
+      "minute": 10,
+      "serverRssMb": 337.7,
+      "serverCpuPct": 2.9,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.6,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 1006.1,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.2,
+        "p95": 16.1,
+        "max": 16.1
+      }
+    },
+    {
+      "minute": 11,
+      "serverRssMb": 341.6,
+      "serverCpuPct": 5.5,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.2,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 1107.5,
+      "ctrlC": {
+        "n": 24,
+        "p50": 6.6,
+        "p95": 15.6,
+        "max": 15.8
+      }
+    },
+    {
+      "minute": 12,
+      "serverRssMb": 347.2,
+      "serverCpuPct": 1.9,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.5,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 3,
+      "replayKb": 1208.6,
+      "ctrlC": {
+        "n": 24,
+        "p50": 5.1,
+        "p95": 15.4,
+        "max": 15.7
+      }
+    },
+    {
+      "minute": 13,
+      "serverRssMb": 354,
+      "serverCpuPct": 1.5,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.8,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 0,
+      "replayKb": 1311.8,
+      "ctrlC": {
+        "n": 24,
+        "p50": 3.1,
+        "p95": 15.6,
+        "max": 15.6
+      }
+    },
+    {
+      "minute": 14,
+      "serverRssMb": 380.3,
+      "serverCpuPct": 1.4,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.8,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 1,
+      "replayKb": 1412.1,
+      "ctrlC": {
+        "n": 24,
+        "p50": 4.5,
+        "p95": 16,
+        "max": 16
+      }
+    },
+    {
+      "minute": 15,
+      "serverRssMb": 388.7,
+      "serverCpuPct": 0.9,
+      "fakeAlive": 4,
+      "fakeRssMb": 224.9,
+      "tcpEstablished": 5,
+      "sessionsRunning": 4,
+      "reattachedPty": 2,
+      "replayKb": 1514.7,
+      "ctrlC": {
+        "n": 24,
+        "p50": 15.1,
+        "p95": 16,
+        "max": 16
+      }
+    }
+  ],
+  "errors": [],
+  "ctrlC": {
+    "n": 359,
+    "p50": 5.9,
+    "p95": 16,
+    "max": 17.2
+  },
+  "rssRatioLastVsMinute2": 2.487,
+  "node": "v24.22.3",
+  "finishedAt": "2026-12-26T17:03:41.482Z"
+}

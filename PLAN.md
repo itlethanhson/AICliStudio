@@ -497,7 +497,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | 2 · 12.6–12.9 | Resize, PowerShell, tìm file và tải Monaco | Có số đo trước và sau trên cùng máy, cùng tải. |
 | 3 · [D · §12.10](#goi-d) | Xác nhận quyền, Telegram, hàng đợi, nháp, trạng thái và cuộn TUI | Đã triển khai. Còn kiểm tra phím Agy và định tuyến Telegram trên phiên thử thật. |
 | 4 · [E · §12.11](#goi-e) | Playwright | Đã xong 26/12: hai lượt liên tiếp đạt 14/14. |
-| 5 · [F · §12.12](#goi-f) | Độ bền Windows và Shadow Git | Có số đo, báo cáo và bước tái hiện các lỗi còn mở. |
+| 5 · [F · §12.12](#goi-f) | Độ bền Windows và Shadow Git | Có số đo, báo cáo và bước tái hiện các lỗi còn mở. Một phần 27/12: soak, 50 lượt, báo cáo; còn sleep/wake, CLI thật, 8 giờ, Shadow Git. |
 | 6 · [G · §12.13](#goi-g) | Tách mã theo chức năng | Kiểm thử hồi quy đạt sau mỗi nhóm thay đổi. |
 | 7 · [H · §12.14](#goi-h) | Tiện ích đề xuất | Chọn từng tiện ích dựa trên nhu cầu và phần đã có. |
 
@@ -666,6 +666,8 @@ Bốn lần tra PID mất tổng cộng 1.394 → 484 ms. Edge đã thử chuy�
 
 ### 12.12. P1 · Gói F · Hiệu năng và độ bền trên Windows
 
+**Đo ngày 26–27/12/2026.** Báo cáo ở `docs/STABILITY_REPORT.md`, số liệu gốc ở `docs/stability/2026-12-27/`, công cụ `tests/stability/soak.ts`. Đạt: build/test/e2e, p95 Ctrl+C, 50 lượt mở/đóng. Lỗi theo tiêu chí gốc: tỉ lệ RSS (có trần theo scrollback). Còn lại chưa chạy.
+
 **Kiểm tra sau gói C ngày 25/12/2026.** Bản build khởi động được với hồ sơ tạm. Trang chủ và `GET /api/sessions` có xác thực trả HTTP 200. Server thử đã dừng với mã 0. Chưa kiểm thử toàn diện với tài khoản thật của Codex, Claude và Agy.
 
 Lần kiểm tra đầu đạt 144/145 do ca khôi phục checkpoint theo hash vượt 5 giây. Chạy riêng Shadow Git đạt 7/7, ca này mất 1.734 ms. Chạy lại toàn bộ đạt 145/145 trong 38 file, cùng ca mất 4.560 ms.
@@ -675,13 +677,13 @@ Lần kiểm tra đầu đạt 144/145 do ca khôi phục checkpoint theo hash v
 - [ ] Theo dõi lỗi timeout tái xuất hiện ở `tests/unit/shadowGit.test.ts`. Đo riêng thời gian đọc Timeline, lấy diff và khôi phục khi chạy cùng các test khác trước khi quyết định điều chỉnh timeout.
 
 - [x] Chạy riêng `npm test -- tests/unit/shadowGit.test.ts` và so với 5 lần chạy toàn bộ. Đo thời gian tạo checkpoint và Undo trên repo tạm. Xác định bước gây vượt 5 giây trước khi điều chỉnh timeout, giữ kiểm tra nội dung file sau khôi phục.
-- [ ] Chạy `npm run build`, `npm test` và `npm run test:e2e` trên cùng bản mã. Ghi phiên bản, kết quả và log lỗi còn tồn tại vào `docs/STABILITY_REPORT.md`.
-- [ ] Chạy 4 PTY thử trong 15 phút. Ghi RSS, CPU, số WS, PID và dung lượng buffer từng phút. Đo p95 phản hồi Ctrl+C. Đối chiếu mục tiêu ban đầu ở mục 8 là p95 ≤ 200 ms và RSS phút 15 ≤ 1,25 lần phút 2.
-- [ ] Mở và đóng 50 lượt tab trên workspace thử. Sau khi hết thời gian giữ phiên, đối chiếu số process, session, WS và bộ nhớ với mốc đầu. Điều tra nếu tài nguyên tăng qua từng đợt.
+- [x] Chạy `npm run build`, `npm test` và `npm run test:e2e` trên cùng bản mã. Ghi phiên bản, kết quả và log lỗi còn tồn tại vào `docs/STABILITY_REPORT.md`. *(27/12: đạt cả ba, 192/192 và 14/14.)*
+- [x] Chạy 4 PTY thử trong 15 phút. Ghi RSS, CPU, số WS, PID và dung lượng buffer từng phút. Đo p95 phản hồi Ctrl+C. Đối chiếu mục tiêu ban đầu ở mục 8 là p95 ≤ 200 ms và RSS phút 15 ≤ 1,25 lần phút 2. *(27/12: p95 16 ms đạt. RSS 2,49× không đạt tiêu chí gốc, tăng theo scrollback 20.000 dòng và dừng ở khoảng 448 MB với 4 PTY. Chờ quyết định đổi tiêu chí hoặc giảm scrollback, xem báo cáo mục 6.)*
+- [x] Mở và đóng 50 lượt tab trên workspace thử. Sau khi hết thời gian giữ phiên, đối chiếu số process, session, WS và bộ nhớ với mốc đầu. Điều tra nếu tài nguyên tăng qua từng đợt. *(27/12: đạt, về 0 process, 0 phiên, 0 WS; RSS 97,7 MB so với mốc đầu 84,5 MB, không tăng theo lượt.)*
 - [ ] Ngắt WS dưới và trên 10 phút, thử sleep/wake Windows riêng. Kiểm tra reconnect đúng phiên khi còn hạn, báo phiên hết hạn khi server đã dọn và không tự gửi lại prompt dở dang.
 - [ ] Thử thủ công với Codex, Claude, Agy và một CLI tùy chỉnh nếu có sẵn. Kiểm tra Telex/VNI, paste dài, scrollback, đổi kích thước và chuyển Terminal/Structured. Đánh dấu rõ môi trường thiếu CLI hoặc chưa đăng nhập.
 - [ ] Chạy tải 8 giờ bằng CLI giả, mở rộng đến 24 giờ nếu cần kiểm tra xu hướng bộ nhớ. Ghi các lần mất kết nối, độ trễ, tài nguyên sau khi đóng hết tab và khả năng mở phiên mới.
-- [ ] Tổng kết từng ca theo **Đạt / Lỗi / Chưa chạy**. Đính kèm bước tái hiện cho lỗi còn mở và cập nhật trạng thái mục 12 theo bằng chứng thực tế.
+- [x] Tổng kết từng ca theo **Đạt / Lỗi / Chưa chạy**. Đính kèm bước tái hiện cho lỗi còn mở và cập nhật trạng thái mục 12 theo bằng chứng thực tế. *(27/12: `docs/STABILITY_REPORT.md` mục 5–6. Cập nhật lại khi chạy các ca còn lại.)*
 
 <a id="goi-g"></a>
 ### 12.13. P3 · Gói G · Tách file theo trách nhiệm, mỗi lần một nhóm

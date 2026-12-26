@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-26
+> **Last updated:** 2026-12-27
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -35,6 +35,7 @@
 ## 3. Current Status & Recent Work
 - **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **41/41 files / 192/192 tests PASS (3 workers)**).
 - **Recently completed:**
+  - **Gói F · Đo độ bền (27/12/2026)** — `tests/stability/soak.ts` (`soak`/`cycle`, chạy bằng `tsx` trên bản build, CLI giả có thêm `/stream`; `startStudio({ fakeCliEnv })` vì env PTY bị lọc theo whitelist). Báo cáo `docs/STABILITY_REPORT.md`, số liệu `docs/stability/2026-12-27/`. Đạt: p95 Ctrl+C 16 ms, 50 lượt mở/đóng về 0 process/phiên/WS sau 60 giây giữ phiên. Lỗi theo tiêu chí gốc: RSS tăng theo scrollback headless 20.000 dòng, trần khoảng 90 MB mỗi PTY. Khi đếm process trên Windows phải xác nhận theo dòng lệnh vì PID bị dùng lại.
   - **Gói E · Playwright (26/12/2026)** — `tests/e2e/` gồm 14 ca (session, composer, editor, smoke), server riêng cổng ngẫu nhiên + HOME tạm + `fake-cli.mjs` ghi log phím. Đạt hai lượt liên tiếp. Ghi chú khi viết test: `quickReply` bỏ qua lần trả lời menu thứ hai trong 300 ms; danh sách đường hầm tải sau trang nên phải thử lại khi chọn; đóng tab không có hộp xác nhận. `E2E_BROWSER_CHANNEL` đổi trình duyệt.
   - **Gói D bổ sung (26/12/2026)** — `TerminalActivity` đọc màn hình xterm sau khi vẽ. Chỉ tự gửi khi thấy lượt chạy trở về ô nhập trống có dấu hiệu sẵn sàng, kiểm tra lại trước paste và Enter. Không dùng thời gian im lặng để kết luận đã xong. Nếu bỏ lỡ tín hiệu bận, ô nhập trống đã nhận diện chỉ đưa tab về idle, không mở khóa hàng đợi. Lưu nháp theo sessionId trong sessionStorage, xóa khi đóng tab. Telegram yêu cầu chọn đích nếu có nhiều phiên hoặc phiên ghim đã đóng. Không chuyển thao tác từ nút cũ sang phiên khác.
   - **Khôi phục tab ẩn (25/12/2026)** — Khi nhận `ready` mà chưa đo được vùng terminal, dùng `cols/rows` server cho xterm trước replay. Không gửi resize ngược lúc ẩn. Khi hiện, đo lại qua `fitSafeDimensions`. Tránh ngắt dòng ở 80 cột trên Windows 10.
@@ -65,7 +66,7 @@
 
 ## 4. Next Steps
 - [ ] Gói D (§12.10) — Kiểm tra bổ sung với Agy đăng nhập thật. Telegram đã thử bằng tin mô phỏng, chưa kết nối bot thật.
-- [ ] Theo dõi timeout khi khôi phục Git Timeline và nghiệm thu trên Windows với CLI thật (§12.12).
+- [ ] Gói F (§12.12) — Quyết định tiêu chí RSS (đổi tiêu chí hay giảm scrollback headless). Còn chưa chạy: ngắt WS/sleep-wake, CLI thật, tải 8 giờ, đo checkpoint và độ trễ gửi khi 4 PTY cùng xuất. Theo dõi timeout Git Timeline.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)

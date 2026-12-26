@@ -25,6 +25,8 @@ export interface FakeCliEntry {
 }
 
 export interface Studio {
+  /** PID of the server process. */
+  pid: number;
   baseUrl: string;
   url: string;
   token: string;
@@ -72,7 +74,12 @@ function killTree(pid: number) {
 }
 
 /** Starts an isolated AICliStudio server: temp home, temp workspaces, free port, fake CLI only. */
-export async function startStudio(): Promise<Studio> {
+export interface StudioOptions {
+  /** Extra environment for the fake CLI (the PTY env is whitelisted, so it must go through custom_clis.json). */
+  fakeCliEnv?: Record<string, string>;
+}
+
+export async function startStudio(options: StudioOptions = {}): Promise<Studio> {
   const entry = path.join(repoRoot, 'server', 'dist', 'index.js');
   if (!fs.existsSync(entry) || !fs.existsSync(path.join(repoRoot, 'client', 'dist', 'index.html'))) {
     throw new Error('Run `npm run build` before `npm run test:e2e`.');
@@ -104,7 +111,7 @@ export async function startStudio(): Promise<Studio> {
     defaultModel: '',
     models: [],
     baseUrl: '',
-    envVars: { FAKE_CLI_LOG: logFile, FAKE_CLI_LABEL: FAKE_CLI_NAME },
+    envVars: { FAKE_CLI_LOG: logFile, FAKE_CLI_LABEL: FAKE_CLI_NAME, ...options.fakeCliEnv },
     testArgs: ['--version'],
     enabled: true,
   }], null, 2));
@@ -183,7 +190,7 @@ export async function startStudio(): Promise<Studio> {
   };
 
   return {
-    baseUrl, url, token, root, home, workspaces, logFile, readLog,
+    pid: child.pid ?? 0, baseUrl, url, token, root, home, workspaces, logFile, readLog,
     submits: () => readLog().filter((e) => e.event === 'submit').map((e) => e.text ?? ''),
     api, stop,
   };
