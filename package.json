@@ -18,10 +18,12 @@
     "dev:client": "npm run dev --workspace=client",
     "start": "npm run start --workspace=server",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "poc:1": "node server/poc/poc1-pty-spawn.mjs",
     "poc:2": "node server/poc/poc2-flow-replay.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
   },

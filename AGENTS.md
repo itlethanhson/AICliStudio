@@ -8,7 +8,7 @@
 - **Language & Runtime:** TypeScript (`^5.7.2`, ESM `"type": "module"`), Node.js `>=22.0.0` (v24.22.3), npm workspaces (`shared`, `server`, `client`), Vitest (`^2.1.8`).
 - **Frontend & Terminal Emulator (TUI Display):** React `^19.0.0` (`react-dom`), Vite `^6.0.3`, pure CSS (`client/src/index.css`), `@xterm/xterm` `^5.5.0` (`@xterm/addon-fit`, `search`, `web-links`, `webgl`, `canvas`, `unicode11`), `@monaco-editor/react` `^4.7.0` + `monaco-editor` `^0.58.0`.
 - **Backend PTY & Server:** Express `^4.21.2`, `ws` `^8.18.0`, `node-pty` `^1.0.0` (Windows ConPTY, max 4 concurrent PTYs, max 8 WS), `@xterm/headless` `^6.0.0` + `@xterm/addon-serialize` + `@xterm/addon-unicode11` (`scrollback: 20000`), `tsx` `^4.19.2`, `node:sqlite`, `node:zlib`, `node:string_decoder`.
-- **Commands:** Build: `npm run build` | Test: `npm test` (`vitest run`) | Dev: `npm run dev:server` & `npm run dev:client` | Start: `npm start`
+- **Commands:** Build: `npm run build` (gồm `typecheck:tests`) | Test: `npm test` (`vitest run`) | E2E: `npm run test:e2e` (Playwright, Chrome hệ thống, chạy sau build) | Dev: `npm run dev:server` & `npm run dev:client` | Start: `npm start`
 
 ## 2. Rules & Gotchas (Bắt buộc tuân thủ)
 - **Security & Binding:** Bind mặc định `127.0.0.1:3456`; kiểm tra `Host` + `Origin` + `X-AICli-Token` + one-time WS ticket (<= 30s); `loadConfig()` ép sàn `maxConcurrentWs >= 8` để mở đủ 4 tab CLI song song không bị `detached`.
@@ -35,6 +35,7 @@
 ## 3. Current Status & Recent Work
 - **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **41/41 files / 192/192 tests PASS (3 workers)**).
 - **Recently completed:**
+  - **Gói E · Playwright (26/12/2026)** — `tests/e2e/` gồm 14 ca (session, composer, editor, smoke), server riêng cổng ngẫu nhiên + HOME tạm + `fake-cli.mjs` ghi log phím. Đạt hai lượt liên tiếp. Ghi chú khi viết test: `quickReply` bỏ qua lần trả lời menu thứ hai trong 300 ms; danh sách đường hầm tải sau trang nên phải thử lại khi chọn; đóng tab không có hộp xác nhận. `E2E_BROWSER_CHANNEL` đổi trình duyệt.
   - **Gói D bổ sung (26/12/2026)** — `TerminalActivity` đọc màn hình xterm sau khi vẽ. Chỉ tự gửi khi thấy lượt chạy trở về ô nhập trống có dấu hiệu sẵn sàng, kiểm tra lại trước paste và Enter. Không dùng thời gian im lặng để kết luận đã xong. Nếu bỏ lỡ tín hiệu bận, ô nhập trống đã nhận diện chỉ đưa tab về idle, không mở khóa hàng đợi. Lưu nháp theo sessionId trong sessionStorage, xóa khi đóng tab. Telegram yêu cầu chọn đích nếu có nhiều phiên hoặc phiên ghim đã đóng. Không chuyển thao tác từ nút cũ sang phiên khác.
   - **Khôi phục tab ẩn (25/12/2026)** — Khi nhận `ready` mà chưa đo được vùng terminal, dùng `cols/rows` server cho xterm trước replay. Không gửi resize ngược lúc ẩn. Khi hiện, đo lại qua `fitSafeDimensions`. Tránh ngắt dòng ở 80 cột trên Windows 10.
   - **Dán prompt ngay (25/12/2026)** — `terminalSend.ts` chạy lưu checkpoint song song với khoảng chờ sau paste. Khi CLI chưa bật bracketed paste, lưu trước khi dán nhiều dòng. Nếu lưu lỗi, chỉ dùng lại nội dung đã dán khi giữ nguyên prompt và controller, chưa có thêm thao tác nhập trong TUI.
@@ -64,7 +65,6 @@
 
 ## 4. Next Steps
 - [ ] Gói D (§12.10) — Kiểm tra bổ sung với Agy đăng nhập thật. Telegram đã thử bằng tin mô phỏng, chưa kết nối bot thật.
-- [ ] Gói E (§12.11) — Thêm bộ kiểm thử Playwright cho phiên, Composer và editor.
 - [ ] Theo dõi timeout khi khôi phục Git Timeline và nghiệm thu trên Windows với CLI thật (§12.12).
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)

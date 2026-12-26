@@ -2,6 +2,11 @@
 
 > **Cập nhật:** 2026-12-26
 
+### Gói E · Playwright · 26/12/2026
+- Thêm `@playwright/test`, `playwright.config.ts`, script `test:e2e`. Fixture `tests/e2e/fixtures/studio.ts` dựng server từ bản build với HOME tạm, cổng ngẫu nhiên và CLI tùy chỉnh `fake-cli.mjs`; `test.ts` ghi log CLI giả khi test lỗi.
+- Ca test: 4 tab giữ workspace và tunnel, tab thứ 5 bị từ chối, Split View, F5 giữ PID và kích thước, đóng tab; prompt dài có dấu, hàng đợi, menu quyền, đính kèm, bản nháp sau F5, đổi tab khi gửi, chiếm quyền hai cửa sổ, mất kết nối; Monaco tải theo nhu cầu, lưu file, diff.
+- Phát hiện UX: tab thứ 5 bị từ chối không hiện thông báo vì banner-stack trong `App.tsx` đang bị khóa.
+
 ### Gói D bổ sung · 26/12/2026
 - Sửa đồng hồ kẹt ở Chưa rõ. Browser MCP mô phỏng Agy đã xác nhận cả hai nhánh Sẵn sàng và Đã xong. Build đạt, 192/192 test với 3 worker.
 - Thanh công cụ mỗi TUI có Đầu và Cuối. Dùng lịch sử xterm của từng khung. Riêng màn hình alternate của Agy dùng Ctrl+Home và Ctrl+End.
@@ -119,6 +124,7 @@
 ## 4. Kết quả kiểm chứng gần nhất
 - `npm run build` (`shared`, `server`, `client`): **PASS** (exit code `0`).
 - `npm test` (`vitest run`): **41/41 file test, 192/192 tests PASS** (kiểm lại 26/12/2026).
+- `npm run test:e2e` (Playwright): **14/14 PASS hai lượt liên tiếp** (26/12/2026), không còn tiến trình thử.
 
 ## 5. Việc còn lại
 - [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict v2 + Terminal ConPTY sync).

@@ -1,0 +1,125 @@
+import {
+  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test,
+} from './fixtures/test.js';
+import type { Studio } from './fixtures/studio.js';
+
+test.describe('sessions', () => {
+  test('four tabs keep their own workspace and tunnel, a fifth running tab is refused', async ({ app, studio }) => {
+    await studio.api('POST', '/tunnels', { name: 'Proxy thử', kind: 'proxy', proxyUrl: 'http://127.0.0.1:9' });
+    await app.reload();
+
+    // Tab 1: ws-a through the per-tab proxy.
+    await chooseTunnel(app, /Proxy thử/);
+    await startCli(app, studio);
+    // Tab 2: ws-b without tunnel.
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.b);
+    await startCli(app, studio);
+    // Tab 3 inherits ws-b from the active tab, switch it back to ws-a. Tab 4 keeps the inherited ws-b.
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.a);
+    await startCli(app, studio);
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.b);
+    await startCli(app, studio);
+    expect(await activeSessionCount(studio)).toBe(4);
+
+    const launched = starts(studio);
+    expect(launched.map((e) => e.cwd)).toEqual([
+      studio.workspaces.a, studio.workspaces.b, studio.workspaces.a, studio.workspaces.b,
+    ]);
+    expect(launched.map((e) => e.env?.HTTP_PROXY ?? '')).toEqual(['http://127.0.0.1:9', '', '', '']);
+
+    // Tab 5 must not spawn another PTY.
+    await newTab(app);
+    await app.getByRole('button', { name: 'Start Fake CLI' }).last().click();
+    await app.waitForTimeout(1500);
+    expect(starts(studio)).toHaveLength(4);
+    expect(await activeSessionCount(studio)).toBe(4);
+    await expect(app.getByRole('button', { name: 'Start Fake CLI' }).last()).toBeVisible();
+
+    // Every tab still points at its own workspace.
+    await expect(tabs(app).nth(0)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.a)));
+    await expect(tabs(app).nth(1)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.b)));
+    await expect(tabs(app).nth(3)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.b)));
+  });
+
+  test('split view shows two live terminals and routes input to the focused one', async ({ app, studio }) => {
+    await startCli(app, studio);
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.b);
+    await startCli(app, studio);
+
+    await app.getByRole('button', { name: 'Split View' }).click();
+    await expect(app.locator('.terminal-panes-grid.is-split')).toBeVisible();
+    await expect(app.locator('.terminal-column:not(.terminal-pane-hidden)')).toHaveCount(2);
+
+    await sendPrompt(app, 'gửi vào tab đang chọn');
+    await expect.poll(() => studio.readLog().filter((e) => e.event === 'submit').map((e) => [e.cwd, e.text]))
+      .toEqual([[studio.workspaces.b, 'gửi vào tab đang chọn']]);
+
+    await app.getByRole('button', { name: 'Đóng Split' }).click();
+    await expect(app.locator('.terminal-column:not(.terminal-pane-hidden)')).toHaveCount(1);
+  });
+
+  test('F5 restores tabs and reattaches to the same processes', async ({ app, studio }) => {
+    await startCli(app, studio);
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.b);
+    await startCli(app, studio);
+    const pids = starts(studio).map((e) => e.pid);
+    await app.waitForTimeout(800);
+    const sizeBefore = lastSize(studio, pids[1]);
+
+    await app.reload();
+    await expect(tabs(app)).toHaveCount(2);
+    await expect(tabs(app).nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs(app).nth(1).locator('.tab-activity')).toHaveText(/Sẵn sàng/, { timeout: 15_000 });
+    expect(starts(studio).map((e) => e.pid)).toEqual(pids);
+    // The visible tab ends up with the same PTY size as before the reload.
+    await expect.poll(() => lastSize(studio, pids[1])).toEqual(sizeBefore);
+
+    await sendPrompt(app, 'sau khi tải lại');
+    await expect.poll(() => studio.readLog().filter((e) => e.event === 'submit').map((e) => [e.pid, e.text]))
+      .toEqual([[pids[1], 'sau khi tải lại']]);
+
+    await tabs(app).nth(0).click();
+    await expect(tabs(app).nth(0).locator('.tab-activity')).toHaveText(/Sẵn sàng/, { timeout: 15_000 });
+    await sendPrompt(app, 'tab đầu tiên');
+    await expect.poll(() => studio.readLog().filter((e) => e.event === 'submit').map((e) => [e.pid, e.text]).at(-1))
+      .toEqual([pids[0], 'tab đầu tiên']);
+  });
+
+  test('closing a tab stops its process and a new session can start', async ({ app, studio }) => {
+    await startCli(app, studio);
+    await newTab(app);
+    await startCli(app, studio);
+    expect(await activeSessionCount(studio)).toBe(2);
+
+    await tabs(app).nth(1).getByRole('button', { name: 'Đóng tab' }).click();
+    await expect(tabs(app)).toHaveCount(1);
+    await expect.poll(() => activeSessionCount(studio)).toBe(1);
+    const [first, second] = starts(studio).map((e) => e.pid);
+    await expect.poll(() => isAlive(second)).toBe(false);
+    expect(isAlive(first)).toBe(true);
+
+    await newTab(app);
+    await startCli(app, studio);
+    expect(await activeSessionCount(studio)).toBe(2);
+    await sendPrompt(app, 'phiên mới sau khi đóng');
+    await expect.poll(() => studio.submits()).toEqual(['phiên mới sau khi đóng']);
+  });
+});
+
+function escape(s: string) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isAlive(pid: number) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+function lastSize(studio: Studio, pid: number) {
+  const e = studio.readLog().filter((x) => x.pid === pid && (x.event === 'start' || x.event === 'resize')).at(-1);
+  return e ? { cols: e.cols, rows: e.rows } : null;
+}

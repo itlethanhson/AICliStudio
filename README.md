@@ -16,7 +16,7 @@ Dự án được tổ chức theo mô hình **npm workspaces** gồm 3 package:
 | **Frontend UI** | React, Vite | `react ^19.0.0`, `vite ^6.0.3` |
 | **Frontend Terminal** | `@xterm/xterm`, `addon-fit`, `addon-search`, `addon-web-links`, `addon-webgl` | `^5.5.0`, GPU WebGL renderer + fallback DOM, cuộn mượt & resize động |
 | **Code & Diff Editor** | `@monaco-editor/react`, `monaco-editor` | `^4.7.0` / `^0.58.0`, lazy-load (`React.lazy`) + Vite `?worker` cục bộ (không CDN) |
-| **Kiểm thử (Testing)** | Vitest | `vitest ^2.1.8` (15 test files, 46 unit & integration tests) |
+| **Kiểm thử (Testing)** | Vitest, Playwright | `vitest ^2.1.8` (41 file, 192 test) + `@playwright/test 1.66.0` (14 ca E2E) |
 
 ---
 
@@ -311,6 +311,15 @@ Phù hợp khi sửa code hoặc test nhanh giao diện/API mới:
 npm test
 ```
 Bộ test sử dụng **Vitest** (`tests/unit/*` và `tests/integration/ws-lifecycle.test.ts`), kiểm tra từ bảo mật `auth`, `WorkspaceGuard`, `HeadlessScreenBuffer` replay, `ShadowGitService` (`/undo`), `cliSettings`, `ideService`, đến vòng đời WebSocket PTY thực tế.
+
+Kiểm thử trình duyệt (E2E) dùng **Playwright** trên Chrome đã cài sẵn trong máy:
+```bash
+npm run build      # E2E chạy bản build trong server/dist và client/dist
+npm run test:e2e
+```
+- Mỗi ca chạy một server riêng ở cổng ngẫu nhiên, thư mục người dùng tạm và một CLI Node giả (`tests/e2e/fixtures/fake-cli.mjs`), nên không cần tài khoản Codex, Claude hay Agy.
+- Bộ test gồm `session`, `composer`, `editor` và `smoke`: 4 tab, giới hạn tab thứ 5, Split View, F5, đóng tab, hàng đợi, menu quyền, file đính kèm, bản nháp, chiếm quyền hai cửa sổ, mất kết nối, Monaco và diff.
+- Dùng trình duyệt khác bằng biến `E2E_BROWSER_CHANNEL`, ví dụ `msedge`. Khi lỗi, ảnh chụp, trace và log CLI giả nằm trong `test-results/e2e/`.
 
 ---
 

@@ -496,7 +496,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | 1 · 12.1–12.5 | Vòng đời phiên, gửi prompt, khôi phục tab, môi trường dev và đóng PTY | Các ca lỗi có kiểm thử hồi quy. Xác minh quyền điều khiển bằng hai cửa sổ. |
 | 2 · 12.6–12.9 | Resize, PowerShell, tìm file và tải Monaco | Có số đo trước và sau trên cùng máy, cùng tải. |
 | 3 · [D · §12.10](#goi-d) | Xác nhận quyền, Telegram, hàng đợi, nháp, trạng thái và cuộn TUI | Đã triển khai. Còn kiểm tra phím Agy và định tuyến Telegram trên phiên thử thật. |
-| 4 · [E · §12.11](#goi-e) | Playwright | Chạy đạt hai lượt liên tiếp trên môi trường tạm. |
+| 4 · [E · §12.11](#goi-e) | Playwright | Đã xong 26/12: hai lượt liên tiếp đạt 14/14. |
 | 5 · [F · §12.12](#goi-f) | Độ bền Windows và Shadow Git | Có số đo, báo cáo và bước tái hiện các lỗi còn mở. |
 | 6 · [G · §12.13](#goi-g) | Tách mã theo chức năng | Kiểm thử hồi quy đạt sau mỗi nhóm thay đổi. |
 | 7 · [H · §12.14](#goi-h) | Tiện ích đề xuất | Chọn từng tiện ích dựa trên nhu cầu và phần đã có. |
@@ -654,13 +654,13 @@ Bốn lần tra PID mất tổng cộng 1.394 → 484 ms. Edge đã thử chuy�
 
 ### 12.11. P1 · Gói E · Kiểm thử trình duyệt tự động
 
-**Chưa tích hợp Playwright vào dự án.** Chạy đạt hai lượt liên tiếp trước khi tách mã ở §12.13.
+**Hoàn thành 26/12/2026.** `npm run test:e2e` gồm 14 ca trong 4 file, đạt hai lượt liên tiếp 14/14, không còn tiến trình hay thư mục tạm sau khi chạy. Không cần tài khoản AI thật.
 
-- [ ] Thêm Playwright vào devDependencies, `playwright.config.ts` và script `npm run test:e2e` ở thư mục gốc. Tạo `tests/e2e/fixtures/` chạy server riêng với CLI Node giả, dữ liệu tạm, cổng riêng và dọn tiến trình sau test.
-- [ ] Viết `tests/e2e/session.spec.ts` cho tạo 4 tab, giới hạn tab thứ 5 đang chạy, chia đôi, F5, đóng phiên và mở lại. Xác minh mỗi tab giữ đúng workspace và tunnel.
-- [ ] Viết `tests/e2e/composer.spec.ts` cho hai cửa sổ chiếm quyền, mất kết nối khi gửi, hàng đợi, file đính kèm và prompt dài có dấu. So sánh dữ liệu CLI giả nhận được với đầu vào.
-- [ ] Tự động hóa các ca hồi quy ở §12.10 bằng menu mô phỏng và ghi nhận phím tại CLI giả. Kiểm tra thao tác chỉnh bản nháp, đổi tab khi đang gửi, chuyển Split View và phục hồi kích thước sau F5.
-- [ ] Viết `tests/e2e/editor.spec.ts` cho tải Monaco theo nhu cầu, mở file và xem diff. Chạy `npm run test:e2e` hai lần liên tiếp, kiểm tra không còn tiến trình thử và không cần tài khoản AI thật.
+- [x] Thêm Playwright vào devDependencies, `playwright.config.ts` và script `npm run test:e2e` ở thư mục gốc. Tạo `tests/e2e/fixtures/` chạy server riêng với CLI Node giả, dữ liệu tạm, cổng riêng và dọn tiến trình sau test.
+- [x] Viết `tests/e2e/session.spec.ts` cho tạo 4 tab, giới hạn tab thứ 5 đang chạy, chia đôi, F5, đóng phiên và mở lại. Xác minh mỗi tab giữ đúng workspace và tunnel.
+- [x] Viết `tests/e2e/composer.spec.ts` cho hai cửa sổ chiếm quyền, mất kết nối khi gửi, hàng đợi, file đính kèm và prompt dài có dấu. So sánh dữ liệu CLI giả nhận được với đầu vào.
+- [x] Tự động hóa các ca hồi quy ở §12.10 bằng menu mô phỏng và ghi nhận phím tại CLI giả. Kiểm tra thao tác chỉnh bản nháp, đổi tab khi đang gửi, chuyển Split View và phục hồi kích thước sau F5.
+- [x] Viết `tests/e2e/editor.spec.ts` cho tải Monaco theo nhu cầu, mở file và xem diff. Chạy `npm run test:e2e` hai lần liên tiếp, kiểm tra không còn tiến trình thử và không cần tài khoản AI thật.
 
 <a id="goi-f"></a>
 
