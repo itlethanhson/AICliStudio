@@ -66,7 +66,6 @@
 - [ ] Gói D (§12.10) — Kiểm tra bổ sung với Agy đăng nhập thật. Telegram đã thử bằng tin mô phỏng, chưa kết nối bot thật.
 - [ ] Gói E (§12.11) — Thêm bộ kiểm thử Playwright cho phiên, Composer và editor.
 - [ ] Theo dõi timeout khi khôi phục Git Timeline và nghiệm thu trên Windows với CLI thật (§12.12).
-- [ ] Commit & push 8 file đang thay đổi (`App.tsx`, `api.ts`, `SmartPromptComposer.tsx`, `routes.ts`, `promptPredictService.ts`, và 3 file test) lên `origin/main`.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)
 - `.agents/context_handoff.md` (chi tiết kỹ thuật & danh sách file vừa sửa)

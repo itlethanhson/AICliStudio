@@ -118,9 +118,8 @@
 
 ## 4. Kết quả kiểm chứng gần nhất
 - `npm run build` (`shared`, `server`, `client`): **PASS** (exit code `0`).
-- `npm test` (`vitest run`): **28/28 file test, 93/93 tests PASS (100%)**.
+- `npm test` (`vitest run`): **41/41 file test, 192/192 tests PASS** (kiểm lại 26/12/2026).
 
 ## 5. Việc còn lại
 - [ ] Khởi động lại server `AICliStudio` để nạp bản build mới nhất (Prompt Predict v2 + Terminal ConPTY sync).
-- [ ] Commit & push 8 file đang thay đổi (`client/src/App.tsx`, `client/src/api.ts`, `client/src/components/SmartPromptComposer.tsx`, `server/src/http/routes.ts`, `server/src/services/promptPredictService.ts`, `tests/unit/cliSettings.test.ts`, `tests/unit/gitExecService.test.ts`, `tests/unit/promptPredictService.test.ts`) cùng `AGENTS.md` / `.agents/context_handoff.md` lên `origin/main`.
 - [ ] *(Tùy chọn giai đoạn tiếp)* Chọn triển khai các tính năng mới còn lại từ kế hoạch: **Multi-Tab Broadcast**, **Send-to-AI từ Monaco Editor (`file:line-line`) & Stage/Revert theo Hunk**, **Workspace Presets & Đổi tên Tab**, **Dev Server / Script Runner**, hoặc **GitHub Actions (`gh run`)**.
