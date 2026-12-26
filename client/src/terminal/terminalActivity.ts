@@ -10,8 +10,10 @@ export const activityLabel: Record<Phase, string> = {
 // Silence alone (including a slow network or a long tool call) proves nothing.
 function readyPrompt(tail: string) {
   const lines = tail.trimEnd().split('\n').slice(-6);
-  const input = lines.findIndex(line => /^\s*[›❯>]\s*(?:Ask Codex to do anything)?\s*$/i.test(line));
-  return input >= 0 && /(?:\? for shortcuts|for agents|shift\+tab to cycle|ctrl\+.*shortcuts)/i.test(lines.slice(input + 1).join('\n'));
+  let input = lines.length - 1;
+  while (input >= 0 && !/^\s*[›❯>]/.test(lines[input])) input--;
+  return input >= 0 && /^\s*[›❯>]\s*(?:Ask Codex to do anything)?\s*$/i.test(lines[input])
+    && /(?:\? for shortcuts|for agents|shift\+tab to cycle|ctrl\+.*shortcuts)/i.test(lines.slice(input + 1).join('\n'));
 }
 const busy = /\b(?:esc to (?:interrupt|stop)|ctrl\+c to interrupt|press esc to cancel)\b/i;
 
@@ -45,11 +47,11 @@ export class TerminalActivity {
   }
 
   observe(screen: string, menu: boolean) {
-    const tail = screen.split('\n').slice(-9).join('\n');
+    const tail = screen.trimEnd().split('\n').slice(-9).join('\n');
     if (menu) {
       this.sawBusy = false;
       this.completedScreen = '';
-      this.change('permission');
+      this.change('permission', this.value.end ? 0 : this.value.start);
     } else if (busy.test(tail)) {
       this.sawBusy = true;
       this.completedScreen = '';
@@ -57,10 +59,15 @@ export class TerminalActivity {
     } else if (/^\s*(?:■ |Error:|API Error:|⚠ Error:)/im.test(tail)) {
       this.sawBusy = false;
       this.change('error');
-    } else if (this.sawBusy && readyPrompt(tail)) {
-      this.sawBusy = false;
-      this.completedScreen = screen;
-      this.change('done');
+    } else if (readyPrompt(tail)) {
+      if (this.sawBusy) {
+        this.sawBusy = false;
+        this.completedScreen = screen;
+        this.change('done');
+      } else if (this.value.phase === 'running' || this.value.phase === 'unknown' || this.value.phase === 'permission') {
+        // An empty prompt is enough to clear the timer, but not to run queued input.
+        this.reset();
+      }
     } else if (this.value.phase === 'permission' || this.value.phase === 'running') {
       this.change('unknown');
     }

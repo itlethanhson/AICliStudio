@@ -1,5 +1,5 @@
 import { unreadRows, type TerminalActivity } from './terminalActivity';
-import { bottomKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
+import { scrollEdgeKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
 import { fitSafeDimensions } from './terminalDimensions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
@@ -682,14 +682,15 @@ export function TerminalView({
     syncSizeRef.current?.();
   }, [appearance]);
 
-  const goToBottom = () => {
+  const scrollToEdge = (edge: 'top' | 'bottom') => {
     const term = termRef.current;
     if (!term) return;
-    const key = bottomKey(cli, term.buffer.active);
+    const key = scrollEdgeKey(cli, term.buffer.active, edge);
     if (key) inputRef.current?.(key);
     else {
       syncVisibleScrollArea(term);
-      term.scrollToBottom();
+      if (edge === 'top') term.scrollToTop();
+      else term.scrollToBottom();
     }
     term.focus();
     containerRef.current?.scrollIntoView({ block: 'nearest' });
@@ -738,8 +739,17 @@ export function TerminalView({
           <button
             type="button"
             className="btn btn-icon-mini"
+            title="Cuộn lên đầu"
+            onClick={() => scrollToEdge('top')}
+          >
+            <ArrowDownIcon size={12} className="terminal-arrow-up" />
+            <span>Đầu</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon-mini"
             title="Cuộn xuống cuối"
-            onClick={goToBottom}
+            onClick={() => scrollToEdge('bottom')}
           >
             <ArrowDownIcon size={12} />
             <span>Cuối</span>
@@ -855,7 +865,7 @@ export function TerminalView({
         </div>
       )}
 
-      <button ref={unreadRef} hidden type="button" className="terminal-unread" onClick={goToBottom}
+      <button ref={unreadRef} hidden type="button" className="terminal-unread" onClick={() => scrollToEdge('bottom')}
         title="Cuộn tới dòng mới nhất">
         <ArrowDownIcon size={14} /> Cuối<span ref={countRef} />
       </button>

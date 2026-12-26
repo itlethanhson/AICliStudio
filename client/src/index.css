@@ -818,6 +818,21 @@ input[type="color"]::-moz-color-swatch {
   gap: 6px;
 }
 
+.terminal-arrow-up { transform: rotate(180deg); }
+
+.terminal-toolbar-group:first-child {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.terminal-toolbar-group:last-child {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
 .terminal-box {
   flex: 1;
   min-height: 0;

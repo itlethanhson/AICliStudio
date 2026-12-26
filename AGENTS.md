@@ -1,7 +1,7 @@
 <!-- save-agent:start -->
 # Project Context & Agent Guidelines — AICliStudio
 
-> **Last updated:** 2026-12-25
+> **Last updated:** 2026-12-26
 
 ## 1. Overview & Tech Stack (TUI / Web Terminal & Server)
 - **Project:** AICliStudio — Local Web Terminal & AI CLI Studio wrapping Codex CLI, Claude Code CLI, and Antigravity CLI (`agy`).
@@ -17,7 +17,7 @@
 - **Quick replies** — Dùng `shared/src/permissionMenu.ts` cho Terminal, Structured và Telegram. Đọc màn hình hiện tại sau khi xterm xử lý xong. Không suy đoán mục 2 là từ chối. Với Telegram, kiểm tra tin gốc, mã yêu cầu, phiên, revision đầu vào và màn hình trước khi trả lời. Tôn trọng chuỗi phím tùy chỉnh. Khi đổi tab hoặc Split View, chỉ đo lại qua `syncSizeRef` và `sendResize`.
 - **Vietnamese IME / Claude CLI Gotcha:** Gõ Telex/VNI vào `.xterm-helper-textarea` trên Windows ConPTY dễ nhân đôi/mất dấu ở `claude.exe`; dùng `SmartPromptComposer` (`Alt+I` / `Ctrl+.`, `Enter` gửi, `Shift+Enter` xuống dòng). Server dùng `ptyInputWriter.ts` (`StringDecoder('utf8')` + tách nhịp `15ms`).
 - **Cuộn khi đổi tab** — xterm 5.5 có thể trừ nhầm một màn hình khi tab ẩn nhận output. Giữ `syncVisibleScrollArea()` sau khi đo lại tab hiện kể cả khi kích thước không đổi. Hàm dùng API nội bộ có kiểm tra tồn tại, cần thử lại khi nâng xterm với zoom phân số và người dùng đang đọc lịch sử.
-- **Cuộn Agy** — `AgyAdapter` truyền `--settings` với `altScreenMode: 'never'` riêng cho từng phiên. Không sửa cấu hình Agy toàn cục. `terminalScroll.ts` phân biệt buffer thường và alternate để xử lý bánh xe và nút Cuối.
+- **Cuộn Agy** — `AgyAdapter` truyền `--settings` với `altScreenMode: 'never'` riêng cho từng phiên. Không sửa cấu hình Agy toàn cục. `terminalScroll.ts` phân biệt buffer thường và alternate để xử lý bánh xe và hai nút Đầu, Cuối. Chỉ gửi Ctrl+Home/End cho Agy ở màn hình riêng.
 - **Claude Scrollback Gotcha:** `ClaudeAdapter` phải đặt `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`; chế độ fullscreen của Claude Code không tạo scrollback và ConPTY Windows 10 nuốt chuỗi `1049h`/mouse tracking nên terminal web mất thanh cuộn.
 - **Claude Usage:** Hạn mức 5h/7d lấy từ `rate_limits` của status line: `ClaudeAdapter` truyền `--settings` trỏ tới `server/scripts/claude-statusline.mjs`, script lưu số liệu rồi chạy tiếp status line của người dùng. Không sửa `~/.claude/settings.json`/`statusline.ps1`, không đọc token OAuth; project có `statusLine` riêng thì không can thiệp.
 - **Antigravity DB Safety:** Tuyệt đối không sửa/xóa `~/.gemini/antigravity/conversation_summaries.db`. Pinned state đọc từ `agyhub_summaries_proto.pb`. MCP config thật nằm ở `~/.gemini/config/mcp_config.json` (Agy), `~/.claude.json` (Claude, lưu tạm mục tắt ở `~/.agents/mcp_disabled_claude.json`), `~/.codex/config.toml` (Codex) — luôn backup `.bak` + atomic write + bảo toàn secret khi edit/sync.
@@ -33,8 +33,9 @@
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **39/39 files / 160/160 tests PASS**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **41/41 files / 192/192 tests PASS (3 workers)**).
 - **Recently completed:**
+  - **Gói D bổ sung (26/12/2026)** — `TerminalActivity` đọc màn hình xterm sau khi vẽ. Chỉ tự gửi khi thấy lượt chạy trở về ô nhập trống có dấu hiệu sẵn sàng, kiểm tra lại trước paste và Enter. Không dùng thời gian im lặng để kết luận đã xong. Nếu bỏ lỡ tín hiệu bận, ô nhập trống đã nhận diện chỉ đưa tab về idle, không mở khóa hàng đợi. Lưu nháp theo sessionId trong sessionStorage, xóa khi đóng tab. Telegram yêu cầu chọn đích nếu có nhiều phiên hoặc phiên ghim đã đóng. Không chuyển thao tác từ nút cũ sang phiên khác.
   - **Khôi phục tab ẩn (25/12/2026)** — Khi nhận `ready` mà chưa đo được vùng terminal, dùng `cols/rows` server cho xterm trước replay. Không gửi resize ngược lúc ẩn. Khi hiện, đo lại qua `fitSafeDimensions`. Tránh ngắt dòng ở 80 cột trên Windows 10.
   - **Dán prompt ngay (25/12/2026)** — `terminalSend.ts` chạy lưu checkpoint song song với khoảng chờ sau paste. Khi CLI chưa bật bracketed paste, lưu trước khi dán nhiều dòng. Nếu lưu lỗi, chỉ dùng lại nội dung đã dán khi giữ nguyên prompt và controller, chưa có thêm thao tác nhập trong TUI.
   - **Enter trong Composer (25/12/2026)** — `TerminalView` truyền `tab.session.cli` vào `createTerminalSender`. Trên ConPTY, Codex có thể hiểu Enter sau 21 ms là xuống dòng. Codex và Claude chờ 350–1.000 ms sau paste rồi gửi đúng một `\r`, hủy khi đổi controller. Giữ thời gian cũ cho Agy và CLI tùy chỉnh.

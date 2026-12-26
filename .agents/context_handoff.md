@@ -1,6 +1,13 @@
 # Biên Bản Bàn Giao — AICliStudio
 
-> **Cập nhật:** 2026-12-25
+> **Cập nhật:** 2026-12-26
+
+### Gói D bổ sung · 26/12/2026
+- Sửa đồng hồ kẹt ở Chưa rõ. Browser MCP mô phỏng Agy đã xác nhận cả hai nhánh Sẵn sàng và Đã xong. Build đạt, 192/192 test với 3 worker.
+- Thanh công cụ mỗi TUI có Đầu và Cuối. Dùng lịch sử xterm của từng khung. Riêng màn hình alternate của Agy dùng Ctrl+Home và Ctrl+End.
+- Trạng thái, thời gian từng tab và hàng đợi dùng chung `TerminalActivity`. Khi chưa nhận diện được màn hình sẵn sàng, hàng đợi giữ nguyên. Composer chặn prompt khi có menu xác nhận. F5 phục hồi nháp và đường dẫn tệp theo phiên, không phục hồi hàng đợi.
+- Browser MCP với PTY mô phỏng xác nhận nút Cuối báo đúng 13 dòng, Split View, zoom CSS 125%, F5, chặn Enter khi cần xác nhận và tự gửi một lần sau khi CLI sẵn sàng. Đã đóng môi trường thử. Server người dùng chưa khởi động lại.
+- Telegram chặn chuyển nhầm phiên khi mã cũ hết hiệu lực. Còn kiểm tra menu trên Agy đăng nhập thật và bot thật. Build đạt. Hai ca Shadow Git vượt 5 giây khi chạy đồng thời. Chạy lại toàn bộ với 3 worker đạt 191/191, giữ timeout gốc.
 
 ### Khắc phục cuộn sau chuyển tab · 25/12/2026
 - `terminalScroll.ts` đồng bộ chiều cao vùng cuộn xterm sau khi tab hiện lại và xử lý lần cuộn đầu ở zoom phân số. Bản giao diện mới đã được tải trên Chrome qua Browser MCP, 4 phiên CLI kết nối lại, 2 tab Agy cuộn lên và về đúng cuối. Không khởi động lại server. Build và 183/183 kiểm thử đạt.

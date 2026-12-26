@@ -455,7 +455,11 @@ export class TelegramBridgeService {
 
       if (action === 't' || action === 'rf' || action === 'tail') {
         const target = this.resolveSessionByPrefix(arg1);
-        const changed = await this.sendSessionTail(target?.sessionId, 20, messageId);
+        if (!target) {
+          await this.answerCallback(cb.id, 'Phiên đã đóng hoặc mã không rõ. Hãy chọn lại bằng /tabs.');
+          return;
+        }
+        const changed = await this.sendSessionTail(target.sessionId, 20, messageId);
         await this.answerCallback(cb.id, changed ? undefined : 'Chưa có log mới');
         return;
       }

@@ -64,6 +64,8 @@ Tính năng **Telegram Bridge (Remote Mode)** cho phép bạn theo dõi trạng 
 
 ## 4. Cách điều khiển từ xa trên Telegram
 
+Khi chưa ghim tab, bot chỉ tự chọn nếu có đúng một phiên đang hoạt động. Khi có nhiều phiên hoặc phiên đã ghim đã đóng, dùng `/tabs` hoặc `/use <mã_phiên>` để chọn lại. Các nút xem log cũ không chuyển sang phiên khác. Hãy xử lý menu xin quyền trước khi gửi prompt mới.
+
 | Tình huống / Lệnh | Tác dụng |
 | :--- | :--- |
 | Bấm **✅ Đồng ý một lần** hoặc **❌ Từ chối** trong thông báo | Bot đối chiếu lại phiên và menu hiện tại, gửi đúng phím hiển thị. Chọn quyền lâu dài trực tiếp trong TUI nếu cần. |

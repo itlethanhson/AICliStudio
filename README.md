@@ -100,8 +100,8 @@ AICliStudio/
 ### 3.2. Terminal thực, Multi-Tab, Split View & Khôi phục phiên (PTY + Replay)
 - Nhấp liên kết HTTP hoặc HTTPS trong terminal để mở ngay ở tab mới. Với liên kết có nhãn, rê chuột lên nhãn để xem URL đích trước khi mở.
 - Khi tải lại hoặc kết nối lại, các tab nền giữ kích thước của phiên trên server để tránh ngắt dòng sớm. Khi mở tab, terminal tự điều chỉnh theo vùng hiển thị.
-- Khi quay lại tab có thêm nội dung, thanh cuộn cập nhật theo lịch sử mới. Nếu bạn đang đọc dòng cũ, dùng **Cuối** để trở về dòng mới nhất.
-- Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, nút này gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
+- Khi quay lại tab có thêm nội dung, thanh cuộn cập nhật theo lịch sử mới. Trên thanh công cụ mỗi TUI, nhấn **↑ Đầu** để xem dòng đầu tiên còn lưu hoặc **↓ Cuối** để về dòng mới nhất.
+- Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, **Đầu** gửi Ctrl+Home và **Cuối** gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
 - Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 350 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
 - Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để dùng bàn phím hoặc nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
 - Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, hỗ trợ tối đa 4 phiên song song), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
@@ -117,7 +117,9 @@ AICliStudio/
 ### 3.3. Smart Prompt Composer (Soạn thảo thông minh)
 - Nhấn **Enter** để gửi, **Shift+Enter** để xuống dòng. Với Codex và Claude, Composer chờ khoảng 0,35–1 giây sau khi dán rồi gửi một phím Enter để CLI kịp xử lý nội dung. Không cần nhấn Enter lần hai.
 - Composer giữ nháp, tệp và mục chờ trong tab cho đến khi gửi được cả nội dung và Enter qua cùng WebSocket. Nếu kết nối gián đoạn giữa chừng, **Tự chạy** sẽ tắt. Kiểm tra terminal trước khi gửi lại để tránh lặp lệnh.
-- Hàng đợi tự động chờ CLI có output rồi ngừng xuất trước khi gửi tiếp. Dùng **Chạy ngay** nếu CLI im lặng và bạn đã kiểm tra phiên.
+- **Tự chạy** chỉ gửi tiếp sau khi nhận diện CLI đang chạy rồi quay lại ô nhập trống. Nếu tab báo **Chưa rõ**, hãy kiểm tra terminal trước khi bấm **Chạy ngay**. Khi có menu xác nhận, hãy chọn trong menu trước khi gửi prompt.
+- Nháp được lưu theo phiên trong `sessionStorage` của tab trình duyệt. F5 khôi phục nội dung và đường dẫn tệp đính kèm. Hàng đợi và dữ liệu ảnh không được lưu ở đây. Đóng tab CLI sẽ xóa nháp của phiên đó.
+- Mỗi tab hiển thị thời gian của lượt CLI, không theo dõi tiến độ triển khai web. **Chưa rõ** ẩn đồng hồ. Khi CLI trở về ô nhập trống, tab hiện **Đã xong** nếu đã nhận diện được lượt chạy, hoặc **Sẵn sàng** nếu thiếu tín hiệu đó. Khi đọc lịch sử, nút **Cuối** hiện số dòng mới và đưa bạn về cuối terminal.
 - **`@` File Mention**: Gõ `@` để tìm và chèn đường dẫn file trong workspace (`fileSearchService`, tự bỏ qua `node_modules`, `.git`, `dist`...).
 - **Dán / Đính kèm ảnh**: Dán trực tiếp ảnh (`Ctrl+V`) hoặc chọn file để lưu tạm vào session và chèn đường dẫn cho CLI đọc.
 - **Slash Commands tích hợp**:

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProcessRegistry } from '../../server/src/pty/processRegistry.js';
 import { PtySessionManager } from '../../server/src/pty/PtySessionManager.js';
 import {
@@ -180,6 +180,20 @@ describe('telegramBridgeService', () => {
       tabs[1].state = 'exited';
       await key('hello');
       expect(writes).toEqual([]);
+    } finally { bridge.dispose(); }
+  });
+
+  it('never redirects stale log buttons to the last live tab', async () => {
+    const { tabs, bridge, click } = fixture();
+    const edit = vi.fn().mockResolvedValue(true);
+    Object.assign(bridge, { editOrSendMessage: edit });
+    try {
+      tabs.pop();
+      await click('rf:gone1234');
+      await click('t:gone1234');
+      expect(edit).not.toHaveBeenCalled();
+      await click('rf:same1234');
+      expect(edit).toHaveBeenCalledTimes(1);
     } finally { bridge.dispose(); }
   });
 

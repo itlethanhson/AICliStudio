@@ -1,6 +1,6 @@
 # Kế Hoạch Triển Khai AICliStudio (v4 — Giao Thức WS, Vòng Đời Phiên, Bảo Mật & Dọn Tiến Trình)
 
-> **Cập nhật 25/12/2026** · [Kế hoạch đang thực hiện](#ke-hoach-on-dinh). Đã hoàn thành gói A–C (§12.1–12.9). [Gói D](#goi-d) đã triển khai, còn xác minh trên Agy đăng nhập thật. Tiếp theo là [gói E](#goi-e) về Playwright. Mục 1–11 lưu thiết kế và các mốc trước đây.
+> **Cập nhật 26/12/2026** · [Kế hoạch đang thực hiện](#ke-hoach-on-dinh). Đã hoàn thành gói A–C (§12.1–12.9). [Gói D](#goi-d) đã triển khai cả phần mở rộng. Còn nghiệm thu với Agy đăng nhập thật và bot Telegram thật. Tiếp theo là [gói E](#goi-e) về Playwright. Mục 1–11 lưu thiết kế và các mốc trước đây.
 
 > **Ngày lập & kiểm chứng môi trường:** `2026-12-02`
 > **Tài liệu tham chiếu:** `E:\REPO_GITHUB\thuvien_kienthuc.txt`, đặc tả `node-pty` (Windows ConPTY & flow control), tài liệu `xterm.js` flow control, và kiểm tra trực tiếp CLI trên máy cục bộ.
@@ -487,7 +487,7 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 
 <a id="ke-hoach-on-dinh"></a>
 
-## 12. Kế hoạch ổn định và bảo trì AICliStudio · 25/12/2026
+## 12. Kế hoạch ổn định và bảo trì AICliStudio · 26/12/2026
 
 **Mục tiêu** là giữ đúng phiên, bảo toàn nội dung người dùng và duy trì phản hồi khi chạy 4 CLI trên Windows. Giữ kiến trúc React + Xterm, Express + WebSocket, ConPTY và giao thức chung trong `shared/src/protocol.ts`.
 
@@ -495,13 +495,13 @@ Trước khi code đại trà Milestone 1, cần chạy **2 bài POC nhỏ**:
 | --- | --- | --- |
 | 1 · 12.1–12.5 | Vòng đời phiên, gửi prompt, khôi phục tab, môi trường dev và đóng PTY | Các ca lỗi có kiểm thử hồi quy. Xác minh quyền điều khiển bằng hai cửa sổ. |
 | 2 · 12.6–12.9 | Resize, PowerShell, tìm file và tải Monaco | Có số đo trước và sau trên cùng máy, cùng tải. |
-| 3 · [D · §12.10](#goi-d) | Xác nhận quyền, thanh nhanh, kích thước TUI | Từ chối đúng thao tác, không gửi nhầm phiên hoặc dư Enter. |
+| 3 · [D · §12.10](#goi-d) | Xác nhận quyền, Telegram, hàng đợi, nháp, trạng thái và cuộn TUI | Đã triển khai. Còn kiểm tra phím Agy và định tuyến Telegram trên phiên thử thật. |
 | 4 · [E · §12.11](#goi-e) | Playwright | Chạy đạt hai lượt liên tiếp trên môi trường tạm. |
 | 5 · [F · §12.12](#goi-f) | Độ bền Windows và Shadow Git | Có số đo, báo cáo và bước tái hiện các lỗi còn mở. |
 | 6 · [G · §12.13](#goi-g) | Tách mã theo chức năng | Kiểm thử hồi quy đạt sau mỗi nhóm thay đổi. |
 | 7 · [H · §12.14](#goi-h) | Tiện ích đề xuất | Chọn từng tiện ích dựa trên nhu cầu và phần đã có. |
 
-**Kết quả gần nhất trước khi cập nhật kế hoạch · 25/12/2026.** Build đạt. Khi chạy cùng build, Vitest đạt 163/167, có lỗi Git và Undo. Chạy riêng với tối đa 3 worker, timeout 20 giây cho test và hook đạt 167/167 trong 39 tệp. Vẫn cần tìm nguyên nhân tại §12.12. Các số liệu dưới đây là kết quả ở từng thời điểm.
+**Kết quả sau gói D · 26/12/2026** — Build đạt. Vitest đạt 192/192 trong 41 tệp với 3 worker và timeout mặc định. Trước khi sửa đồng hồ, lần chạy mặc định đạt 190/191. Ca Git Timeline vượt 5 giây được theo dõi ở [gói F](#goi-f). Các mốc trước được giữ để đối chiếu.
 
 **Mốc đối chiếu.** Node 24.22.3, build thành công, Vitest đạt 31 file và 107 test. Đã tái hiện lỗi giữ chỗ phiên, mất lựa chọn tunnel, tab thừa và HTTP 403 qua Vite. Log có `AttachConsole failed` dù 5 test WebSocket đều qua. Nguy cơ mất prompt khi bị chiếm quyền mới được xác định qua mã nguồn. Chưa chạy thử liên tục 8–24 giờ.
 
@@ -636,6 +636,20 @@ Bốn lần tra PID mất tổng cộng 1.394 → 484 ms. Edge đã thử chuy�
 
 **Kiểm tra Browser MCP · 25/12/2026.** Đã sửa lỗi xterm tính thiếu một màn hình khi tab ẩn nhận output. Trong ca thử 25 hàng, vị trí cuối tăng từ 1.121 lên đúng 1.146. Giữ dòng 173 khi tab ẩn nhận thêm 50 dòng. Sau khi tải lại giao diện, 4 phiên kết nối và hai tab Agy thật cuộn tới 265/265 và 1.025/1.025. Build đạt, Vitest 183/183. Chưa kiểm thử toàn bộ phím xác nhận trên hội thoại thật.
 
+**Bổ sung gói D · 26/12/2026**
+
+- [x] Sửa lỗi Chưa rõ vẫn đếm thời gian khi Agy trả lại ô nhập. Browser MCP đã kiểm tra bằng phiên mô phỏng. Khi thiếu tín hiệu bận, trở về Sẵn sàng và giữ hàng đợi.
+
+- [x] Đặt hai nút Đầu và Cuối cạnh nhau trên thanh công cụ từng TUI, giữ nút Cuối nổi đếm dòng mới.
+
+- [x] Hàng đợi chờ chuyển từ đang chạy sang ô nhập trống đã nhận diện. Kiểm tra lại màn hình trước khi dán và trước Enter. Giữ nháp khi có menu xin quyền.
+- [x] Telegram yêu cầu chọn phiên khi có nhiều đích hoặc phiên ghim đã đóng. Không chuyển nút xem log cũ sang phiên khác.
+- [x] Lưu nháp theo phiên qua F5, hiển thị trạng thái và thời gian từng tab, đếm dòng mới trên nút Cuối. Dọn timer, bộ đệm và nháp khi đóng tab.
+- [x] Browser MCP với hai PTY mô phỏng trên Windows đã thử chuyển tab, Split View, zoom CSS 125%, F5, cuộn và đếm 13 dòng mới. Kiểm tra dữ liệu CLI nhận được gồm một prompt tiếng Việt với đúng một Enter, Esc để từ chối và 1 để đồng ý một lần. Không gửi phím vào phiên người dùng.
+- [x] Build đạt. Vitest đạt 191/191 với 3 worker. Lần chạy mặc định cuối đạt 190/191 do Git Timeline vượt 5 giây. Chạy riêng Shadow Git đạt 7/7, ca Timeline mất 2.138 ms. Tiếp tục theo dõi ở §12.12.
+- [ ] Đối chiếu các phím ở mục P1 trên Agy đăng nhập thật. Kiểm tra cả khi đang có nháp và sau khi đổi tab.
+- [ ] Thử bot Telegram thật với hai phiên thử. Kiểm tra chọn đích, đóng phiên đã ghim và bấm lại nút xem log cũ. Xác minh phiên còn lại không nhận lệnh hoặc trả log thay phiên đã đóng.
+
 <a id="goi-e"></a>
 
 ### 12.11. P1 · Gói E · Kiểm thử trình duyệt tự động
@@ -693,8 +707,8 @@ Chưa chốt phạm vi triển khai. Rà tính năng có sẵn trước khi ch�
 
 - [ ] Tổng hợp hạn mức từ các bảng Usage hiện có. Hiển thị nguồn, thời điểm cập nhật và trạng thái thiếu dữ liệu.
 - [ ] Cho phép đặt ngưỡng cảnh báo hạn mức và tránh thông báo lặp trong cùng kỳ.
-- [ ] Hiển thị thời gian chạy theo từng lượt AI trên mỗi tab.
-- [ ] Phân biệt trạng thái đang chạy, chờ xác nhận, hoàn thành và gặp lỗi trên tab.
+- [x] Hiển thị thời gian chạy theo từng lượt AI trên mỗi tab.
+- [x] Phân biệt trạng thái đang chạy, chờ xác nhận, hoàn thành và gặp lỗi trên tab.
 - [ ] Cho phép tìm và chèn lại prompt từ lịch sử dùng chung giữa các CLI, có lọc theo workspace và xóa lịch sử.
 - [ ] Tìm nội dung trên nhiều tab TUI và mở đúng vị trí kết quả.
 - [ ] Sao lưu và khôi phục cấu hình, cho xem trước thay đổi và loại trừ thông tin đăng nhập.

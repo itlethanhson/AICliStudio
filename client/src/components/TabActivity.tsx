@@ -4,14 +4,15 @@ import { activityLabel, type TerminalActivity } from '../terminal/terminalActivi
 export function TabActivity({ activity, offline }: { activity: TerminalActivity; offline?: string }) {
   const { phase, start, end } = useSyncExternalStore(activity.subscribe, activity.get);
   const [, tick] = useState(0);
+  const showTime = start > 0 && !offline && phase !== 'unknown';
   useEffect(() => {
-    if (!start || end || offline) return;
+    if (!showTime || end) return;
     const id = window.setInterval(() => tick(n => n + 1), 1000);
     return () => window.clearInterval(id);
-  }, [start, end, offline]);
+  }, [showTime, end]);
   const seconds = Math.max(0, Math.floor(((end || Date.now()) - start) / 1000));
   const label = offline || activityLabel[phase];
-  return <span className={'tab-activity ' + (offline ? 'offline' : phase)} title={label}>
-    {label}{start > 0 && !offline && <> · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</>}
+  return <span className={'tab-activity ' + (offline ? 'offline' : phase)} title={!offline && phase === 'unknown' ? 'Chưa nhận diện được trạng thái CLI. Kiểm tra màn hình TUI.' : label}>
+    {label}{showTime && <> · {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}</>}
   </span>;
 }

@@ -3,8 +3,9 @@ import type { IBuffer } from '@xterm/xterm';
 
 type ScrollBuffer = Pick<IBuffer, 'type' | 'baseY' | 'viewportY'>;
 
-export function bottomKey(cli: CliId, buffer: ScrollBuffer) {
-  return cli === 'agy' && buffer.type === 'alternate' ? '\x1b[1;5F' : null;
+export function scrollEdgeKey(cli: CliId, buffer: ScrollBuffer, edge: 'top' | 'bottom') {
+  if (cli !== 'agy' || buffer.type !== 'alternate') return null;
+  return edge === 'top' ? '\x1b[1;5H' : '\x1b[1;5F';
 }
 
 // Existing Agy sessions and Agent View may still use a separate full-screen buffer.

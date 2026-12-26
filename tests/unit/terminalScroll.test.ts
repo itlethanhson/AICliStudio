@@ -1,13 +1,17 @@
 import { expect, it, vi } from 'vitest';
-import { bottomKey, wheelAction, syncVisibleScrollArea } from '../../client/src/terminal/terminalScroll.js';
+import { scrollEdgeKey, wheelAction, syncVisibleScrollArea } from '../../client/src/terminal/terminalScroll.js';
 
 const normal = { type: 'normal', baseY: 100, viewportY: 65 } as const;
 const alternate = { type: 'alternate', baseY: 0, viewportY: 0 } as const;
 
-it('uses Agy Ctrl+End only in the alternate buffer', () => {
-  expect(bottomKey('agy', alternate)).toBe('\x1b[1;5F');
-  expect(bottomKey('agy', normal)).toBeNull();
-  expect(bottomKey('claude', alternate)).toBeNull();
+it('sends Ctrl+Home and Ctrl+End only to Agy in the alternate buffer', () => {
+  expect(scrollEdgeKey('agy', alternate, 'top')).toBe('\x1b[1;5H');
+  expect(scrollEdgeKey('agy', alternate, 'bottom')).toBe('\x1b[1;5F');
+  for (const edge of ['top', 'bottom'] as const) {
+    expect(scrollEdgeKey('agy', normal, edge)).toBeNull();
+    expect(scrollEdgeKey('claude', alternate, edge)).toBeNull();
+    expect(scrollEdgeKey('codex', alternate, edge)).toBeNull();
+  }
 });
 
 it('uses local scrollback when Agy captures the mouse on the normal screen', () => {
