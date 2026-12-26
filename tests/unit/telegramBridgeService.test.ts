@@ -68,7 +68,8 @@ describe('telegramBridgeService', () => {
       visibleScreen() { return this.screen; },
       writeInput(bytes: Buffer) { this.inputRevision++; writes.push(sessionId + ':' + bytes.toString()); return true; },
     }));
-    Object.assign(sessions, { getSession: (id: string) => tabs.find(t => t.sessionId === id) });
+    for (const tab of tabs) Object.assign(tab, { info: () => tab });
+    Object.assign(sessions, { listSessions: () => tabs, getSession: (id: string) => tabs.find(t => t.sessionId === id) });
     const svc = bridge as any;
     svc.config.chatId = '1';
     svc.running = true;
@@ -152,6 +153,33 @@ describe('telegramBridgeService', () => {
       expect(writes).toEqual([]);
       await click(calls[2].reply_markup.inline_keyboard[0][0].callback_data, 3);
       expect(writes).toEqual(['same1234-a:1']);
+    } finally { bridge.dispose(); }
+  });
+
+  it('requires an explicit tab even after a permission alert and never switches away from an invalid selection', async () => {
+    const { tabs, key, writes, refresh, bridge, calls } = fixture();
+    try {
+      await refresh();
+      tabs[0].screen = 'idle'; tabs[1].screen = 'idle';
+      await refresh();
+      await key('plain'); await key('/send example');
+      expect(writes).toEqual([]);
+      expect(calls.at(-1).text).toContain('/tabs');
+      await key('/use same1234-b');
+      await key('correct');
+      expect(writes).toEqual(['same1234-b:correct\r']);
+      tabs[1].state = 'exited';
+      await key('/send wrong');
+      expect(writes).toHaveLength(1);
+    } finally { bridge.dispose(); }
+  });
+
+  it('blocks Telegram text before the permission alert is published', async () => {
+    const { tabs, key, writes, bridge } = fixture();
+    try {
+      tabs[1].state = 'exited';
+      await key('hello');
+      expect(writes).toEqual([]);
     } finally { bridge.dispose(); }
   });
 

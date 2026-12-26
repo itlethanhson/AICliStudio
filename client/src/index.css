@@ -4001,3 +4001,32 @@ body.is-resizing-col .monaco-editor {
 .cli-window.is-high > span, .cli-quota-pill.warn { color: #fca5a5; }
 .cli-window small, .cli-usage-note { color: var(--text-muted); font-size: 11.5px; line-height: 1.5; }
 .cli-quota-pill { cursor: pointer; }
+
+.tab-activity {
+  flex: none;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.tab-activity.running, .tab-activity.done { color: var(--accent); }
+.tab-activity.permission, .tab-activity.unknown { color: #fbbf24; }
+.tab-activity.error, .tab-activity.offline { color: #fca5a5; }
+.tabbar-item:has(.tab-activity) { max-width: 290px; }
+.terminal-unread:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  z-index: 6;
+  right: 30px;
+  bottom: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  color: var(--text-main);
+  border-radius: 16px;
+  padding: 6px 12px;
+  font-size: 12px;
+  box-shadow: 0 3px 12px #0006;
+  cursor: pointer;
+}
+.terminal-unread:hover { background: var(--bg-hover); }

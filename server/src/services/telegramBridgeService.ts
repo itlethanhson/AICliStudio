@@ -169,7 +169,6 @@ export class TelegramBridgeService {
   private readonly awaitingReplySessions = new Set<string>();
   private readonly pendingReplyChunks = new Map<string, string>();
   private readonly idleReplyTimers = new Map<string, NodeJS.Timeout>();
-  private lastPromptedSessionId: string | null = null;
   private selectedSessionId: string | null = null;
 
   constructor(sessions: PtySessionManager, configPath = TELEGRAM_CONFIG_FILE, guard?: WorkspaceGuard) {
@@ -361,8 +360,7 @@ export class TelegramBridgeService {
       clearTimeout(this.permissionTimers.get(info.sessionId));
       this.permissionTimers.delete(info.sessionId);
       this.requests.delete(info.sessionId);
-      if (this.selectedSessionId === info.sessionId) this.selectedSessionId = null;
-      if (this.lastPromptedSessionId === info.sessionId) this.lastPromptedSessionId = null;
+      // Retain a stale selection until /use or /tabs explicitly changes it.
       if (!this.running || !this.config.notifyOnComplete) return;
       const project = path.basename(info.workspaceRoot) || info.workspaceRoot;
       void this.sendTelegramMessage(
@@ -557,7 +555,7 @@ export class TelegramBridgeService {
       }
 
       if (action === 'sig' && arg1 === 'int') {
-        const target = arg2 ? this.resolveSessionByPrefix(arg2) : this.resolveTargetSession(undefined, false);
+        const target = arg2 ? this.resolveSessionByPrefix(arg2) : this.resolveTargetSession();
         if (!target) {
           await this.answerCallback(cb.id, arg2 ? 'Phiên đã kết thúc' : 'Hãy chọn tab (/tabs) trước khi gửi Ctrl+C');
           return;
@@ -579,7 +577,7 @@ export class TelegramBridgeService {
             `⏪ Xác nhận hoàn tác 1 bước (Shadow Git <code>/undo</code>) tại:\n<code>${this.escapeHtml(target.workspaceRoot)}</code>?`,
             [
               [
-                { text: '✅ Xác nhận Undo', callback_data: 'un:ok' },
+                { text: '✅ Xác nhận Undo', callback_data: `un:ok:${target.sessionId}` },
                 { text: '↩️ Hủy', callback_data: 'sc:menu' },
               ],
             ]
@@ -588,7 +586,7 @@ export class TelegramBridgeService {
           return;
         }
         if (arg1 === 'ok') {
-          const target = this.resolveTargetSession();
+          const target = arg2 ? this.resolveTargetSession(arg2) : null;
           if (!target) {
             await this.answerCallback(cb.id, 'Không có phiên đang chạy');
             return;
@@ -630,7 +628,7 @@ export class TelegramBridgeService {
           await this.answerCallback(cb.id, changed ? `Đã chạy ${shortcut.label}` : 'Chưa có thay đổi mới');
         } else {
           const sent = this.sendInputToTargetSession(undefined, `${shortcut.command}\r`);
-          await this.answerCallback(cb.id, sent ? `Đã gửi: ${shortcut.label}` : 'Không có phiên đang chạy');
+          await this.answerCallback(cb.id, sent ? `Đã gửi: ${shortcut.label}` : 'Kiểm tra TUI và chọn phiên bằng /tabs');
           if (sent) {
             await this.sendTelegramMessage(
               `💬 Đã chạy lệnh tắt <b>${this.escapeHtml(shortcut.label)}</b> trên <b>${sent.cli.toUpperCase()}</b> (<code>${sent.sessionId.slice(0, 8)}</code>).`
@@ -711,7 +709,7 @@ export class TelegramBridgeService {
         reply_markup: {
           inline_keyboard: [
             [
-              { text: '✅ Xác nhận Undo', callback_data: 'un:ok' },
+              { text: '✅ Xác nhận Undo', callback_data: `un:ok:${target.sessionId}` },
               { text: '↩️ Hủy', callback_data: 'sc:menu' },
             ],
           ],
@@ -724,7 +722,7 @@ export class TelegramBridgeService {
       const arg = text.slice('/use'.length).trim().toLowerCase();
       if (!arg) {
         this.selectedSessionId = null;
-        await this.sendTelegramMessage('🔄 Đã bỏ ghim phiên. Bot sẽ tự động gửi vào phiên hỏi quyền gần nhất.');
+        await this.sendTelegramMessage('🔄 Đã bỏ ghim phiên. Nếu có nhiều phiên, hãy chọn đích bằng /tabs.');
         return;
       }
       const matched = this.resolveSessionByPrefix(arg);
@@ -752,6 +750,7 @@ export class TelegramBridgeService {
           lineCount = Math.min(40, Math.max(1, Number.parseInt(argStr, 10)));
         } else {
           explicitId = this.resolveSessionByPrefix(argStr)?.sessionId;
+          if (!explicitId) return this.sendTelegramMessage('Mã phiên không rõ. Hãy chọn lại bằng /tabs.');
         }
       }
       await this.sendSessionTail(explicitId, lineCount);
@@ -781,7 +780,12 @@ export class TelegramBridgeService {
 
     if (lower.startsWith('/send ') || !text.startsWith('/')) {
       const target = this.resolveTargetSession();
-      if (target && this.requests.has(target.sessionId)) {
+      if (!target) {
+        await this.sendTelegramMessage('Hãy chọn đúng phiên CLI bằng /tabs trước khi gửi.');
+        return;
+      }
+      const screen = target.visibleScreen();
+      if (screen === null || permissionMenu(screen) || this.requests.has(target.sessionId)) {
         await this.sendTelegramMessage('Hãy dùng nút trong tin xin quyền hoặc kiểm tra trực tiếp trong TUI.');
         return;
       }
@@ -941,30 +945,24 @@ export class TelegramBridgeService {
     );
   }
 
-  private resolveTargetSession(preferredSessionId?: string, allowAmbiguousFallback = true) {
-    const candidates = [preferredSessionId, this.selectedSessionId, this.lastPromptedSessionId].filter(
-      (id): id is string => Boolean(id)
-    );
-    for (const id of candidates) {
-      const candidate = this.sessions.getSession(id);
-      if (candidate && (candidate.state === 'running' || candidate.state === 'detached')) {
-        return candidate;
-      }
+  private resolveTargetSession(preferredSessionId?: string) {
+    let id = preferredSessionId ?? this.selectedSessionId;
+    if (!id) {
+      const active = this.sessions.listSessions().filter(s => s.state === 'running' || s.state === 'detached');
+      if (active.length !== 1) return null;
+      id = active[0].sessionId;
     }
-    const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
-    if (active.length === 1 || (allowAmbiguousFallback && active.length > 0)) {
-      const fallback = this.sessions.getSession(active[0].sessionId);
-      if (fallback && (fallback.state === 'running' || fallback.state === 'detached')) {
-        return fallback;
-      }
-    }
-    return null;
+    const target = this.sessions.getSession(id);
+    return target && (target.state === 'running' || target.state === 'detached') ? target : null;
   }
 
   private sendInputToTargetSession(preferredSessionId: string | undefined, text: string): PtySessionInfo | null {
     const target = this.resolveTargetSession(preferredSessionId);
     if (!target) return null;
-    if (text !== '\x03' && this.requests.has(target.sessionId)) return null;
+    if (text !== '\x03') {
+      const screen = target.visibleScreen();
+      if (this.requests.has(target.sessionId) || screen === null || permissionMenu(screen)) return null;
+    }
     if (!target.writeInput(Buffer.from(text, 'utf8'))) return null;
     this.armReplyWatcher(target.sessionId);
     return target.info();
@@ -1033,7 +1031,6 @@ export class TelegramBridgeService {
       messageId: undefined as number | undefined,
     };
     this.requests.set(id, request);
-    this.lastPromptedSessionId = id;
     this.clearIdleReplyTimer(id);
     this.pendingReplyChunks.delete(id);
     const project = path.basename(info.workspaceRoot) || info.workspaceRoot;

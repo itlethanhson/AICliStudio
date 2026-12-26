@@ -1,7 +1,7 @@
 import { permissionMenu, type PermissionMenu, PROTOCOL_LIMITS, type CliId } from '@aiclistudio/shared';
 
 export type TerminalSendResult = 'sent' | 'blocked' | 'uncertain' | 'pending-edit';
-export type PromptSender = (text: string, saveCheckpoint?: () => Promise<void>) => Promise<TerminalSendResult>;
+export type PromptSender = (text: string, saveCheckpoint?: () => Promise<void>, guard?: () => boolean) => Promise<TerminalSendResult>;
 export type QuickResult = TerminalSendResult | 'busy' | 'stale';
 export type QuickSender = (raw: string, id?: string, expected?: string | null) => Promise<QuickResult>;
 export type ActiveMenu = PermissionMenu & { screen: string };
@@ -78,6 +78,7 @@ export function createTerminalSender(
       if (socket !== controller || socket.readyState !== WebSocket.OPEN) return 'blocked';
     }
 
+    if (beforeEnter && !beforeEnter()) return 'blocked';
     if (retryText === null) {
       const before = sentBytes;
       pasteFailed = false;
@@ -122,7 +123,7 @@ export function createTerminalSender(
     }
   }
 
-  const prompt: PromptSender = (text, saveCheckpoint) => submit(text, saveCheckpoint);
+  const prompt: PromptSender = (text, saveCheckpoint, guard) => submit(text, saveCheckpoint, paste, guard);
 
   let answered: string | null = null;
   let lastClick = -Infinity;

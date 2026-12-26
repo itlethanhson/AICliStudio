@@ -1,6 +1,7 @@
+import { activityLabel, type TerminalActivity } from '../terminal/terminalActivity';
 import { PermissionButtons } from './PermissionButtons';
 import type { PromptSender, QuickSender, ActiveMenu } from '../terminal/terminalSend';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useSyncExternalStore, useRef, useState, type ReactNode } from 'react';
 import type { CliId } from '@aiclistudio/shared';
 import { api, type CheckpointStatus, type CustomSlashCommand, type PromptSnippet, type WorkspaceSearchEntry } from '../api';
 import { FilePickerPopover } from './FilePickerPopover';
@@ -26,7 +27,7 @@ interface SmartPromptComposerProps {
   onSendRawToTerminal?: QuickSender;
   onGrabTerminalError?: () => string;
   externalDraftInjection?: { id: number; text: string } | null;
-  isAiStreaming?: boolean;
+  activity: TerminalActivity;
   menu?: ActiveMenu | null;
   onRequestUndo: (status: CheckpointStatus | null) => void;
   onOpenTimeline?: () => void;
@@ -417,7 +418,7 @@ export function SmartPromptComposer({
   onSendRawToTerminal,
   onGrabTerminalError,
   externalDraftInjection,
-  isAiStreaming = false,
+  activity,
   menu,
   onRequestUndo,
   onOpenTimeline,
@@ -427,11 +428,13 @@ export function SmartPromptComposer({
   sessionConfigLabel,
   sessionConfigContent,
 }: SmartPromptComposerProps) {
+  const turn = useSyncExternalStore(activity.subscribe, activity.get);
+  const isAiStreaming = turn.phase === 'running' || turn.phase === 'unknown';
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const disabled = disconnected || sending;
   const [sendNotice, setSendNotice] = useState('');
-  const [waitingForOutput, setWaitingForOutput] = useState(false);
+
   const [showSessionConfig, setShowSessionConfig] = useState(false);
   const configMenuRef = useRef<HTMLDivElement | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -550,22 +553,29 @@ export function SmartPromptComposer({
   }, [showQuickBarConfig]);
   const [promptQueue, setPromptQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [autoRunQueue, setAutoRunQueue] = useState(true);
+  useEffect(() => {
+    if (disconnected && promptQueue.length) setAutoRunQueue(false);
+  }, [disconnected, promptQueue.length]);
   const queueDispatchTimerRef = useRef<number | null>(null);
 
-  const deliver = async (prompt: string, label = prompt) => {
+  const deliver = async (prompt: string, label = prompt, automatic = false) => {
+    if (menu || activity.get().phase === 'permission') {
+      setSendNotice('Hãy xử lý lựa chọn trong TUI trước khi gửi prompt.');
+      return false;
+    }
+    if (automatic && activity.get().phase !== 'done') return false;
     if (disconnected || sendingRef.current) return false;
     sendingRef.current = true;
     setSending(true);
     setSendNotice('');
-    setWaitingForOutput(!isAiStreaming);
     try {
       const saveCheckpoint = async () => {
         const checkpoint = await api.createCheckpoint(sessionId, label.slice(0, 60));
         setCheckpointStatus(checkpoint.status);
       };
-      const result = await onSendToTerminal(prompt, label.startsWith('/') ? undefined : saveCheckpoint);
+      const result = await onSendToTerminal(prompt, label.startsWith('/') ? undefined : saveCheckpoint,
+        automatic ? () => activity.get().phase === 'done' : undefined);
       if (result === 'sent') return true;
-      setWaitingForOutput(false);
       setAutoRunQueue(false);
       setSendNotice(result === 'pending-edit'
         ? 'Còn bản dán trước. Hãy xóa nội dung trong TUI trước khi gửi prompt khác.'
@@ -574,7 +584,6 @@ export function SmartPromptComposer({
           : 'Chưa gửi được. Hãy kiểm tra kết nối terminal.');
       return false;
     } catch (error) {
-      setWaitingForOutput(false);
       setAutoRunQueue(false);
       setSendNotice(`Chưa gửi Enter. Lỗi checkpoint: ${error instanceof Error ? error.message : String(error)}`);
       return false;
@@ -584,12 +593,8 @@ export function SmartPromptComposer({
     }
   };
 
-  useEffect(() => {
-    if (isAiStreaming) setWaitingForOutput(false);
-  }, [isAiStreaming, waitingForOutput]);
-
-  const dispatchQueuedPrompt = async (item: { id: string; text: string }) => {
-    if (!(await deliver(item.text))) return;
+  const dispatchQueuedPrompt = async (item: { id: string; text: string }, automatic = false) => {
+    if (!(await deliver(item.text, item.text, automatic))) return;
     setPromptQueue((prev) => prev.filter((q) => q.id !== item.id));
   };
 
@@ -598,11 +603,11 @@ export function SmartPromptComposer({
       window.clearTimeout(queueDispatchTimerRef.current);
       queueDispatchTimerRef.current = null;
     }
-    if (!isAiStreaming && !waitingForOutput && !disabled && autoRunQueue && promptQueue.length > 0) {
+    if (turn.phase === 'done' && !menu && !disabled && autoRunQueue && promptQueue.length > 0) {
       const nextItem = promptQueue[0];
       queueDispatchTimerRef.current = window.setTimeout(() => {
         queueDispatchTimerRef.current = null;
-        dispatchQueuedPrompt(nextItem);
+        void dispatchQueuedPrompt(nextItem, true);
       }, 380);
     }
     return () => {
@@ -611,7 +616,7 @@ export function SmartPromptComposer({
         queueDispatchTimerRef.current = null;
       }
     };
-  }, [isAiStreaming, waitingForOutput, disabled, autoRunQueue, promptQueue]);
+  }, [turn, menu, disabled, autoRunQueue, promptQueue]);
 
   useEffect(() => {
     if (isAiStreaming && !prevStreamingRef.current) {
@@ -619,7 +624,7 @@ export function SmartPromptComposer({
     } else if (!isAiStreaming && prevStreamingRef.current) {
       const startedAt = streamStartedAtRef.current;
       streamStartedAtRef.current = null;
-      if (notifySound && startedAt && Date.now() - startedAt >= 1500) {
+      if (turn.phase === 'done' && notifySound && startedAt && Date.now() - startedAt >= 1500) {
         playCompletionChime();
       }
     }
@@ -754,7 +759,18 @@ export function SmartPromptComposer({
       onError(`Không thể bật Micro: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const [text, setText] = useState('');
+  const draftKey = 'aicli.draft.' + sessionId;
+  const [draft] = useState(() => {
+    try {
+      const item = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
+      if (typeof item?.text === 'string' && Array.isArray(item.images)) {
+        return { text: item.text as string, images: item.images.filter((file: AttachedImage) =>
+          typeof file?.relativePath === 'string' && typeof file.filename === 'string') as AttachedImage[] };
+      }
+    } catch { /* storage unavailable or malformed */ }
+    return { text: '', images: [] as AttachedImage[] };
+  });
+  const [text, setText] = useState(draft.text);
   const [snippets, setSnippets] = useState<PromptSnippet[]>([]);
   const [customSlashCommands, setCustomSlashCommands] = useState<CustomSlashCommand[]>([]);
   const [slashOrderByCli, setSlashOrderByCli] = useState<Record<string, string[]>>({});
@@ -936,7 +952,17 @@ export function SmartPromptComposer({
     };
   }, [text, quickBarConfig.enablePromptPredict, disabled, fileQuery, slashQuery, workspacePath, cli, gitBranch, activeFile]);
 
-  const [images, setImages] = useState<AttachedImage[]>([]);
+  const [images, setImages] = useState<AttachedImage[]>(draft.images);
+  useLayoutEffect(() => {
+    try {
+      if (!text && !images.length) sessionStorage.removeItem(draftKey);
+      else sessionStorage.setItem(draftKey, JSON.stringify({
+        text, images: images.map(({ relativePath, filename, isImage }) => ({ relativePath, filename, isImage })),
+      }));
+    } catch {
+      if (text || images.length) setSendNotice('Không thể lưu nháp trên trình duyệt.');
+    }
+  }, [draftKey, text, images]);
   const [isDragOverFile, setIsDragOverFile] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [checkpointStatus, setCheckpointStatus] = useState<CheckpointStatus | null>(null);
@@ -2242,12 +2268,11 @@ export function SmartPromptComposer({
                 type="button"
                 className={`composer-chip ${autoRunQueue ? 'active' : ''}`}
                 onClick={() => {
-                  setWaitingForOutput(false);
                   setAutoRunQueue(v => !v);
                 }}
                 title="Tự động gửi prompt tiếp theo khi AI chạy xong"
               >
-                {autoRunQueue && waitingForOutput ? 'Chờ CLI phản hồi' : autoRunQueue ? 'Tự chạy: Bật' : 'Tự chạy: Tắt'}
+                {!autoRunQueue ? 'Tự chạy: Tắt' : menu ? 'Chờ xác nhận' : turn.phase === 'done' ? 'Tự chạy: Bật' : 'Chờ CLI hoàn tất'}
               </button>
               <button
                 type="button"
@@ -2266,7 +2291,7 @@ export function SmartPromptComposer({
                 <button
                   type="button"
                   className="composer-chip"
-                  disabled={disabled}
+                  disabled={disabled || !!menu}
                   title="Gửi ngay lập tức"
                   onClick={() => dispatchQueuedPrompt(item)}
                 >
@@ -2423,7 +2448,7 @@ export function SmartPromptComposer({
           {quickBarConfig.showAiStatus && (
             <span className={`composer-ai-state ${isAiStreaming ? 'streaming' : ''}`}>
               <span className={`status-dot ${isAiStreaming ? 'pulse green' : ''}`} />
-              {isAiStreaming ? 'AI running' : 'Sẵn sàng'}
+              {disconnected ? 'Chưa kết nối' : activityLabel[turn.phase]}
             </span>
           )}
           {quickBarConfig.enablePromptPredict &&

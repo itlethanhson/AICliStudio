@@ -244,3 +244,19 @@ it('does not send a delayed Enter to a newly opened permission dialog', async ()
   expect(await result).toBe('uncertain');
   expect(frames).toEqual(['y']);
 });
+
+it('guards prompt paste and the final Enter when a menu appears', async () => {
+  const { sender, socket } = fixture();
+  sender.setController(socket);
+  const frames = socket.send.mock.calls;
+  const ready = { value: false };
+  const guard = () => ready.value;
+  expect(await sender.prompt('danger', undefined, guard)).toBe('blocked');
+  expect(frames).toEqual([]);
+  ready.value = true;
+  const result = sender.prompt('example', undefined, guard);
+  ready.value = false;
+  await vi.runAllTimersAsync();
+  expect(await result).toBe('uncertain');
+  expect(frames).toHaveLength(1);
+});

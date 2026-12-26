@@ -1,8 +1,10 @@
+import { TerminalActivity } from '../terminal/terminalActivity';
 import type { CliId, SessionState } from '@aiclistudio/shared';
 import type { SessionInfo } from '../api';
 import type { StructuredLogCard } from '../utils/structuredLogParser';
 
 export interface WorkspaceTab {
+  activity: TerminalActivity;
   id: string;
   cli: CliId;
   workspacePath: string;
@@ -46,6 +48,7 @@ export function createEmptyTab(
   overrides: Partial<WorkspaceTab> = {}
 ): WorkspaceTab {
   return {
+    activity: new TerminalActivity(),
     id: makeTabId(),
     cli,
     workspacePath,

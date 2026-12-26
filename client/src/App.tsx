@@ -1,3 +1,4 @@
+import { TabActivity } from './components/TabActivity';
 import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
@@ -423,7 +424,6 @@ export function App() {
 
   const terminalSendersByTabRef = useRef<Map<string, PromptSender>>(new Map());
   const terminalRawSendersByTabRef = useRef<Map<string, QuickSender>>(new Map());
-  const [streamingByTab, setStreamingByTab] = useState<Record<string, boolean>>({});
   const [quickNotice, setQuickNotice] = useState<{ sessionId: string; message: string } | null>(null);
   useEffect(() => {
     if (!quickNotice) return;
@@ -431,7 +431,10 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [quickNotice]);
   const [menus, setMenus] = useState<Record<string, ActiveMenu | null>>({});
-  const streamIdleTimersRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    const timers = structuredFlushTimersRef.current;
+    return () => { timers.forEach(id => window.clearTimeout(id)); timers.clear(); };
+  }, []);
   const [composerDraftInjection, setComposerDraftInjection] = useState<{ id: number; text: string } | null>(null);
   const draftInjectSeqRef = useRef(0);
   const [dueGitSchedule, setDueGitSchedule] = useState<GitScheduleStatusView | null>(null);
@@ -564,8 +567,16 @@ export function App() {
       if (target?.session && target.sessionState !== 'exited') {
         await api.killSession(target.session.sessionId).catch(() => {});
       }
+      window.clearTimeout(structuredFlushTimersRef.current.get(tabId));
+      structuredFlushTimersRef.current.delete(tabId);
       pendingStructuredByTabRef.current.delete(tabId);
       terminalSendersByTabRef.current.delete(tabId);
+      terminalRawSendersByTabRef.current.delete(tabId);
+      terminalReadersByTabRef.current.delete(tabId);
+      if (target?.session) {
+        try { sessionStorage.removeItem('aicli.draft.' + target.session.sessionId); } catch { /* unavailable */ }
+      }
+      setMenus(prev => { const next = { ...prev }; delete next[tabId]; return next; });
 
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.id !== tabId);
@@ -1347,19 +1358,6 @@ export function App() {
 
   const handleOutputChunkForTab = useCallback(
     (tabId: string, chunk: string) => {
-      const clean = chunk.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
-      if (clean.trim()) {
-        setStreamingByTab((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
-        const prevTimer = streamIdleTimersRef.current.get(tabId);
-        if (prevTimer !== undefined) window.clearTimeout(prevTimer);
-        const timer = window.setTimeout(() => {
-          streamIdleTimersRef.current.delete(tabId);
-          setStreamingByTab((prev) => (prev[tabId] ? { ...prev, [tabId]: false } : prev));
-        }, 1600);
-        streamIdleTimersRef.current.set(tabId, timer);
-
-      }
-
       let queue = pendingStructuredByTabRef.current.get(tabId);
       if (!queue) {
         queue = { chunks: [], chars: 0 };
@@ -1998,6 +1996,10 @@ export function App() {
                 <span className="tabbar-item-title">
                   {getCliLabel(tab.cli)} · {wsLabel}
                 </span>
+                {tab.session && <TabActivity activity={tab.activity} offline={
+                  tab.takenOver ? 'Chỉ xem' : tab.sessionState === 'exited' ? 'Đã thoát' :
+                  !tab.controllerReady ? 'Mất kết nối' : undefined
+                } />}
                 {isSplit && <span className="tabbar-split-badge">Split</span>}
                 <button
                   type="button"
@@ -2123,7 +2125,14 @@ export function App() {
                       <div className={tab.viewMode === 'structured' ? 'terminal-slot-hidden' : 'terminal-slot-visible'}>
                         <TerminalView
                           layout={!isVisible || tab.viewMode === 'structured' ? 'hidden' : splitTabId && splitTabId !== activeTab.id ? 'split' : 'full'}
-                          onMenuChange={next => setMenus(prev => ({ ...prev, [tab.id]: next }))}
+                          activity={tab.activity}
+                          onMenuChange={next => setMenus(prev => {
+                            if (next) return { ...prev, [tab.id]: next };
+                            if (!prev[tab.id]) return prev;
+                            const copy = { ...prev };
+                            delete copy[tab.id];
+                            return copy;
+                          })}
                           cli={tab.session.cli}
                           sessionId={tab.session.sessionId}
                           reconnectKey={tab.reconnectKey}
@@ -2171,7 +2180,7 @@ export function App() {
                         <StructuredLogPanel
                           cards={tab.structuredCards}
                           cliName={tabCliName}
-                          isStreaming={Boolean(streamingByTab[tab.id])}
+                          activity={tab.activity}
                           menu={menu}
                           onQuickConfirm={canSend ? sendQuick : undefined}
                           onClear={() => {
@@ -2182,16 +2191,18 @@ export function App() {
                         />
                       )}
                       <SmartPromptComposer
+                        key={tab.session.sessionId}
+                        activity={tab.activity}
                         sessionId={tab.session.sessionId}
                         workspacePath={tab.session.workspaceRoot}
                         cli={tab.session.cli}
                         gitBranch={tab.id === activeTab.id ? gitBranch : undefined}
                         disabled={!canSend}
                         checkpointRefreshKey={checkpointRefreshKey}
-                        onSendToTerminal={async (promptText, saveCheckpoint) => {
+                        onSendToTerminal={async (promptText, saveCheckpoint, guard) => {
                           const send = terminalSendersByTabRef.current.get(tab.id);
-                          if (!canSend || !send) return 'blocked';
-                          const result = await send(promptText, saveCheckpoint);
+                          if (!canSend || !send || menu) return 'blocked';
+                          const result = await send(promptText, saveCheckpoint, guard);
                           if (result !== 'sent') return result;
                           // Output buffered before this prompt must come before it in the log
                           flushStructuredChunksForTab(tab.id);
@@ -2209,7 +2220,6 @@ export function App() {
                           return lines.slice(-20).join('\n');
                         }}
                         externalDraftInjection={tab.id === activeTab.id ? composerDraftInjection : null}
-                        isAiStreaming={Boolean(streamingByTab[tab.id])}
                         menu={menu}
                         onRequestUndo={(st) => {
                           setActiveTabId(tab.id);

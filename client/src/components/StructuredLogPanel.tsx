@@ -1,6 +1,7 @@
 import { PermissionButtons } from './PermissionButtons';
 import type { QuickSender, ActiveMenu } from '../terminal/terminalSend';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { TerminalActivity } from '../terminal/terminalActivity';
+import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from 'react';
 import type { StructuredEventKind, StructuredLogCard } from '../utils/structuredLogParser';
 import {
   AlertIcon,
@@ -15,7 +16,7 @@ import {
 interface StructuredLogPanelProps {
   cards: StructuredLogCard[];
   cliName: string;
-  isStreaming?: boolean;
+  activity: TerminalActivity;
   menu?: ActiveMenu | null;
   onQuickConfirm?: QuickSender;
   onClear: () => void;
@@ -67,12 +68,13 @@ function splitCodeFences(rawText: string): MessageSegment[] {
 export function StructuredLogPanel({
   cards,
   cliName,
-  isStreaming = false,
+  activity,
   menu,
   onQuickConfirm,
   onClear,
   onSwitchToTerminal,
 }: StructuredLogPanelProps) {
+  const isStreaming = useSyncExternalStore(activity.subscribe, activity.get).phase === 'running';
   const [filter, setFilter] = useState<'all' | 'chat' | StructuredEventKind>('all');
   const [query, setQuery] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);

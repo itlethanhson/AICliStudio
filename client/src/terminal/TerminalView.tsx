@@ -1,3 +1,4 @@
+import { unreadRows, type TerminalActivity } from './terminalActivity';
 import { bottomKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
 import { fitSafeDimensions } from './terminalDimensions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -31,6 +32,7 @@ interface TerminalViewProps {
   onDimensionsChange?: (cols: number, rows: number) => void;
   onRegisterSender?: (sender: PromptSender | null) => void;
   layout: 'hidden' | 'split' | 'full';
+  activity: TerminalActivity;
   onMenuChange: (menu: ActiveMenu | null) => void;
   onRegisterRawSender?: (sender: QuickSender | null) => void;
   onRegisterBufferReader?: (reader: (() => string) | null) => void;
@@ -50,6 +52,7 @@ export function TerminalView({
   onDimensionsChange,
   onRegisterSender,
   layout,
+  activity,
   onMenuChange,
   onRegisterRawSender,
   onRegisterBufferReader,
@@ -87,6 +90,8 @@ export function TerminalView({
       reveal();
     };
   }, [layout]);
+  const unreadRef = useRef<HTMLButtonElement | null>(null);
+  const countRef = useRef<HTMLSpanElement | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const inputRef = useRef<((text: string) => boolean) | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -310,8 +315,32 @@ export function TerminalView({
       });
     }
 
+    let unread = 0;
+    let lastBase = 0;
+    let lineFeeds = 0;
+    const onLine = term.onLineFeed(() => { lineFeeds++; });
+    const updateUnread = (output: boolean) => {
+      if (disposed) return;
+      const buf = term.buffer.active;
+      const distance = buf.type === 'normal' ? buf.baseY - buf.viewportY : 0;
+      if (output) {
+        const added = buf.baseY === lastBase && buf.baseY >= 20000 ? lineFeeds : buf.baseY - lastBase;
+        unread = unreadRows(unread, added, distance);
+        lastBase = buf.baseY;
+        lineFeeds = 0;
+      } else {
+        unread = unreadRows(unread, 0, distance);
+      }
+      if (unreadRef.current) unreadRef.current.hidden = distance === 0;
+      if (countRef.current) countRef.current.textContent = unread ? ' · ' + unread + ' dòng mới' : '';
+    };
+    const onScroll = term.onScroll(() => updateUnread(false));
+    const viewport = term.element?.querySelector('.xterm-viewport');
+    const handleViewport = () => updateUnread(false);
+    viewport?.addEventListener('scroll', handleViewport);
+
     const termDataDisp = term.onData((data) => {
-      sendBinaryInput(data);
+      if (sendBinaryInput(data) && data === '\r' && !permissionMenu(visibleTerminalText(term))) activity.start();
     });
 
     const termSelDisp = term.onSelectionChange(() => {
@@ -371,8 +400,16 @@ export function TerminalView({
     };
     container.addEventListener('mousedown', handleAltClickMouseDown, { capture: true });
 
-    onRegisterSender?.(async (promptText, saveCheckpoint) => {
-      const result = await sender.prompt(promptText, saveCheckpoint);
+    onRegisterSender?.(async (promptText, saveCheckpoint, guard) => {
+      let firstCheck = true;
+      const result = await sender.prompt(promptText, saveCheckpoint, () => {
+        if (pendingBytes || disposed) return false;
+        const screen = visibleTerminalText(term);
+        if (guard && (!guard() || (firstCheck && !activity.canDispatch(screen)))) return false;
+        firstCheck = false;
+        return !permissionMenu(screen);
+      });
+      if (result === 'sent' && !disposed) activity.start();
       if (result === 'sent' && !disposed) term.focus();
       return result;
     });
@@ -380,9 +417,11 @@ export function TerminalView({
     let lastMenu: string | null = null;
     let menuTimer: number | undefined;
     function updateMenu() {
+      menuTimer = undefined;
       if (disposed || pendingBytes) return;
       const screen = visibleTerminalText(term);
       const menu = permissionMenu(screen);
+      activity.observe(screen, !!menu);
       const next = menu ? screen : null;
       if (lastMenu === next) return;
       lastMenu = next;
@@ -492,8 +531,8 @@ export function TerminalView({
             term.write(chunk, () => {
               pendingBytes = Math.max(0, pendingBytes - chunk.byteLength);
               if (!disposed && !pendingBytes) {
-                window.clearTimeout(menuTimer);
-                menuTimer = window.setTimeout(updateMenu, 80);
+                updateUnread(true);
+                menuTimer ??= window.setTimeout(updateMenu, 80);
               }
               if (clientPaused && pendingBytes <= PROTOCOL_LIMITS.CLIENT_LOW_WATER_BYTES) {
                 clientPaused = false;
@@ -516,7 +555,10 @@ export function TerminalView({
                   // After a reconnect the server replays the whole screen, which was already reported
                   skipNextReplay = isReconnect && msg.replayBytes > 0;
                   term.options.windowsPty = { backend: 'conpty', buildNumber: msg.windowsBuild };
+                  activity.reset();
                   term.reset();
+                  unread = lastBase = lineFeeds = 0;
+                  updateUnread(false);
                   if (lastMenu) onMenuChange(null);
                   lastMenu = null;
                   pendingBytes = 0;
@@ -598,6 +640,10 @@ export function TerminalView({
       container.removeEventListener('mousedown', handleAltClickMouseDown, { capture: true });
       resizeObserver.disconnect();
       inputRef.current = null;
+      viewport?.removeEventListener('scroll', handleViewport);
+      onScroll.dispose();
+      onLine.dispose();
+      activity.reset();
       termDataDisp.dispose();
       termSelDisp.dispose();
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
@@ -635,6 +681,19 @@ export function TerminalView({
     }
     syncSizeRef.current?.();
   }, [appearance]);
+
+  const goToBottom = () => {
+    const term = termRef.current;
+    if (!term) return;
+    const key = bottomKey(cli, term.buffer.active);
+    if (key) inputRef.current?.(key);
+    else {
+      syncVisibleScrollArea(term);
+      term.scrollToBottom();
+    }
+    term.focus();
+    containerRef.current?.scrollIntoView({ block: 'nearest' });
+  };
 
   const sendCtrlC = () => {
     inputRef.current?.('\x03');
@@ -680,18 +739,7 @@ export function TerminalView({
             type="button"
             className="btn btn-icon-mini"
             title="Cuộn xuống cuối"
-            onClick={() => {
-              const term = termRef.current;
-              if (!term) return;
-              const key = bottomKey(cli, term.buffer.active);
-              if (key) inputRef.current?.(key);
-              else {
-                syncVisibleScrollArea(term);
-                term.scrollToBottom();
-              }
-              term.focus();
-              containerRef.current?.scrollIntoView({ block: 'nearest' });
-            }}
+            onClick={goToBottom}
           >
             <ArrowDownIcon size={12} />
             <span>Cuối</span>
@@ -806,6 +854,11 @@ export function TerminalView({
           </button>
         </div>
       )}
+
+      <button ref={unreadRef} hidden type="button" className="terminal-unread" onClick={goToBottom}
+        title="Cuộn tới dòng mới nhất">
+        <ArrowDownIcon size={14} /> Cuối<span ref={countRef} />
+      </button>
 
       <div
         className="terminal-box"
