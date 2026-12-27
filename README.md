@@ -16,7 +16,7 @@ Dự án được tổ chức theo mô hình **npm workspaces** gồm 3 package:
 | **Frontend UI** | React, Vite | `react ^19.0.0`, `vite ^6.0.3` |
 | **Frontend Terminal** | `@xterm/xterm`, `addon-fit`, `addon-search`, `addon-web-links`, `addon-webgl` | `^5.5.0`, GPU WebGL renderer + fallback DOM, cuộn mượt & resize động |
 | **Code & Diff Editor** | `@monaco-editor/react`, `monaco-editor` | `^4.7.0` / `^0.58.0`, lazy-load (`React.lazy`) + Vite `?worker` cục bộ (không CDN) |
-| **Kiểm thử (Testing)** | Vitest, Playwright | `vitest ^2.1.8` (41 file, 192 test) + `@playwright/test 1.66.0` (14 ca E2E) |
+| **Kiểm thử (Testing)** | Vitest, Playwright | `vitest ^2.1.8` (44 file, 211 test) + `@playwright/test 1.66.0` (17 ca E2E) |
 
 ---
 
@@ -45,6 +45,7 @@ AICliStudio/
 │   │   └── envBuilder.ts           # Lọc biến môi trường theo BASE_ENV_WHITELIST + passthrough
 │   ├── services/
 │   │   ├── cliSettingsService.ts   # Đọc/ghi cấu hình Claude, Codex, tài khoản/model Agy & test kết nối
+│   │   ├── cliAuthService.ts       # Đăng nhập/đăng xuất Claude và Codex qua lệnh của CLI
 │   │   ├── conversationPortabilityService.ts # Export/Import conversation (.aicli-conv.gz) chuyển máy
 │   │   ├── ideService.ts           # Cây thư mục, đọc/ghi file & Git diff (qua WorkspaceGuard)
 │   │   ├── shadowGitService.ts     # Shadow Git repo ngoài workspace phục vụ /undo
@@ -93,6 +94,7 @@ AICliStudio/
 
 ### 3.1. Điều phối đa CLI AI (Multi-CLI Studio)
 - Khi mở menu **Model** của Codex ở màn hình khởi chạy hoặc Composer, ứng dụng đọc lại danh sách từ `$CODEX_HOME/models_cache.json` (mặc định `~/.codex/models_cache.json`). Mục **Mặc định** dùng cấu hình CLI. Nếu cache chưa có, bạn vẫn có thể dùng model trong `config.toml` hoặc lựa chọn đã lưu. Danh sách thay đổi khi Codex cập nhật cache.
+- Model Claude hiện kèm phiên bản, ví dụ **Opus 5.6**, ở menu chọn và thanh trạng thái. Phiên bản lấy từ danh sách model Claude Code lưu trong `~/.claude.json`. Rê chuột vào một model Claude để chọn mức **Effort**. Nếu phiên đang chạy, đổi model hoặc effort ở đây sẽ khởi động lại phiên.
 - Hỗ trợ chuyển đổi mượt mà giữa **Codex CLI (`codex`)**, **Claude Code CLI (`claude`)** và **Antigravity CLI (`agy`)**.
 - Chọn **Permission Mode** (`default`, `auto-edit`, `full-auto` / bypass) và **Reasoning Effort** (`default`, `low`, `medium`, `high`) trực tiếp trên giao diện.
 - Tự động phát hiện trạng thái cài đặt và phiên bản của từng CLI trên máy (`GET /api/cli/status`).
@@ -104,7 +106,7 @@ AICliStudio/
 - Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, **Đầu** gửi Ctrl+Home và **Cuối** gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
 - Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 350 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
 - Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để dùng bàn phím hoặc nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
-- Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, hỗ trợ tối đa 4 phiên song song), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
+- Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, không giới hạn số phiên song song, tùy RAM và CPU của máy), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
 - **Multi-Tab & Split View**: Thanh **Tab Bar** cho phép mở nhiều tab (`+ Tab`), chuyển qua lại không mất kết nối nền, và bật **Split View** để làm việc song song 2 khung cạnh nhau.
 - **Session Resume**: Tự động lưu bố cục tab, Split View và `sessionId` vào `localStorage`, đối soát với server khi tải lại trang để kết nối lại đúng buffer đang chạy.
 - **Restart 1-click**: Nút `Restart` trên Topbar tự động `Kill` phiên PTY cũ và `Start` phiên mới để nạp lại biến môi trường và cấu hình; nếu bước Handoff lỗi, phiên PTY đang chạy vẫn được bảo toàn.
@@ -142,13 +144,15 @@ AICliStudio/
   - Cấu hình trực tiếp **Claude** (`~/.claude/settings.json`: Base URL, Auth Token, Model) và **Codex** (`~/.codex/auth.json`, `~/.codex/config.toml`: API Key, Model, Base URL).
   - Hiển thị **Tài khoản Agy (Google)** đang đăng nhập, chọn **Model Agy**, theo dõi **Hạn mức tuần/giờ & thời gian reset**.
   - Chọn **Codex CLI** hoặc **Claude CLI** để xem **Mức sử dụng tài khoản**. Bấm nhãn Usage trên thanh trạng thái để mở đúng tab. Mỗi kỳ 5 giờ và 7 ngày hiển thị phần trăm đã dùng, còn lại, thời gian đặt lại và cảnh báo từ 85%. Bảng tự làm mới mỗi phút khi trang hiển thị. Bấm **Làm mới** để kiểm tra ngay.
+  - Tab **Claude CLI** và **Codex CLI** có nút **Đăng nhập**, **Đổi tài khoản** và **Đăng xuất**. Việc đăng nhập diễn ra trong trình duyệt mặc định. Nếu trình duyệt không mở, bấm liên kết trong bảng. Với Claude, trang mở từ liên kết này hiện một mã để dán lại vào ô bên dưới. Khi đổi tài khoản, tài khoản cũ được giữ đến khi đăng nhập xong. Đăng xuất áp dụng cho CLI trên cả máy, không chỉ trong AICliStudio. API key đã nhập trong cấu hình không bị xóa.
   - Codex đọc tài khoản và hạn mức ChatGPT qua [Codex App Server](https://developers.openai.com/codex/app-server/). Claude lấy hạn mức từ [status line](https://code.claude.com/docs/en/statusline) khi CLI cung cấp sau phản hồi trong phiên mở từ AICliStudio. Dự án có status line riêng được giữ nguyên. Khi hết kỳ hoặc thiếu dữ liệu, ứng dụng chờ số liệu mới.
   - Token theo model tính từ lịch sử trên máy của từng CLI, gồm các tài khoản từng dùng. Với Codex, Input đã bao gồm token đọc từ cache. Ứng dụng không gửi prompt để kiểm tra Usage.
   - Nút **Test kết nối** (`POST /api/cli/test`) kiểm tra trực tiếp CLI/API với `stdin` đóng (`stdio: ['ignore', 'pipe', 'pipe']`) để tránh treo CLI.
   - **Tự động Passthrough `env_key`**: `envBuilder.ts` tự đọc các `env_key` khai báo trong `~/.codex/config.toml` (như `HHTECH_API_KEY`), lấy từ `process.env` hoặc dự phòng từ `~/.codex/.env` mà không làm rò rỉ biến ngoài whitelist.
   - **Chọn & Di chuyển Conversation Antigravity (`agy` / `claude` / `codex`)**:
     - Menu **Chat** đồng bộ danh sách conversation từ `agy` CLI + `conversation_summaries.db` + trạng thái ghim (`agyhub_summaries_proto.pb`), phân nhóm **Pinned Conversations** / **Conversations**, hỗ trợ tìm kiếm nhanh và lọc chính xác theo đường dẫn workspace chuẩn hóa (`normalizeWorkspacePath`).
-    - Hỗ trợ chọn conversation cho cả **Agy** (`--conversation <id>`) lẫn **Claude / Codex** (tự động trích xuất Handoff vào `.agents/context_handoff.md` và gửi prompt đọc tiếp); nếu gặp `AGY_CONVERSATION_NOT_FOUND`, tự làm mới danh sách và hỏi người dùng chọn phiên mới hoặc hủy an toàn.
+    - Ở tab **Claude**, menu này hiện các phiên Claude Code đã lưu của workspace đang mở (`~/.claude/projects`). Chọn một phiên để mở lại bằng `claude --resume <id>`. Chưa hỗ trợ đổi tên hoặc xóa phiên Claude tại đây.
+    - Phiên **Agy** mở lại bằng `--conversation <id>`. Nếu gặp `AGY_CONVERSATION_NOT_FOUND`, tự làm mới danh sách và hỏi người dùng chọn phiên mới hoặc hủy an toàn.
     - **Export / Import Conversation (Đơn lẻ & Batch Pinned)**: Trong **Cài đặt -> Tab Agy**, cho phép xuất từng conversation hoặc **`Export Pinned`** toàn bộ hội thoại đã ghim thành file `.aicli-conv.gz` để import sang máy tính khác an toàn.
 
 ### 3.7. Code Explorer & Git Diff Viewer (Monaco Editor cục bộ)
@@ -234,6 +238,10 @@ flowchart TD
 | | `PUT /api/cli/settings/claude`, `PUT /api/cli/settings/codex` | Lưu cài đặt Claude / Codex |
 | | `GET /api/cli/{codex,claude}/quota` | Hạn mức tài khoản 5 giờ và 7 ngày |
 | | `GET /api/cli/{codex,claude}/usage` | Thông tin đăng nhập, hạn mức và token theo model hôm nay, 7 ngày qua. Dùng `?refresh=1` để đọc lại thông tin tài khoản |
+| | `GET/POST/DELETE /api/cli/{codex,claude}/login` | Xem trạng thái, bắt đầu, hủy đăng nhập |
+| | `POST /api/cli/claude/login/code` | Gửi mã từ trang đăng nhập Claude (`code`) |
+| | `POST /api/cli/{codex,claude}/logout` | Đăng xuất CLI, trả về tài khoản CLI còn nhận |
+| | `GET /api/cli/claude/conversations?workspace=` | Danh sách phiên Claude Code đã lưu của workspace |
 | | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
 | | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
@@ -318,7 +326,7 @@ npm run build      # E2E chạy bản build trong server/dist và client/dist
 npm run test:e2e
 ```
 - Mỗi ca chạy một server riêng ở cổng ngẫu nhiên, thư mục người dùng tạm và một CLI Node giả (`tests/e2e/fixtures/fake-cli.mjs`), nên không cần tài khoản Codex, Claude hay Agy.
-- Bộ test gồm `session`, `composer`, `editor` và `smoke`: 4 tab, giới hạn tab thứ 5, Split View, F5, đóng tab, hàng đợi, menu quyền, file đính kèm, bản nháp, chiếm quyền hai cửa sổ, mất kết nối, Monaco và diff.
+- Bộ test gồm `session`, `composer`, `editor` và `smoke`: 10 tab chạy cùng lúc, Split View, F5, đóng tab, hàng đợi, menu quyền, file đính kèm, bản nháp, chiếm quyền hai cửa sổ, mất kết nối, Monaco và diff.
 - Dùng trình duyệt khác bằng biến `E2E_BROWSER_CHANNEL`, ví dụ `msedge`. Khi lỗi, ảnh chụp, trace và log CLI giả nằm trong `test-results/e2e/`.
 
 Đo độ bền (sau `npm run build`, dùng cùng server tách biệt và CLI giả):
@@ -326,7 +334,7 @@ npm run test:e2e
 npx tsx tests/stability/soak.ts soak 15 out.json    # 4 PTY in liên tục, đo Ctrl+C, RSS, CPU, WS, replay từng phút
 npx tsx tests/stability/soak.ts cycle 50 out.json   # 50 lượt mở/gửi/đóng phiên, đối chiếu tài nguyên sau 60 giây giữ phiên
 ```
-`FAKE_CLI_STREAM_LPS` đổi tốc độ in mỗi PTY (mặc định 20 dòng/giây). Kết quả gần nhất ở `docs/STABILITY_REPORT.md`. Mỗi tab đầy scrollback 20.000 dòng chiếm khoảng 90 MB RAM trong server (khoảng 450 MB khi 4 tab).
+`FAKE_CLI_STREAM_LPS` đổi tốc độ in mỗi PTY (mặc định 20 dòng/giây). Kết quả gần nhất ở `docs/STABILITY_REPORT.md`. Mỗi tab đầy scrollback 20.000 dòng chiếm khoảng 90 MB RAM trong server (khoảng 450 MB khi 4 tab, 900 MB khi 10 tab), chưa tính RAM của từng CLI.
 
 ---
 
@@ -361,8 +369,8 @@ Mở trình duyệt tại `http://127.0.0.1:3456` → vào **Setting API & Tài 
 | Dịch vụ / CLI | Cách kết nối / Nơi nhập | File lưu trữ cục bộ trên máy |
 | :--- | :--- | :--- |
 | **Agy (Google Account)** | Đăng nhập/đăng xuất qua tab **Agy** (hoặc Antigravity IDE / `agy login`); lịch sử tài khoản hiển thị gọn quota **Gemini (Tuần & 5h)**, mục **Claude/GPT** thu gọn (click để xổ ra) | `~/.gemini/antigravity-cli/` & cache hạn mức `~/.aiclistudio/agy_accounts_cache.json` |
-| **Claude CLI** | Tab **Claude CLI**: nhập `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`, `Model` (hoặc chạy `claude login`) | `~/.claude/settings.json` |
-| **Codex CLI** | Tab **Codex CLI**: nhập `OPENAI_API_KEY` / `env_key`, `base_url`, `Model` (hoặc chạy `codex login`) | `~/.codex/auth.json`, `~/.codex/config.toml`, `~/.codex/.env` |
+| **Claude CLI** | Tab **Claude CLI**: bấm **Đăng nhập Claude**, hoặc nhập `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`, `Model` | `~/.claude/settings.json` |
+| **Codex CLI** | Tab **Codex CLI**: bấm **Đăng nhập Codex**, hoặc nhập `OPENAI_API_KEY` / `env_key`, `base_url`, `Model` | `~/.codex/auth.json`, `~/.codex/config.toml`, `~/.codex/.env` |
 | **Custom CLI & Profiles** | Tab **+ Custom CLI & Models**: thêm endpoint/provider riêng nếu dùng | `~/.aiclistudio/custom_clis.json`, `~/.aiclistudio/model_profiles.json` |
 | **Telegram Bridge** *(tùy chọn)* | Nút **Telegram** trên Topbar: nhập `Bot Token` (`@BotFather`) & `Chat ID` | `~/.aiclistudio/telegram_bridge.json` |
 
