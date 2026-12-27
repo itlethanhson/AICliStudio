@@ -61,3 +61,32 @@ test('analyses a saved chat and hands the advice to the running CLI', async ({ a
   await tabs(app).first().click();
   await expect(composer(app)).toHaveValue(inserted);
 });
+
+test('warns on the status bar when the running chat gets long', async ({ app, studio }) => {
+  writeChat(studio.home, studio.workspaces.a);
+  // The fake CLI writes no chat log, so only the answer about the running chat is replaced.
+  const session = { cli: 'claude', id: SESSION_ID, title: 'Sửa trang đăng nhập', modified: new Date().toISOString(), sizeBytes: 1 };
+  let context = 45_000;
+  await app.route('**/api/sessions/*/context', (route) => route.fulfill({ json: { session, context } }));
+  await startCli(app, studio);
+  const pill = app.locator('.live-context-pill');
+  await expect(pill).toHaveText(/^Ngữ cảnh 45\sN$/);
+  await expect(pill).not.toHaveClass(/warn/);
+
+  context = 132_000;
+  await app.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(pill).toHaveText(/^Ngữ cảnh 132\sN · Tạo tóm tắt$/);
+  await expect(pill).toHaveClass(/warn/);
+  if (process.env.E2E_SHOTS) await app.screenshot({ path: path.join(process.env.E2E_SHOTS, 'live-context.png') });
+
+  await pill.click();
+  const dialog = app.getByRole('dialog', { name: 'Thống kê phiên chat' });
+  await expect(dialog.getByRole('heading', { name: 'Tóm tắt để mở phiên mới' })).toBeInViewport();
+  await expect(dialog.getByText('Tóm tắt phiên trước "Sửa trang đăng nhập"')).toBeInViewport();
+  if (process.env.E2E_SHOTS) await app.screenshot({ path: path.join(process.env.E2E_SHOTS, 'live-context-summary.png') });
+
+  // The usual button still opens the overview.
+  await dialog.getByRole('button', { name: 'Đóng' }).click();
+  await app.getByTitle('Thống kê phiên chat và cách tiết kiệm token').click();
+  await expect(dialog.getByRole('heading', { name: 'Vấn đề hay gặp' })).toBeVisible();
+});

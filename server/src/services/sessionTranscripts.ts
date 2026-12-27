@@ -33,6 +33,8 @@ export interface Transcript {
   /** Number of calls made before each compaction. */
   compactions: number[];
   lastAnswer: string;
+  /** Estimated from the log, which leaves out most of the hidden thinking. */
+  written: { tools: number; answers: number };
 }
 
 /** Rough size only: CLIs log real counts per call, but not per tool output. Vietnamese needs more tokens per letter. */
@@ -110,6 +112,7 @@ class TranscriptBuilder {
   readonly tools: TranscriptTool[] = [];
   readonly compactions: number[] = [];
   lastAnswer = '';
+  readonly written = { tools: 0, answers: 0 };
   private readonly pending = new Map<string, TranscriptTool>();
 
   prompt(text: string, at?: string): void {
@@ -123,7 +126,14 @@ class TranscriptBuilder {
     return call;
   }
 
+  answer(text: string): void {
+    if (!text.trim()) return;
+    this.lastAnswer = text.trim();
+    this.written.answers += estimateTokens(text);
+  }
+
   tool(id: string, name: string, input: Record<string, unknown> | string): void {
+    this.written.tools += estimateTokens(typeof input === 'string' ? input : JSON.stringify(input));
     const tool = { ...describeTool(name, input), callsBefore: this.calls.length, tokens: 0, images: 0 };
     this.tools.push(tool);
     this.pending.set(id, tool);
@@ -143,8 +153,8 @@ class TranscriptBuilder {
 
   build(): Transcript {
     this.fitToRealGrowth();
-    const { prompts, calls, tools, compactions, lastAnswer } = this;
-    return { prompts, calls, tools, compactions, lastAnswer };
+    const { prompts, calls, tools, compactions, lastAnswer, written } = this;
+    return { prompts, calls, tools, compactions, lastAnswer, written };
   }
 
   /** The context grew by a known amount, so tool outputs of that step cannot have been bigger than that. */
@@ -167,8 +177,8 @@ export const contextOf = (tokens: InsightTokens): number => tokens.input + token
 
 const count = (value: unknown): number => (typeof value === 'number' && value > 0 ? value : 0);
 
-async function* readRows(file: string): AsyncGenerator<any> {
-  const stream = createReadStream(file, { encoding: 'utf8' });
+async function* readRows(file: string, start = 0): AsyncGenerator<any> {
+  const stream = createReadStream(file, { encoding: 'utf8', start });
   try {
     for await (const line of readline.createInterface({ input: stream, crlfDelay: Infinity })) {
       try {
@@ -199,10 +209,10 @@ function claudeTokens(usage: any): InsightTokens {
   };
 }
 
-async function readClaude(file: string, sidechain: boolean): Promise<Transcript> {
+async function readClaude(file: string, sidechain: boolean, start = 0): Promise<Transcript> {
   const out = new TranscriptBuilder();
   const calls = new Map<string, TranscriptCall>();
-  for await (const row of readRows(file)) {
+  for await (const row of readRows(file, start)) {
     if (Boolean(row.isSidechain) !== sidechain) continue;
     if (row.type === 'system' && row.subtype === 'compact_boundary') out.compacted();
     const content = row.message?.content;
@@ -227,7 +237,7 @@ async function readClaude(file: string, sidechain: boolean): Promise<Transcript>
         if (part?.type === 'tool_use') {
           call.toolCalls += 1;
           out.tool(part.id, part.name, part.input ?? {});
-        } else if (part?.type === 'text' && part.text?.trim()) out.lastAnswer = part.text.trim();
+        } else if (part?.type === 'text') out.answer(String(part.text ?? ''));
       }
     }
   }
@@ -255,13 +265,13 @@ function parseJson(value: unknown): Record<string, unknown> | string {
   return String(value ?? '');
 }
 
-async function readCodex(file: string): Promise<Transcript> {
+async function readCodex(file: string, start = 0): Promise<Transcript> {
   const out = new TranscriptBuilder();
   let model = '';
   let seen = '';
   let toolCalls = 0;
   let counted = 0;
-  for await (const row of readRows(file)) {
+  for await (const row of readRows(file, start)) {
     const item = row.payload;
     if (row.type === 'turn_context') model = String(item?.model ?? model);
     else if (row.type === 'compacted') out.compacted();
@@ -283,7 +293,7 @@ async function readCodex(file: string): Promise<Transcript> {
     } else if (row.type === 'response_item') {
       if (item?.type === 'message' && item.role === 'user') out.prompt(codexPrompt(textParts(item.content)), row.timestamp);
       else if (item?.type === 'message' && item.role === 'assistant') {
-        out.lastAnswer = textParts(item.content).join('\n').trim() || out.lastAnswer;
+        out.answer(textParts(item.content).join('\n'));
       } else if (item?.type === 'function_call' || item?.type === 'custom_tool_call') {
         toolCalls += 1;
         out.tool(item.call_id, item.name, item.type === 'function_call' ? parseJson(item.arguments) : String(item.input ?? ''));
@@ -300,12 +310,12 @@ export function agyPrompt(content: unknown): string {
   return (text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)?.[1] ?? text.split('<ADDITIONAL_METADATA>')[0]).trim();
 }
 
-async function readAgy(file: string): Promise<Transcript> {
+async function readAgy(file: string, start = 0): Promise<Transcript> {
   const out = new TranscriptBuilder();
   // Tool results carry no id; they follow the reply that asked for them, in the same order.
   let waiting: string[] = [];
   let nextId = 0;
-  for await (const row of readRows(file)) {
+  for await (const row of readRows(file, start)) {
     const tokens = {
       input: count(row.input_tokens),
       cacheRead: count(row.cache_read_tokens),
@@ -325,15 +335,32 @@ async function readAgy(file: string): Promise<Transcript> {
         out.tool(id, String(tool?.name ?? ''), tool?.args ?? {});
         return id;
       });
-      if (typeof row.content === 'string' && row.content.trim()) out.lastAnswer = row.content.trim();
+      if (typeof row.content === 'string') out.answer(row.content);
     }
   }
   return out.build();
 }
 
-export function readTranscript(cli: InsightCli, file: string): Promise<Transcript> {
-  if (cli === 'claude') return readClaude(file, false);
-  return cli === 'codex' ? readCodex(file) : readAgy(file);
+/** With `start`, reads from that byte on; a line cut in half there is skipped. */
+export function readTranscript(cli: InsightCli, file: string, start = 0): Promise<Transcript> {
+  if (cli === 'claude') return readClaude(file, false, start);
+  return cli === 'codex' ? readCodex(file, start) : readAgy(file, start);
+}
+
+const TAIL_SIZES = [256 * 1024, 4 * 1024 * 1024];
+
+/** What the last call read. Only the end of the log is needed, which matters for logs of tens of megabytes. */
+export async function readLastContext(cli: InsightCli, file: string): Promise<number> {
+  const { size } = await fs.stat(file);
+  for (const tail of TAIL_SIZES) {
+    const { calls, compactions } = await readTranscript(cli, file, Math.max(0, size - tail));
+    // The size after a compaction is only known once the next call is logged.
+    if (compactions.at(-1) === calls.length) return 0;
+    const last = calls.at(-1);
+    if (last) return contextOf(last);
+    if (size <= tail) break;
+  }
+  return 0;
 }
 
 /** Claude's helper agents write their own files next to the chat. */

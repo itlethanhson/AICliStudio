@@ -17,6 +17,16 @@ export interface InsightTokens {
   output: number;
 }
 
+/** The chat a running terminal is writing to. `session` is null when it cannot be told for sure. */
+export interface LiveContext {
+  session: InsightSessionItem | null;
+  /** What the last call had to read; 0 right after a compaction or before the first call. */
+  context: number;
+}
+
+/** Above this, most coding steps are paying for old chat rather than for the task at hand. */
+export const LONG_CONTEXT = 100_000;
+
 export interface InsightCall {
   /** Everything the model had to read for this call: input + cacheRead + cacheWrite. */
   context: number;
@@ -83,6 +93,8 @@ export interface SessionInsight {
   firstContext: number;
   averageContext: number;
   peakContext: number;
+  /** Visible part of the output, estimated: code and commands sent to tools, and text for the user. */
+  written: { tools: number; answers: number };
   compactions: number;
   calls: InsightCall[];
   prompts: InsightPrompt[];

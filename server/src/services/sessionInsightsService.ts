@@ -9,17 +9,19 @@ import {
   type InsightSessionItem,
   type InsightTokens,
   type InsightTool,
+  type LiveContext,
   type SessionInsight,
 } from '@aiclistudio/shared';
 import { findProjectDir, listClaudeConversations } from './claudeConversationService.js';
 import { listAgyConversations } from './cliSettingsService.js';
 import { getAntigravityBaseDir } from './conversationPortabilityService.js';
 import { redactTranscriptSecrets } from './persistentContextService.js';
-import { buildFindings, buildHandoffText, buildPlanText } from './sessionAdvice.js';
+import { buildFindings, buildHandoffText, buildPlanText, LEVEL_ORDER } from './sessionAdvice.js';
 import {
   contextOf,
   listCodexSessionFiles,
   readClaudeSubagents,
+  readLastContext,
   readTranscript,
   type Transcript,
   type TranscriptTool,
@@ -90,9 +92,15 @@ async function listCodexFiles(workspace: string): Promise<SessionFile[]> {
     }));
 }
 
-async function listFiles(workspace: string): Promise<SessionFile[]> {
+const LISTERS: Record<InsightCli, (workspace: string) => Promise<SessionFile[]>> = {
+  claude: listClaudeFiles,
+  codex: listCodexFiles,
+  agy: listAgyFiles,
+};
+
+async function listFiles(workspace: string, clis = Object.keys(LISTERS) as InsightCli[]): Promise<SessionFile[]> {
   // One CLI with an unreadable folder must not hide the chats of the others.
-  const lists = await Promise.allSettled([listClaudeFiles(workspace), listCodexFiles(workspace), listAgyFiles(workspace)]);
+  const lists = await Promise.allSettled(clis.map((cli) => LISTERS[cli](workspace)));
   return lists
     .flatMap((list) => (list.status === 'fulfilled' ? list.value : []))
     .map((item) => ({ ...item, title: redactTranscriptSecrets(item.title) }))
@@ -110,6 +118,70 @@ export async function listInsightSessions(workspace: string): Promise<InsightSes
 export async function getSessionInsight(workspace: string, cli: string, id: string): Promise<SessionInsight | null> {
   const item = (await listFiles(workspace)).find((entry) => entry.cli === cli && entry.id === id);
   return item ? analyseFile(item, workspace) : null;
+}
+
+export interface LiveTerminal {
+  terminalId: string;
+  cli: string;
+  workspace: string;
+  pid: number;
+  startedAt: number;
+  /** The chat it was opened with, or 'latest' when the CLI picked one itself. */
+  resumed?: string;
+  /** Another terminal runs the same CLI in the same workspace. */
+  shared: boolean;
+}
+
+const LOCATE_MS = 60_000;
+const located = new Map<string, { at: number; id: string | undefined; item: SessionFile | null }>();
+
+/** Claude Code notes the open chat of each process, and updates it after /clear or /resume. */
+async function claudeChatOf(terminal: LiveTerminal): Promise<string | undefined> {
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  try {
+    const entry = JSON.parse(await fs.readFile(path.join(dir, 'sessions', `${terminal.pid}.json`), 'utf8'));
+    // Windows reuses process ids, so an entry from before this terminal belongs to someone else.
+    if (entry.startedAt >= terminal.startedAt - 5_000 && typeof entry.sessionId === 'string') return entry.sessionId;
+  } catch {
+    // Older versions have no such file.
+  }
+  return undefined;
+}
+
+async function locateChat(terminal: LiveTerminal, cli: InsightCli, id: string | undefined): Promise<SessionFile | null> {
+  const files = await listFiles(terminal.workspace, [cli]);
+  if (id) return files.find((item) => item.id === id) ?? null;
+  // Without that note only the times are left, which cannot tell two terminals apart.
+  for (const item of files) {
+    if (item.id === terminal.resumed) return item;
+    if (terminal.shared || Date.parse(item.modified) < terminal.startedAt) continue;
+    if (terminal.resumed === 'latest') return item;
+    const stat = await fs.stat(item.file).catch(() => null);
+    if (stat && stat.birthtimeMs >= terminal.startedAt) return item;
+  }
+  return null;
+}
+
+/** Context size of the chat a terminal is running. Asked often, so it only reads the end of one log. */
+export async function getLiveContext(terminal: LiveTerminal): Promise<LiveContext> {
+  if (!Object.hasOwn(LISTERS, terminal.cli)) return { session: null, context: 0 };
+  const cli = terminal.cli as InsightCli;
+  const id = cli === 'claude' ? await claudeChatOf(terminal) : undefined;
+  let known = located.get(terminal.terminalId);
+  if (!known || known.id !== id || Date.now() - known.at > LOCATE_MS) {
+    known = { at: Date.now(), id, item: await locateChat(terminal, cli, id) };
+    located.delete(terminal.terminalId);
+    located.set(terminal.terminalId, known);
+    if (located.size > CACHE_LIMIT) located.delete(located.keys().next().value!);
+  }
+  if (!known.item) return { session: null, context: 0 };
+  try {
+    return { session: publicItem(known.item), context: await readLastContext(cli, known.item.file) };
+  } catch {
+    // Deleted or moved to the archive meanwhile.
+    located.delete(terminal.terminalId);
+    return { session: null, context: 0 };
+  }
 }
 
 export async function getInsightOverview(workspace: string): Promise<InsightOverview> {
@@ -130,10 +202,10 @@ export async function getInsightOverview(workspace: string): Promise<InsightOver
     if (!known) merged.set(finding.id, { ...finding, sessions: 1 });
     else {
       // Keep the wording of the worst session as the example.
-      const worst = finding.tokens > known.tokens ? finding : known;
+      const worse = LEVEL_ORDER[finding.level] - LEVEL_ORDER[known.level] || known.tokens - finding.tokens;
+      const worst = worse < 0 ? finding : known;
       merged.set(finding.id, {
         ...worst,
-        level: known.level === 'high' ? 'high' : finding.level,
         tokens: Math.max(known.tokens, finding.tokens),
         sessions: known.sessions + 1,
       });
@@ -241,6 +313,7 @@ export function analyseTranscript(
     averageContext: calls.length ? Math.round(read / calls.length) : 0,
     peakContext: contexts.reduce((max, value) => Math.max(max, value), 0),
     compactions: compactions.length,
+    written: transcript.written,
     calls: calls.map((call, index) => ({
       context: contexts[index],
       output: call.output,

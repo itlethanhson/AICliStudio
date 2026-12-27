@@ -5,6 +5,8 @@ import { ChevronDownIcon, RefreshIcon, XIcon } from './Icons';
 
 interface SessionInsightsModalProps {
   workspacePath: string;
+  /** Opens on the summary of this chat instead of the overview. */
+  initialSession?: InsightSessionItem | null;
   /** Puts text in the composer of the current tab. Missing when no CLI is running there. */
   onInsert?: (text: string) => void;
   onClose: () => void;
@@ -130,10 +132,23 @@ function Findings({ findings }: { findings: Array<InsightFinding & { sessions?: 
   );
 }
 
-function TextToSend({ title, note, text, onInsert }: { title: string; note: string; text: string; onInsert?: (text: string) => void }) {
+interface TextToSendProps {
+  title: string;
+  note: string;
+  text: string;
+  /** Scroll here when it appears. */
+  reveal?: boolean;
+  onInsert?: (text: string) => void;
+}
+
+function TextToSend({ title, note, text, reveal, onInsert }: TextToSendProps) {
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (reveal) section.current?.scrollIntoView({ block: 'start' });
+  }, [reveal]);
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   return (
-    <section className="insight-section">
+    <section className="insight-section" ref={section}>
       <div className="insight-section-head">
         <h4>{title}</h4>
         <div className="insight-buttons">
@@ -214,7 +229,7 @@ function Overview({ data, onOpen, onInsert }: { data: InsightOverview; onOpen: (
   );
 }
 
-function Detail({ insight, onInsert }: { insight: SessionInsight; onInsert?: (text: string) => void }) {
+function Detail({ insight, revealSummary, onInsert }: { insight: SessionInsight; revealSummary: boolean; onInsert?: (text: string) => void }) {
   const { totals, calls, prompts } = insight;
   const heavyPrompts = prompts
     .map((prompt, index) => ({ ...prompt, index }))
@@ -255,6 +270,7 @@ function Detail({ insight, onInsert }: { insight: SessionInsight; onInsert?: (te
         title="Tóm tắt để mở phiên mới"
         note="Gửi vào phiên mới của AI bất kỳ thay vì kéo dài phiên này. Đã che khóa và token thường gặp, hãy xem lại trước khi gửi."
         text={insight.handoffText}
+        reveal={revealSummary}
         onInsert={onInsert}
       />
       {heavyPrompts.length > 0 && (
@@ -320,10 +336,10 @@ function Detail({ insight, onInsert }: { insight: SessionInsight; onInsert?: (te
   );
 }
 
-export function SessionInsightsModal({ workspacePath, onInsert, onClose }: SessionInsightsModalProps) {
+export function SessionInsightsModal({ workspacePath, initialSession = null, onInsert, onClose }: SessionInsightsModalProps) {
   const [sessions, setSessions] = useState<InsightSessionItem[]>([]);
   const [cli, setCli] = useState<InsightCli | 'all'>('all');
-  const [selected, setSelected] = useState<InsightSessionItem | null>(null);
+  const [selected, setSelected] = useState<InsightSessionItem | null>(initialSession);
   const [overview, setOverview] = useState<InsightOverview | null>(null);
   const [insight, setInsight] = useState<SessionInsight | null>(null);
   const [error, setError] = useState('');
@@ -415,7 +431,7 @@ export function SessionInsightsModal({ workspacePath, onInsert, onClose }: Sessi
             ) : !loaded ? (
               <p className="cli-usage-note" role="status">Đang đọc log phiên...</p>
             ) : selected ? (
-              <Detail insight={insight!} onInsert={onInsert} />
+              <Detail insight={insight!} revealSummary={selected === initialSession} onInsert={onInsert} />
             ) : (
               <Overview data={overview!} onOpen={setSelected} onInsert={onInsert} />
             )}
