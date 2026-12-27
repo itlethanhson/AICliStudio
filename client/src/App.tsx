@@ -189,7 +189,7 @@ export function App() {
     tab: 'files',
     tick: 0,
   });
-  const tabsInitializedRef = useRef(false);
+  const [tabsRestored, setTabsRestored] = useState(false);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -515,12 +515,20 @@ export function App() {
     }
     setTokenReady(true);
 
-    Promise.all([api.getConfig(), api.getCliStatus(), api.listSessions()])
-      .then(([cfg, status, sessRes]) => {
+    const showStartupError = (err: Error) => {
+      setAuthError(
+        err.message === 'UNAUTHORIZED_TOKEN'
+          ? 'Token đã hết hạn (server có thể đã khởi động lại). Vui lòng mở lại URL mới từ console.'
+          : String(err.message)
+      );
+    };
+
+    // Restoring replaces every tab and saved preference, so the page stays closed until it is done.
+    // The CLI check starts each CLI and can take seconds, so it must not hold this up.
+    Promise.all([api.getConfig(), api.listSessions()])
+      .then(([cfg, sessRes]) => {
         setRecentWorkspaces(cfg.recentWorkspaces);
-        if (cfg.recentWorkspaces[0]) setWorkspacePath(cfg.recentWorkspaces[0]);
         if (cfg.defaultCli) {
-          setSelectedCli(cfg.defaultCli);
           localStorage.setItem('aicli_selected_cli', cfg.defaultCli);
         }
         if (cfg.defaultPermissionMode) {
@@ -535,13 +543,8 @@ export function App() {
           setAgyModel(cfg.defaultAgyModel);
           localStorage.setItem('aicli_agy_model', cfg.defaultAgyModel);
         }
-        setCliStatus(status);
         refreshCliModels();
-    api.getTelegramStatus().then(setTelegramStatus).catch(() => {});
-        if (status.agy?.available) {
-          api.getAgyAccount().then(setAgyAccount).catch(() => {});
-          api.listAgyModels().then((r) => setAgyModels(r.models)).catch(() => {});
-        }
+        api.getTelegramStatus().then(setTelegramStatus).catch(() => {});
         const restored = restoreTabsState(
           sessRes.sessions,
           cfg.defaultCli || (localStorage.getItem('aicli_selected_cli') as CliId) || 'codex',
@@ -550,21 +553,26 @@ export function App() {
         setTabs(restored.tabs);
         setActiveTabId(restored.activeTabId);
         setSplitTabId(restored.splitTabId);
-        tabsInitializedRef.current = true;
+        setTabsRestored(true);
       })
-      .catch((err) => {
-        setAuthError(
-          err.message === 'UNAUTHORIZED_TOKEN'
-            ? 'Token đã hết hạn (server có thể đã khởi động lại). Vui lòng mở lại URL mới từ console.'
-            : String(err.message)
-        );
-      });
+      .catch(showStartupError);
+
+    api
+      .getCliStatus()
+      .then((status) => {
+        setCliStatus(status);
+        if (status.agy?.available) {
+          api.getAgyAccount().then(setAgyAccount).catch(() => {});
+          api.listAgyModels().then((r) => setAgyModels(r.models)).catch(() => {});
+        }
+      })
+      .catch(showStartupError);
   }, []);
 
   useEffect(() => {
-    if (!tabsInitializedRef.current) return;
+    if (!tabsRestored) return;
     saveTabsState(tabs, activeTabId, splitTabId);
-  }, [tabs, activeTabId, splitTabId]);
+  }, [tabsRestored, tabs, activeTabId, splitTabId]);
 
   const handleNewTab = useCallback(() => {
     const newTab = createEmptyTab(activeTab.cli, activeTab.workspacePath);
@@ -1798,7 +1806,20 @@ export function App() {
     );
   }
 
-  if (authError || !tokenReady) {
+  if (!authError && !tabsRestored) {
+    return (
+      <div className="empty-state">
+        <div className="empty-card">
+          <div className="empty-icon">
+            <TerminalIcon size={20} />
+          </div>
+          <h2>Đang mở AICliStudio...</h2>
+        </div>
+      </div>
+    );
+  }
+
+  if (authError) {
     return (
       <div className="empty-state">
         <div className="empty-card">
@@ -1806,7 +1827,7 @@ export function App() {
             <TerminalIcon size={20} />
           </div>
           <h2>Không thể xác thực phiên</h2>
-          <p>{authError ?? 'Đang kiểm tra token...'}</p>
+          <p>{authError}</p>
         </div>
       </div>
     );

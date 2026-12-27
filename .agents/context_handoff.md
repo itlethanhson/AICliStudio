@@ -2,6 +2,10 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Khôi phục tab lúc mở trang · 27/12/2026
+- Trước đây tab, CLI hoặc workspace chọn khi `GET /api/cli/status` chưa trả về bị `setTabs(restored.tabs)` ghi đè. Đã sửa trong `App.tsx` (`tabsRestored`).
+- Test: ca E2E `choices made while the CLI check is still running are kept`. Bỏ `untilRestored()` khỏi `fixtures/test.ts` vì không cần nữa.
+
 ### Nút trả lời menu quyền · 27/12/2026
 - File: `server/src/pty/ptyInputWriter.ts` (`ESC_PACE_MS`), `client/src/terminal/{TerminalView.tsx,terminalSend.ts}` (`onResize`, `moveAnswer`).
 - Test: `ptyInputWriter.test.ts`, `terminalSend.test.ts`, ca E2E `menu buttons keep working once the terminal is full` (lỗi trên bản cũ, đạt trên bản mới). Chưa thử với Codex và Claude thật.
@@ -11,7 +15,6 @@
 - Test: `tests/unit/cliAuth.test.ts` (CLI giả; `claude.exe` giả là chính Node chạy file `auth` trong HOME tạm), `tests/e2e/account.spec.ts` (chặn API).
 - Đã thử với CLI thật trên cấu hình tạm: Claude 2.1.358 (lấy URL, mã sai, đăng xuất), Codex 0.180.0 (lấy URL, hủy, đăng xuất, trả cổng 1455). Chưa thử trọn lượt đăng nhập thành công bằng tài khoản thật.
 - Chưa có: đăng nhập Claude Console, SSO, Codex device code.
-- E2E: `untilRestored()` trong `fixtures/test.ts` chờ khôi phục tab xong. Trong ứng dụng, CLI hoặc workspace chọn trước lúc đó (khi `GET /api/cli/status` trả về chậm) vẫn bị `setTabs(restored.tabs)` ghi đè.
 
 ### Mở lại phiên Claude · 27/12/2026
 - Trước đây ô chọn phiên chỉ đọc Agy và server bỏ qua `conversationId` của Claude. Đã thêm `claudeConversationService.ts`, `GET /api/cli/claude/conversations`, `--resume` trong `ClaudeAdapter`, `renderClaudeConversationSelect()` trong `App.tsx`.

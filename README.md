@@ -16,7 +16,7 @@ Dự án được tổ chức theo mô hình **npm workspaces** gồm 3 package:
 | **Frontend UI** | React, Vite | `react ^19.0.0`, `vite ^6.0.3` |
 | **Frontend Terminal** | `@xterm/xterm`, `addon-fit`, `addon-search`, `addon-web-links`, `addon-webgl` | `^5.5.0`, GPU WebGL renderer + fallback DOM, cuộn mượt & resize động |
 | **Code & Diff Editor** | `@monaco-editor/react`, `monaco-editor` | `^4.7.0` / `^0.58.0`, lazy-load (`React.lazy`) + Vite `?worker` cục bộ (không CDN) |
-| **Kiểm thử (Testing)** | Vitest, Playwright | `vitest ^2.1.8` (44 file, 211 test) + `@playwright/test 1.66.0` (17 ca E2E) |
+| **Kiểm thử (Testing)** | Vitest, Playwright | `vitest ^2.1.8` (44 file, 211 test) + `@playwright/test 1.66.0` (18 ca E2E) |
 
 ---
 

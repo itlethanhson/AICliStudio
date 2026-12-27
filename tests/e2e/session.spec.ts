@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test, untilRestored,
+  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test,
 } from './fixtures/test.js';
 import type { Studio } from './fixtures/studio.js';
 
@@ -50,6 +50,26 @@ test.describe('sessions', () => {
     await expect(tabs(app).nth(3)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.b)));
   });
 
+  test('choices made while the CLI check is still running are kept', async ({ app, studio }) => {
+    let finishCheck = () => {};
+    const checked = new Promise<void>((resolve) => { finishCheck = resolve; });
+    await app.route('**/api/cli/status*', async (route) => {
+      await checked;
+      await route.continue();
+    });
+    await app.reload();
+    await chooseWorkspace(app, studio.workspaces.b);
+    await newTab(app);
+    await chooseWorkspace(app, studio.workspaces.a);
+
+    finishCheck();
+    await expect(app.getByRole('button', { name: 'Start Fake CLI' }).last()).toBeEnabled();
+    await expect(tabs(app)).toHaveCount(2);
+    await expect(app.locator('.empty-head-text p:visible').last()).toHaveText(studio.workspaces.a);
+    await tabs(app).first().click();
+    await expect(app.locator('.empty-head-text p:visible').last()).toHaveText(studio.workspaces.b);
+  });
+
   test('a Claude tab lists the saved chats of its workspace and resumes the chosen one', async ({ app, studio }) => {
     const id = '271140ee-8b19-4ed9-bb4a-35fce4d34e23';
     const dir = path.join(studio.home, '.claude', 'projects', studio.workspaces.a.replace(/[^a-zA-Z0-9]/g, '-'));
@@ -66,7 +86,7 @@ test.describe('sessions', () => {
       const body = await (await route.fetch()).json();
       await route.fulfill({ json: { ...body, claude: { available: true, version: 'test' } } });
     });
-    await untilRestored(app, () => app.reload());
+    await app.reload();
 
     const picker = app.getByTitle('Chọn phiên Claude đã lưu của workspace này để mở lại').last();
     await app.getByRole('button', { name: /^CLI:/ }).last().click();
