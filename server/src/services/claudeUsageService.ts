@@ -153,7 +153,9 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
   if (!claudeExe) return null;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(claudeExe, ['auth', 'status'], { timeout: 10_000, windowsHide: true }));
+    ({ stdout } = await execFileAsync(claudeExe, ['auth', 'status'], {
+      timeout: 10_000, windowsHide: true, cwd: os.homedir(),
+    }));
   } catch (err) {
     // The command exits with code 1 when logged out but still prints its JSON.
     stdout = String((err as { stdout?: string }).stdout ?? '');

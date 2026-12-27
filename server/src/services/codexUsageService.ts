@@ -26,14 +26,22 @@ export function codexWindows(limits?: Limits, now = Date.now()): CliQuotaWindow[
   return windows;
 }
 
+/** Runs the installed Codex CLI in the background, without a console window. */
+export function codexCommand(args: string[]): { file: string; args: string[] } | null {
+  const entry = resolveCodexEntry();
+  if (!entry) return null;
+  if (entry.mode === 'node-js') return { file: process.execPath, args: [entry.targetPath, ...args] };
+  return {
+    file: 'powershell.exe',
+    args: ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-NonInteractive', '-File', entry.targetPath, ...args],
+  };
+}
+
 // Only ask the installed CLI for its public account summary and limits. No chat thread is opened.
 async function readAccount(): Promise<Snapshot> {
-  const entry = resolveCodexEntry();
-  if (!entry) return { plan: null, quota: [] };
-  const isJs = entry.mode === 'node-js';
-  const args = isJs ? [entry.targetPath] :
-    ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-NonInteractive', '-File', entry.targetPath];
-  const child = spawn(isJs ? process.execPath : 'powershell.exe', [...args, 'app-server', '--listen', 'stdio://'], {
+  const command = codexCommand(['app-server', '--listen', 'stdio://']);
+  if (!command) return { plan: null, quota: [] };
+  const child = spawn(command.file, command.args, {
     windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], cwd: os.homedir(),
   });
   return new Promise(resolve => {

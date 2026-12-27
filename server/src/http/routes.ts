@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { BUILTIN_CLIS, isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isValidResize, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
@@ -12,6 +12,7 @@ import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
+import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
 import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
@@ -408,6 +409,20 @@ export function createApiRouter(deps: {
   router.get('/cli/claude/quota', (_req, res) => {
     res.json({ quota: getClaudeQuota() });
   });
+
+  const cliAuthRoute = (path: string) => `/cli/:cli(claude|codex)/${path}`;
+  const cliAuthAction = (action: (cli: AuthCli, body: any) => unknown): express.RequestHandler => async (req, res) => {
+    try {
+      res.json(await action(req.params.cli as AuthCli, req.body));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  router.get(cliAuthRoute('login'), cliAuthAction(getCliLogin));
+  router.post(cliAuthRoute('login'), cliAuthAction(startCliLogin));
+  router.delete(cliAuthRoute('login'), cliAuthAction(cancelCliLogin));
+  router.post(cliAuthRoute('login/code'), cliAuthAction((cli, body) => submitCliLoginCode(cli, body?.code)));
+  router.post(cliAuthRoute('logout'), cliAuthAction(async (cli) => ({ plan: await logoutCli(cli) })));
 
   router.get('/cli/claude/conversations', async (req, res, next) => {
     const validation = deps.guard.validateWorkspaceRoot(

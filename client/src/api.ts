@@ -1,4 +1,4 @@
-import type { CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+import type { AuthCli, CliLoginState, CliPlan, CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 
 const TOKEN_STORAGE_KEY = 'aiclistudio_session_token';
 
@@ -667,6 +667,12 @@ export const api = {
   getClaudeQuota: () => apiFetch<{ quota: CliQuotaWindow[] }>('/api/cli/claude/quota'),
   getClaudeUsage: (forceRefresh = false) =>
     apiFetch<CliUsageView>(`/api/cli/claude/usage${forceRefresh ? '?refresh=1' : ''}`),
+  getCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`),
+  startCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`, { method: 'POST' }),
+  cancelCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`, { method: 'DELETE' }),
+  submitCliLoginCode: (cli: AuthCli, code: string) =>
+    apiFetch<CliLoginState>(`/api/cli/${cli}/login/code`, { method: 'POST', body: JSON.stringify({ code }) }),
+  logoutCli: (cli: AuthCli) => apiFetch<{ plan: CliPlan | null }>(`/api/cli/${cli}/logout`, { method: 'POST' }),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
   logoutAgyAccount: () =>

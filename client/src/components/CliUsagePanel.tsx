@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CliModelUsage, CliQuotaWindow, CliUsageView } from '@aiclistudio/shared';
 import { api, ApiError } from '../api';
+import { CliAccountActions } from './CliAccountActions';
 import { RefreshIcon } from './Icons';
 
 type Provider = 'codex' | 'claude';
@@ -162,6 +163,8 @@ export function CliUsagePanel({ cli }: { cli: Provider }) {
           </button>
         </div>
       </div>
+
+      <CliAccountActions cli={cli} plan={usage?.plan ?? null} onChanged={() => setRevision(v => v + 1)} />
 
       {error && <div style={{ fontSize: 12, color: '#ef4444' }}>{error}</div>}
 
