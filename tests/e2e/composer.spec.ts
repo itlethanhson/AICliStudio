@@ -50,6 +50,26 @@ test.describe('composer', () => {
     expect(studio.submits()).toEqual(['/menu', '/menu']);
   });
 
+  test('menu buttons keep working once the terminal is full', async ({ app, studio }) => {
+    await startCli(app, studio);
+    // Fill the screen, so the buttons that appear with a menu push its first line out of view.
+    await sendPrompt(app, Array.from({ length: 45 }, (_, i) => `dòng ${i + 1}`).join('\n'));
+    await expect.poll(() => studio.submits()).toHaveLength(1);
+    const choices = () => studio.readLog().filter((e) => e.event === 'menu').map((e) => e.choice);
+    const expected: string[] = [];
+    // "No" sends a lone Esc, right before the terminal reports that it has the focus again.
+    for (const choice of ['deny', 'approve', 'deny', 'deny', 'deny', 'deny']) {
+      await expect(tabs(app).first().locator('.tab-activity')).toHaveText(/Sẵn sàng|Đã xong/);
+      await sendPrompt(app, '/menu');
+      const button = app.getByRole('button', { name: choice === 'deny' ? /^2\. No/ : /^1\. Yes, proceed/ });
+      await expect(button).toBeVisible();
+      await app.waitForTimeout(500);
+      await button.click();
+      expected.push(choice);
+      await expect.poll(choices).toEqual(expected);
+    }
+  });
+
   test('attached file is referenced in the prompt', async ({ app, studio }) => {
     await startCli(app, studio);
     await app.locator('input[type="file"][multiple]').last().setInputFiles({

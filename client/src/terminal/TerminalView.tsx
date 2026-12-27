@@ -447,6 +447,14 @@ export function TerminalView({
       if (!menu) sender.resetAnswer();
       onMenuChange(menu ? { ...menu, screen } : null);
     }
+    // A resize shifts the visible lines without any output. Read the open menu again,
+    // otherwise its buttons keep comparing with the old screen and refuse every click.
+    const onResize = term.onResize(() => {
+      // With output on the way, updateMenu runs after it anyway.
+      if (disposed || !lastMenu || pendingBytes || menuTimer !== undefined) return;
+      sender.moveAnswer(lastMenu, visibleTerminalText(term));
+      updateMenu();
+    });
     onRegisterRawSender?.(async (raw, id, expected) => {
       const result = await sender.quickReply(raw, id,
         () => pendingBytes ? null : visibleTerminalText(term), expected);
@@ -662,6 +670,7 @@ export function TerminalView({
       viewport?.removeEventListener('scroll', handleViewport);
       onScroll.dispose();
       onLine.dispose();
+      onResize.dispose();
       activity.reset();
       termDataDisp.dispose();
       termSelDisp.dispose();

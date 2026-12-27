@@ -11,6 +11,10 @@ interface QueuedChunk {
   delayMs: number;
 }
 
+// ConPTY and TUIs read an Esc that is directly followed by more input as one sequence,
+// so the key press is lost. TUIs wait about 50 ms before they accept a lone Esc.
+const ESC_PACE_MS = 60;
+
 const BACKSPACE_END_RE = /[\x7f\b]$/;
 const STARTS_NON_ASCII_RE = /^[^\x00-\x7f]/;
 const HAS_BACKSPACE_RE = /[\x7f\b]/;
@@ -20,6 +24,7 @@ const HAS_NON_ASCII_RE = /[^\x00-\x7f]/;
  * Decodes incoming UTF-8 binary frames safely across chunk boundaries and,
  * for Claude Code CLI on Windows ConPTY, paces Backspace + non-ASCII sequences
  * (e.g. Unikey/EVKey Telex/VNI) so Ink TUI does not drop or scramble Vietnamese diacritics.
+ * For every CLI, input after a lone Esc waits so that Esc stays a key press of its own.
  */
 export function createPtyInputWriter(
   cli: CliId,
@@ -30,10 +35,12 @@ export function createPtyInputWriter(
   const queue: QueuedChunk[] = [];
   let timer: NodeJS.Timeout | null = null;
   let lastBackspaceAt = 0;
+  let lastEscAt = 0;
 
   const emitNow = (text: string) => {
     if (!text) return;
     writeRaw(text);
+    lastEscAt = text === '\x1b' ? Date.now() : 0;
     if (BACKSPACE_END_RE.test(text)) {
       lastBackspaceAt = Date.now();
     } else {
@@ -62,6 +69,9 @@ export function createPtyInputWriter(
 
   const enqueue = (text: string, delayMs: number) => {
     if (!text) return;
+    const last = queue.at(-1);
+    const afterEsc = last ? last.text === '\x1b' : Date.now() - lastEscAt < ESC_PACE_MS;
+    if (afterEsc) delayMs = Math.max(delayMs, ESC_PACE_MS);
     if (queue.length === 0 && !timer && delayMs <= 0) {
       emitNow(text);
       return;
