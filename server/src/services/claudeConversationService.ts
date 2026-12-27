@@ -17,7 +17,7 @@ const SESSION_FILE = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/i;
 const cache = new Map<string, { mtimeMs: number; size: number; title: string | null }>();
 
 /** Claude Code names a project folder after its path, and adds a hash when the name is too long. */
-async function findProjectDir(workspace: string): Promise<string | null> {
+export async function findProjectDir(workspace: string): Promise<string | null> {
   const root = path.join(claudeConfigDir(), 'projects');
   const name = workspace.replace(/[^a-zA-Z0-9]/g, '-');
   if (name.length <= MAX_DIR_NAME) return path.join(root, name);

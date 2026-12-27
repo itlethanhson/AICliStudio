@@ -1,4 +1,4 @@
-import type { AuthCli, CliLoginState, CliPlan, CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+import type { AuthCli, InsightOverview, InsightSessionItem, SessionInsight, CliLoginState, CliPlan, CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 
 const TOKEN_STORAGE_KEY = 'aiclistudio_session_token';
 
@@ -729,6 +729,14 @@ export const api = {
     }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
+  listInsightSessions: (workspace: string) =>
+    apiFetch<{ sessions: InsightSessionItem[] }>(`/api/insights/sessions?workspace=${encodeURIComponent(workspace)}`),
+  getInsightOverview: (workspace: string) =>
+    apiFetch<InsightOverview>(`/api/insights/overview?workspace=${encodeURIComponent(workspace)}`),
+  getSessionInsight: (workspace: string, cli: string, id: string) =>
+    apiFetch<SessionInsight>(
+      `/api/insights/sessions/${cli}/${encodeURIComponent(id)}?workspace=${encodeURIComponent(workspace)}`
+    ),
   listClaudeConversations: (workspace: string) =>
     apiFetch<{ conversations: ClaudeConversationItem[] }>(
       `/api/cli/claude/conversations?workspace=${encodeURIComponent(workspace)}`

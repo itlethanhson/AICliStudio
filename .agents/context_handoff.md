@@ -2,6 +2,11 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Thống kê phiên chat và tiết kiệm token · 27/12/2026
+- File mới: `shared/src/sessionInsights.ts`, `server/src/services/{sessionTranscripts,sessionInsightsService,sessionAdvice}.ts`, `client/src/components/SessionInsightsModal.tsx`. Sửa: `routes.ts` (`/api/insights/*`), `persistentContextService.ts` (che thêm token GitHub, Figma, GitLab, Slack, npm và header), `App.tsx`, `api.ts`, `index.css`.
+- Đã sửa kèm: nội dung chèn vào ô nhập bị lặp sang tab khác khi đổi tab (`SmartPromptComposer.tsx`).
+- Test: `sessionInsights.test.ts`, `insights.spec.ts`. Đã đọc log thật của ba CLI. Giới hạn: file sửa bằng lệnh shell không nằm trong danh sách file đã sửa, CLI tùy chỉnh chưa có log để đọc.
+
 ### Lệnh Git tạo sẵn · 27/12/2026
 - File: `gitExecService.ts` (`runCommands`, `describeConflict`, `discardsChanges`, `hint`), `shadowGitService.ts` (`backupBeforeOverwrite`), `gitManagerService.ts`, `telegramBridgeService.ts`, `api.ts`, `SmartPromptComposer.tsx`, `index.css` (`.git-side-panel-hint`).
 - Đã sửa: `git rebase --continue` treo 45 giây, pull báo thành công khi còn conflict, `git restore .` và các lệnh hủy không sao lưu.

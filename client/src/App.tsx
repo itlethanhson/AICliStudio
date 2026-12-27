@@ -37,6 +37,7 @@ import {
 import { CLAUDE_MODEL_ALIASES, claudeModelLabel } from './utils/claudeModels';
 import { PillSelect, type PillOption } from './components/PillSelect';
 import { LogsModal } from './components/LogsModal';
+import { SessionInsightsModal } from './components/SessionInsightsModal';
 import { SharedContextModal } from './components/SharedContextModal';
 import { SmartPromptComposer } from './components/SmartPromptComposer';
 import { SplitResizer } from './components/SplitResizer';
@@ -393,6 +394,8 @@ export function App() {
   const [telegramStatus, setTelegramStatus] = useState<TelegramBridgeStatus | null>(null);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
+  const [showInsights, setShowInsights] = useState(false);
+  const closeInsights = useCallback(() => setShowInsights(false), []);
   const [appearance, setAppearance] = useState<TerminalAppearance>(() => loadTerminalAppearance());
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     () => (localStorage.getItem('aicli_perm_mode') as PermissionMode) || 'default'
@@ -1739,6 +1742,15 @@ export function App() {
         run: () => void handleCliChange('agy'),
       },
       {
+        id: 'modal-insights',
+        category: 'Tools',
+        label: 'Thống kê phiên chat & tiết kiệm token',
+        keywords: 'insights token usage session thong ke tiet kiem toi uu',
+        disabled: !workspacePath,
+        icon: <ZapIcon size={13} />,
+        run: () => setShowInsights(true),
+      },
+      {
         id: 'modal-workspace',
         category: 'Tools',
         label: 'Chọn thư mục Workspace',
@@ -3028,6 +3040,17 @@ export function App() {
             );
           })()}
           <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
+          {workspacePath && (
+            <button
+              type="button"
+              className="statusbar-pill"
+              style={{ cursor: 'pointer' }}
+              title="Thống kê phiên chat và cách tiết kiệm token"
+              onClick={() => setShowInsights(true)}
+            >
+              Thống kê
+            </button>
+          )}
           <button
             type="button"
             className="statusbar-pill"
@@ -3768,6 +3791,21 @@ export function App() {
         commands={paletteCommands}
         onClose={() => setPaletteOpen(false)}
       />
+
+      {showInsights && workspacePath && (
+        <SessionInsightsModal
+          workspacePath={workspacePath}
+          onInsert={
+            isSessionActive
+              ? (text) => {
+                  setComposerDraftInjection({ id: Date.now(), text });
+                  setShowInsights(false);
+                }
+              : undefined
+          }
+          onClose={closeInsights}
+        />
+      )}
 
       {showLogsModal && <LogsModal onClose={() => setShowLogsModal(false)} />}
 
