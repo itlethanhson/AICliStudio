@@ -21,6 +21,7 @@ export function TelegramBridgeModal({
   const [chatId, setChatId] = useState(initialStatus?.chatId ?? '');
   const [notifyOnPermission, setNotifyOnPermission] = useState(initialStatus?.notifyOnPermission ?? true);
   const [notifyOnComplete, setNotifyOnComplete] = useState(initialStatus?.notifyOnComplete ?? true);
+  const [notifyOnTurnDone, setNotifyOnTurnDone] = useState(initialStatus?.notifyOnTurnDone ?? true);
   const [autoReplyOnIdle, setAutoReplyOnIdle] = useState(initialStatus?.autoReplyOnIdle ?? true);
   const [showReplyKeyboard, setShowReplyKeyboard] = useState(initialStatus?.showReplyKeyboard ?? true);
   const [shortcuts, setShortcuts] = useState<TelegramShortcutItem[]>(initialStatus?.shortcuts ?? []);
@@ -43,6 +44,7 @@ export function TelegramBridgeModal({
         setChatId(res.chatId);
         setNotifyOnPermission(res.notifyOnPermission);
         setNotifyOnComplete(res.notifyOnComplete);
+        setNotifyOnTurnDone(res.notifyOnTurnDone);
         setAutoReplyOnIdle(res.autoReplyOnIdle);
         setShowReplyKeyboard(res.showReplyKeyboard);
         setShortcuts(res.shortcuts || []);
@@ -64,6 +66,7 @@ export function TelegramBridgeModal({
       chatId: chatId.trim(),
       notifyOnPermission,
       notifyOnComplete,
+      notifyOnTurnDone,
       autoReplyOnIdle,
       showReplyKeyboard,
       shortcuts: overrideShortcuts ?? shortcuts,
@@ -142,8 +145,8 @@ export function TelegramBridgeModal({
           <h3 className="modal-title">
             <SendIcon size={15} />
             <span>Telegram Bridge (Remote Mode)</span>
-            <span className={`badge ${status?.running ? 'ok' : 'muted'}`} style={{ fontSize: 11 }}>
-              {status?.running ? 'Đang chạy' : 'Đang tắt'}
+            <span className={`badge ${status?.running && !status.lastError ? 'ok' : 'muted'}`} style={{ fontSize: 11 }}>
+              {!status?.running ? 'Đang tắt' : status.lastError ? 'Mất kết nối, đang thử lại' : 'Đang chạy'}
             </span>
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -241,7 +244,15 @@ export function TelegramBridgeModal({
                   checked={notifyOnComplete}
                   onChange={(e) => setNotifyOnComplete(e.target.checked)}
                 />
-                <span>Thông báo khi phiên CLI kết thúc / hoàn thành</span>
+                <span>Thông báo khi phiên CLI đóng</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={notifyOnTurnDone}
+                  onChange={(e) => setNotifyOnTurnDone(e.target.checked)}
+                />
+                <span>Báo khi AI làm xong một lượt từ 20 giây trở lên, kể cả lượt gửi từ web</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}>
                 <input
@@ -249,7 +260,7 @@ export function TelegramBridgeModal({
                   checked={autoReplyOnIdle}
                   onChange={(e) => setAutoReplyOnIdle(e.target.checked)}
                 />
-                <span>Tự động gửi phản hồi của AI về Telegram sau 3.5 giây nghỉ</span>
+                <span>Gửi câu trả lời của AI về Telegram cho prompt gửi từ Telegram</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-muted)', cursor: 'pointer' }}>
                 <input

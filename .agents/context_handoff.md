@@ -2,6 +2,13 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Telegram Remote · 27/12/2026
+- File: `telegramBridgeService.ts`, `telegramFormat.ts` (mới), `HeadlessScreenBuffer.ts` (`recentText`, `bracketedPaste`), `claudeUsageService.ts` (`getClaudeAccount`), `shared/src/terminalActivity.ts` (chuyển từ client), `routes.ts`, `api.ts`, `TelegramBridgeModal.tsx` (`notifyOnTurnDone`).
+- Đã sửa: tin cũ chạy khi bật lại, nút mở nhầm dự án, nút tác động nhầm tab, bot dừng hẳn khi mất mạng lúc khởi động, log và câu trả lời bị vỡ chữ, text và Enter gửi liền nhau, thiếu checkpoint, báo xin quyền lặp lại.
+- Đã thêm: `/quota` cho ba CLI, báo khi xong lượt, `/stop`, gửi thẳng lệnh của CLI.
+- Test: `telegramBridgeService.test.ts`, `telegramFormat.test.ts`. Đã chạy server thật với Telegram giả và CLI giả. Chưa thử bot thật, menu Codex và Claude thật.
+- Cần khởi động lại server để nạp bản mới. Chưa làm: `/new` với model và effort, `/resume`, nhận ảnh và file.
+
 ### Tài khoản Claude và Codex đã dùng · 27/12/2026
 - File: `server/src/services/cliAccountHistory.ts`, `claudeUsageService.ts` (`storedQuota`), `codexUsageService.ts`, `server/scripts/claude-statusline.mjs` (`others`), `CliUsagePanel.tsx` (`SavedAccounts`). API: `accounts` trong `/usage`, `DELETE /api/cli/{claude,codex}/accounts/:id`.
 - Test: `cliAccountHistory.test.ts`, `claudeUsage.test.ts`, `account.spec.ts`. Đã đọc tài khoản thật của cả hai CLI vào thư mục tạm. Chưa thử đổi giữa hai tài khoản thật.

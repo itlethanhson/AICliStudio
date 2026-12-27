@@ -33,8 +33,9 @@
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng mới (và chạy build/test xong), luôn tự động rà soát và cập nhật `README.md`, `AGENTS.md` và `.agents/context_handoff.md` nếu có thay đổi về tính năng, API, cấu trúc hoặc hướng dẫn sử dụng.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **45/45 files / 216/216 tests PASS (3 workers)**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **46/46 files / 233/233 tests PASS (3 workers)**).
 - **Recently completed:**
+  - **Telegram Remote (27/12/2026)** — `telegramBridgeService.ts` + `telegramFormat.ts`. Mọi nút phải mang mã phiên (`sid8`) hoặc mã thư mục (`workspaceKey`), không dùng vị trí trong danh sách hay tab đang ghim. `callback_data` tối đa 64 byte. Quá 60 giây không poll được thì bỏ qua tin tồn và báo lại, không chạy muộn. `submitPrompt()` lưu checkpoint, paste, chờ như Composer, kiểm tra lại menu và `inputRevision` rồi mới gửi một `\r`. Lưu checkpoint lỗi thì vẫn gửi và cảnh báo. So sánh menu bằng `menuIdentity()` vì dòng đếm giây đổi liên tục. `TerminalActivity` chuyển sang `shared/` để server báo khi xong lượt (`notifyOnTurnDone`, từ 20 giây). Đọc nội dung qua `recentText()`, không ghép từ output thô. `/stop` gửi Esc cho Claude và Codex vì Ctrl+C có thể thoát CLI khi rảnh. Test phải mock `shadowGitService` để không ghi checkpoint vào HOME thật.
   - **Tài khoản Claude và Codex đã dùng (27/12/2026)** — `cliAccountHistory.ts` lưu email, gói và hạn mức đọc lần cuối vào `cli_accounts.json` (tối đa 20 mỗi CLI, không lưu token), trả về trong `accounts` của `/usage`. Với Claude, `claude-statusline.mjs` chuyển số của tài khoản cũ sang `others` trong `claude_rate_limits.json` khi đổi tài khoản; số này được ưu tiên vì phiên vẫn báo khi không mở trang. Script bỏ qua số có cả hai giờ đặt lại trùng tài khoản khác, vì phiên mở trước khi đổi vẫn báo số cũ. Tài khoản phân biệt theo email, chưa tách nhiều tổ chức cùng email. Test đọc hạn mức phải đặt `AICLI_DATA_DIR` tạm.
   - **Khôi phục tab lúc mở trang (27/12/2026)** — `App.tsx` chỉ hiện giao diện sau khi `tabsRestored`, vì bước khôi phục thay toàn bộ tab và tùy chọn đã lưu. Khôi phục chỉ chờ `getConfig` và `listSessions`. `getCliStatus` chạy riêng vì phải khởi động từng CLI, không đưa nó trở lại cùng `Promise.all`.
   - **Nút trả lời menu quyền (27/12/2026)** — `ptyInputWriter.ts` giữ 60 ms sau một `\x1b` đơn lẻ, vì `\x1b[I` do `term.focus()` gửi ngay sau đó làm ConPTY nuốt mất phím Esc. `TerminalView` đọc lại menu trong `term.onResize`, vì hàng nút hiện ra làm terminal đổi chiều cao mà không có output, khiến `menu.screen` cũ và nút bị báo `stale`. `moveAnswer()` giữ chặn bấm trùng qua lần đổi cỡ.
@@ -72,7 +73,8 @@
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 
 ## 4. Next Steps
-- [ ] Gói D (§12.10) — Kiểm tra bổ sung với Agy đăng nhập thật. Telegram đã thử bằng tin mô phỏng, chưa kết nối bot thật.
+- [ ] Gói D (§12.10) — Kiểm tra bổ sung với Agy đăng nhập thật. Telegram đã thử với Telegram giả và CLI giả trên terminal thật, chưa kết nối bot thật hay Codex/Claude thật.
+- [ ] Telegram đợt sau — `/new` chọn model và effort, `/resume`, nhận ảnh và file.
 - [ ] Gói F (§12.12) — Quyết định tiêu chí RSS (đổi tiêu chí hay giảm scrollback headless). Còn chưa chạy: ngắt WS/sleep-wake, CLI thật, tải 8 giờ, đo checkpoint và độ trễ gửi khi 4 PTY cùng xuất. Theo dõi timeout Git Timeline.
 
 ## 5. Deep Context (Đọc thêm nếu cần chi tiết)

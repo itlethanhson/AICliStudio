@@ -60,7 +60,7 @@ export interface PtySessionInfo {
   tunnelName?: string;
 }
 
-class PtySession {
+export class PtySession {
   readonly sessionId: string;
   readonly cli: CliId;
   readonly workspaceRoot: string;
@@ -374,6 +374,14 @@ class PtySession {
 
   visibleScreen(): string | null {
     return this.screen.visibleScreen();
+  }
+
+  recentText(maxRows: number): Promise<string> {
+    return this.screen.recentText(maxRows);
+  }
+
+  get bracketedPaste(): boolean {
+    return this.screen.bracketedPaste;
   }
 
   writeInput(buf: Buffer): boolean {

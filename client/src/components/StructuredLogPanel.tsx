@@ -1,6 +1,6 @@
 import { PermissionButtons } from './PermissionButtons';
 import type { QuickSender, ActiveMenu } from '../terminal/terminalSend';
-import type { TerminalActivity } from '../terminal/terminalActivity';
+import type { TerminalActivity } from '@aiclistudio/shared';
 import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from 'react';
 import type { StructuredEventKind, StructuredLogCard } from '../utils/structuredLogParser';
 import {

@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { activityLabel, type TerminalActivity } from '../terminal/terminalActivity';
+import { activityLabel, type TerminalActivity } from '@aiclistudio/shared';
 
 export function TabActivity({ activity, offline }: { activity: TerminalActivity; offline?: string }) {
   const { phase, start, end } = useSyncExternalStore(activity.subscribe, activity.get);

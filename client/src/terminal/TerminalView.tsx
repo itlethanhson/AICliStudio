@@ -1,4 +1,4 @@
-import { unreadRows, type TerminalActivity } from './terminalActivity';
+import { unreadRows, type TerminalActivity } from '@aiclistudio/shared';
 import { scrollEdgeKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
 import { fitSafeDimensions } from './terminalDimensions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';

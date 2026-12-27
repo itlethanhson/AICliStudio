@@ -1,14 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { permissionMenu, type CliId } from '@aiclistudio/shared';
+import { createHash, randomUUID } from 'node:crypto';
+import { TerminalActivity, activityLabel, permissionMenu, type CliId } from '@aiclistudio/shared';
+import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { APP_DATA_DIR, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
-import type { PtySessionInfo, PtySessionManager } from '../pty/PtySessionManager.js';
+import type { PtySession, PtySessionInfo, PtySessionManager } from '../pty/PtySessionManager.js';
 import { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { execGitCommandInWorkspace } from './gitExecService.js';
 import { getAgyAccountStatus } from './cliSettingsService.js';
-import { undoCheckpoint } from './shadowGitService.js';
+import { getClaudeAccount } from './claudeUsageService.js';
+import { listEarlierAccounts } from './cliAccountHistory.js';
+import { getCodexAccount } from './codexUsageService.js';
+import { createCheckpoint, undoCheckpoint } from './shadowGitService.js';
+import { escapeHtml, formatCliQuota, formatDuration, formatReset, lastReply, menuIdentity, tidyScreen } from './telegramFormat.js';
 
 export const TELEGRAM_CONFIG_FILE = path.join(APP_DATA_DIR, 'telegram.json');
 
@@ -26,6 +31,7 @@ export interface TelegramBridgeConfig {
   chatId: string;
   notifyOnPermission: boolean;
   notifyOnComplete: boolean;
+  notifyOnTurnDone: boolean;
   autoReplyOnIdle: boolean;
   showReplyKeyboard: boolean;
   shortcuts: TelegramShortcutItem[];
@@ -39,6 +45,7 @@ export interface TelegramBridgeStatus {
   chatId: string;
   notifyOnPermission: boolean;
   notifyOnComplete: boolean;
+  notifyOnTurnDone: boolean;
   autoReplyOnIdle: boolean;
   showReplyKeyboard: boolean;
   shortcuts: TelegramShortcutItem[];
@@ -60,6 +67,35 @@ export const DEFAULT_TELEGRAM_SHORTCUTS: TelegramShortcutItem[] = [
 ];
 
 const MAX_TABS_IN_MENU = 30;
+/** Longer without a poll means messages may have waited on Telegram's servers: they must not run late. */
+const STALE_GAP_MS = 60_000;
+/** Shorter turns started from the web are not worth a push notification. */
+const MIN_NOTIFY_TURN_MS = 20_000;
+const ACTIVITY_POLL_MS = 300;
+/** A finished turn must still look finished after this long, in case the screen was half drawn. */
+const TURN_SETTLE_MS = 1_000;
+const IDLE_REPLY_MS = 3_500;
+
+interface Turn {
+  activity: TerminalActivity;
+  poll?: NodeJS.Timeout;
+  settle?: NodeJS.Timeout;
+}
+
+type SubmitResult = 'sent' | 'no-target' | 'menu' | 'busy' | 'failed' | 'uncertain';
+
+const SUBMIT_ERROR: Record<Exclude<SubmitResult, 'sent'>, string> = {
+  'no-target': '⚠️ Chưa có phiên đích. Hãy chọn hoặc mở phiên bằng /tabs.',
+  menu: '⚠️ CLI đang chờ chọn trong một menu nên chưa nhận nội dung mới. Dùng nút trong tin xin quyền, gửi /stop để hủy, hoặc mở TUI.',
+  busy: '⚠️ Chưa gửi, vì phiên đang xuất dữ liệu liên tục hoặc còn nhận nội dung trước. Hãy thử lại sau vài giây.',
+  failed: '⚠️ Phiên không nhận được nội dung. Hãy kiểm tra lại bằng /tabs.',
+  uncertain: '⚠️ Đã dán vào ô nhập nhưng chưa nhấn Enter, vì màn hình thay đổi giữa chừng. Hãy kiểm tra trong TUI.',
+};
+
+/** Identifies a folder inside a button. Positions in the recent list move, so they are not safe. */
+function workspaceKey(root: string): string {
+  return `w${createHash('sha1').update(root.toLowerCase()).digest('hex').slice(0, 10)}`;
+}
 
 const DEFAULT_TELEGRAM_CONFIG: TelegramBridgeConfig = {
   enabled: false,
@@ -67,19 +103,13 @@ const DEFAULT_TELEGRAM_CONFIG: TelegramBridgeConfig = {
   chatId: '',
   notifyOnPermission: true,
   notifyOnComplete: true,
+  notifyOnTurnDone: true,
   autoReplyOnIdle: true,
   showReplyKeyboard: true,
   shortcuts: DEFAULT_TELEGRAM_SHORTCUTS.map((s) => ({ ...s })),
 };
 
 export type PermissionPromptKind = 'yn' | 'numbered';
-
-export function stripAnsiForTelegram(raw: string): string {
-  return raw
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
-    .replace(/\r/g, '');
-}
 
 export function detectPromptKind(cleanText: string): PermissionPromptKind | null {
   const menu = permissionMenu(cleanText);
@@ -88,18 +118,6 @@ export function detectPromptKind(cleanText: string): PermissionPromptKind | null
 
 export function detectPermissionPrompt(cleanText: string): boolean {
   return detectPromptKind(cleanText) !== null;
-}
-
-export function formatTuiResponseChunk(rawChunk: string): string {
-  const withoutAnsi = rawChunk
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
-  const normalized = withoutAnsi.replace(/\r\n/g, '\n');
-  const lines = normalized
-    .split('\n')
-    .map((line) => (line.includes('\r') ? (line.split('\r').pop() ?? '') : line).trimEnd())
-    .filter((line) => !/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏\s]+$/.test(line));
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function maskBotToken(token: string): string {
@@ -141,6 +159,11 @@ interface TelegramUpdate {
     reply_to_message?: { message_id: number };
     chat?: { id: number | string };
     text?: string;
+    photo?: unknown;
+    document?: unknown;
+    voice?: unknown;
+    audio?: unknown;
+    video?: unknown;
   };
   callback_query?: {
     id: string;
@@ -155,7 +178,9 @@ export class TelegramBridgeService {
   private readonly guard: WorkspaceGuard;
   private config: TelegramBridgeConfig;
   private running = false;
-  private polling = false;
+  /** Changes on every start and stop, so an older polling loop knows it must end. */
+  private generation = 0;
+  private lastPollAt = 0;
   private pollAbort: AbortController | null = null;
   private updateOffset = 0;
   private botUsername: string | null = null;
@@ -163,14 +188,14 @@ export class TelegramBridgeService {
   private unsubData: (() => void) | null = null;
   private unsubExit: (() => void) | null = null;
 
-  private readonly outputBuffers = new Map<string, string>();
   private readonly permissionTimers = new Map<string, NodeJS.Timeout>();
   private readonly requests = new Map<string, {
     token: string; screen: string; revision: number; messageId?: number; consumed: boolean;
   }>();
   private readonly awaitingReplySessions = new Set<string>();
-  private readonly pendingReplyChunks = new Map<string, string>();
   private readonly idleReplyTimers = new Map<string, NodeJS.Timeout>();
+  private readonly submitting = new Set<string>();
+  private readonly turns = new Map<string, Turn>();
   private selectedSessionId: string | null = null;
 
   constructor(sessions: PtySessionManager, configPath = TELEGRAM_CONFIG_FILE, guard?: WorkspaceGuard) {
@@ -197,6 +222,7 @@ export class TelegramBridgeService {
         chatId: typeof raw.chatId === 'string' || typeof raw.chatId === 'number' ? String(raw.chatId).trim() : '',
         notifyOnPermission: raw.notifyOnPermission !== false,
         notifyOnComplete: raw.notifyOnComplete !== false,
+        notifyOnTurnDone: raw.notifyOnTurnDone !== false,
         autoReplyOnIdle: raw.autoReplyOnIdle !== false,
         showReplyKeyboard: raw.showReplyKeyboard !== false,
         shortcuts: raw.shortcuts ? sanitizeShortcuts(raw.shortcuts) : DEFAULT_TELEGRAM_SHORTCUTS.map((s) => ({ ...s })),
@@ -220,6 +246,7 @@ export class TelegramBridgeService {
       chatId: this.config.chatId,
       notifyOnPermission: this.config.notifyOnPermission,
       notifyOnComplete: this.config.notifyOnComplete,
+      notifyOnTurnDone: this.config.notifyOnTurnDone,
       autoReplyOnIdle: this.config.autoReplyOnIdle,
       showReplyKeyboard: this.config.showReplyKeyboard,
       shortcuts: this.config.shortcuts.map((s) => ({ ...s })),
@@ -233,6 +260,11 @@ export class TelegramBridgeService {
       typeof patch.botToken === 'string' && patch.botToken.trim()
         ? patch.botToken.trim()
         : this.config.botToken;
+    // Update ids belong to one bot, so another bot's messages could look already handled.
+    if (nextToken !== this.config.botToken) {
+      this.updateOffset = 0;
+      this.lastPollAt = 0;
+    }
 
     this.config = {
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : this.config.enabled,
@@ -242,6 +274,8 @@ export class TelegramBridgeService {
         typeof patch.notifyOnPermission === 'boolean' ? patch.notifyOnPermission : this.config.notifyOnPermission,
       notifyOnComplete:
         typeof patch.notifyOnComplete === 'boolean' ? patch.notifyOnComplete : this.config.notifyOnComplete,
+      notifyOnTurnDone:
+        typeof patch.notifyOnTurnDone === 'boolean' ? patch.notifyOnTurnDone : this.config.notifyOnTurnDone,
       autoReplyOnIdle:
         typeof patch.autoReplyOnIdle === 'boolean' ? patch.autoReplyOnIdle : this.config.autoReplyOnIdle,
       showReplyKeyboard:
@@ -304,11 +338,13 @@ export class TelegramBridgeService {
     if (!this.config.botToken || !this.config.chatId) return;
     this.running = true;
     this.lastError = null;
-    void this.verifyAndPoll();
+    void this.verifyAndPoll(++this.generation);
   }
 
   stop(): void {
     this.running = false;
+    this.generation++;
+    for (const id of this.turns.keys()) this.forgetTurn(id);
     for (const timer of this.permissionTimers.values()) clearTimeout(timer);
     this.permissionTimers.clear();
     this.requests.clear();
@@ -325,7 +361,6 @@ export class TelegramBridgeService {
     }
     this.idleReplyTimers.clear();
     this.awaitingReplySessions.clear();
-    this.pendingReplyChunks.clear();
     this.unsubData?.();
     this.unsubExit?.();
     this.unsubData = null;
@@ -338,27 +373,17 @@ export class TelegramBridgeService {
   }
 
   private attachSessionHooks(): void {
-    this.unsubData = this.sessions.onSessionData((info, raw) => {
-      if (this.running && this.config.notifyOnPermission) this.schedulePermission(info);
-      const clean = stripAnsiForTelegram(raw);
-      if (!clean) return;
-      const prev = this.outputBuffers.get(info.sessionId) ?? '';
-      const combined = (prev + clean).slice(-6000);
-      this.outputBuffers.set(info.sessionId, combined);
-
-      if (this.running && this.config.autoReplyOnIdle && this.awaitingReplySessions.has(info.sessionId)) {
-        const prevReply = this.pendingReplyChunks.get(info.sessionId) ?? '';
-        this.pendingReplyChunks.set(info.sessionId, (prevReply + raw).slice(-16_000));
-        this.scheduleIdleReplyFlush(info);
-      }
-
+    this.unsubData = this.sessions.onSessionData((info) => {
+      if (!this.running) return;
+      if (this.config.notifyOnPermission) this.schedulePermission(info);
+      this.scheduleTurnCheck(info);
+      if (this.awaitingReplySessions.has(info.sessionId)) this.scheduleIdleReplyFlush(info);
     });
 
     this.unsubExit = this.sessions.onSessionExit((info, exitCode) => {
       this.clearIdleReplyTimer(info.sessionId);
       this.awaitingReplySessions.delete(info.sessionId);
-      this.pendingReplyChunks.delete(info.sessionId);
-      this.outputBuffers.delete(info.sessionId);
+      this.forgetTurn(info.sessionId);
       clearTimeout(this.permissionTimers.get(info.sessionId));
       this.permissionTimers.delete(info.sessionId);
       this.requests.delete(info.sessionId);
@@ -366,57 +391,87 @@ export class TelegramBridgeService {
       if (!this.running || !this.config.notifyOnComplete) return;
       const project = path.basename(info.workspaceRoot) || info.workspaceRoot;
       void this.sendTelegramMessage(
-        `🏁 <b>Phiên ${info.cli.toUpperCase()}</b> (${this.escapeHtml(project)}) đã hoàn tất.\nExit code: <code>${exitCode}</code>`
+        `🏁 <b>Phiên ${info.cli.toUpperCase()}</b> (${escapeHtml(project)}) đã đóng.\nExit code: <code>${exitCode}</code>`
       ).catch((err) => {
         this.lastError = err instanceof Error ? err.message : String(err);
       });
     });
   }
 
-  private async verifyAndPoll(): Promise<void> {
-    if (this.polling) return;
-    this.polling = true;
-    try {
-      const me = await this.callTelegram<{ username?: string }>('getMe', {});
-      this.botUsername = me.username ?? null;
-      this.lastError = null;
-      await this.registerBotCommands();
-      logger.info('Telegram bridge started', { botUsername: this.botUsername });
+  private async verifyAndPoll(generation: number): Promise<void> {
+    const current = () => this.running && this.generation === generation;
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms).unref());
 
-      while (this.running) {
-        try {
-          this.pollAbort = new AbortController();
-          const updates = await this.callTelegram<TelegramUpdate[]>(
-            'getUpdates',
-            {
-              offset: this.updateOffset,
-              timeout: 20,
-              allowed_updates: ['message', 'callback_query'],
-            },
-            this.pollAbort.signal
-          );
-          for (const upd of updates) {
-            this.updateOffset = Math.max(this.updateOffset, upd.update_id + 1);
-            await this.handleUpdate(upd);
-          }
-          this.lastError = null;
-        } catch (err) {
-          if (!this.running) break;
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!/abort/i.test(msg)) {
-            this.lastError = msg;
-            await new Promise((r) => setTimeout(r, 3000));
-          }
-        } finally {
-          this.pollAbort = null;
+    // The server can start before the network is up, so keep trying until Telegram answers.
+    for (let delay = 3000; ; delay = Math.min(delay * 2, 60_000)) {
+      try {
+        const me = await this.callTelegram<{ username?: string }>('getMe', {});
+        if (!current()) return;
+        this.botUsername = me.username ?? null;
+        this.lastError = null;
+        break;
+      } catch (err) {
+        if (!current()) return;
+        this.lastError = err instanceof Error ? err.message : String(err);
+        logger.warn('Telegram bridge cannot reach the bot', { error: this.lastError });
+        if (/^(?:unauthorized|not found)$/i.test(this.lastError)) {
+          this.running = false; // Retrying cannot fix a wrong token.
+          return;
         }
+        await wait(delay);
+        if (!current()) return;
       }
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      logger.warn('Telegram bridge failed to verify bot token', { error: this.lastError });
-    } finally {
-      this.polling = false;
     }
+    await this.registerBotCommands();
+    logger.info('Telegram bridge started', { botUsername: this.botUsername });
+
+    while (current()) {
+      const abort = new AbortController();
+      this.pollAbort = abort;
+      try {
+        const startedAt = Date.now();
+        const afterGap = startedAt - this.lastPollAt > STALE_GAP_MS;
+        const updates = await this.callTelegram<TelegramUpdate[]>(
+          'getUpdates',
+          {
+            offset: this.updateOffset,
+            timeout: afterGap ? 0 : 20,
+            allowed_updates: ['message', 'callback_query'],
+          },
+          abort.signal
+        );
+        if (!current()) return;
+        // The second check covers a computer that slept during the request.
+        if (updates.length > 0 && (afterGap || Date.now() - startedAt > STALE_GAP_MS)) {
+          await this.skipOldUpdates(updates);
+          continue; // More may be waiting: only an empty answer ends the gap.
+        }
+        this.lastPollAt = Date.now();
+        for (const upd of updates) {
+          if (!current()) return;
+          this.updateOffset = Math.max(this.updateOffset, upd.update_id + 1);
+          await this.handleUpdate(upd);
+          this.lastPollAt = Date.now();
+        }
+        this.lastError = null;
+      } catch (err) {
+        if (!current()) return;
+        this.lastError = err instanceof Error ? err.message : String(err);
+        await wait(3000);
+      }
+    }
+  }
+
+  private async skipOldUpdates(updates: TelegramUpdate[]): Promise<void> {
+    this.lastPollAt = 0;
+    this.updateOffset = Math.max(this.updateOffset, ...updates.map((u) => u.update_id + 1));
+    const mine = updates.filter(
+      (u) => String((u.message ?? u.callback_query?.message)?.chat?.id ?? '') === this.config.chatId
+    ).length;
+    if (mine === 0) return;
+    await this.sendTelegramMessage(
+      `⏸ Đã bỏ qua ${mine} tin hoặc lượt bấm nút gửi lúc AICliStudio chưa kết nối. Nếu vẫn cần, hãy gửi lại.`
+    ).catch(() => {});
   }
 
   private resolveSessionByPrefix(prefix: string) {
@@ -476,7 +531,7 @@ export class TelegramBridgeService {
         const proj = path.basename(target.workspaceRoot) || target.workspaceRoot;
         await this.editOrSendMessage(
           messageId,
-          `⚠️ Xác nhận tắt phiên <b>${target.cli.toUpperCase()}</b> (${this.escapeHtml(proj)} · <code>${shortId}</code>)?`,
+          `⚠️ Xác nhận tắt phiên <b>${target.cli.toUpperCase()}</b> (${escapeHtml(proj)} · <code>${shortId}</code>)?`,
           [
             [
               { text: '🛑 Xác nhận tắt', callback_data: `kc:${shortId}` },
@@ -512,22 +567,20 @@ export class TelegramBridgeService {
           await this.answerCallback(cb.id);
           return;
         }
-        const wsIdx = Number.parseInt(arg1, 10);
-        const recent = loadConfig().recentWorkspaces.slice(0, 8);
-        const wsPath = recent[wsIdx];
+        const wsPath = this.workspaceByKey(arg1);
         if (!wsPath) {
-          await this.answerCallback(cb.id, 'Thư mục không hợp lệ');
+          await this.answerCallback(cb.id, 'Danh sách dự án đã đổi. Hãy mở lại /tabs.');
           return;
         }
         if (!arg2) {
           await this.editOrSendMessage(
             messageId,
-            `🚀 Chọn CLI để mở tại:\n<code>${this.escapeHtml(wsPath)}</code>`,
+            `🚀 Chọn CLI để mở tại:\n<code>${escapeHtml(wsPath)}</code>`,
             [
               [
-                { text: 'Codex', callback_data: `nw:${wsIdx}:codex` },
-                { text: 'Claude', callback_data: `nw:${wsIdx}:claude` },
-                { text: 'Agy', callback_data: `nw:${wsIdx}:agy` },
+                { text: 'Codex', callback_data: `nw:${arg1}:codex` },
+                { text: 'Claude', callback_data: `nw:${arg1}:claude` },
+                { text: 'Agy', callback_data: `nw:${arg1}:agy` },
               ],
               [{ text: '↩️ Quay lại', callback_data: 'tabs:0' }],
             ]
@@ -555,32 +608,33 @@ export class TelegramBridgeService {
 
       if (action === 'g') {
         const cmd = arg1 === 'df' ? 'git diff --stat' : arg1 === 'lg' ? 'git log -5 --oneline' : 'git status -s';
-        const changed = await this.sendGitResult(cmd, messageId);
+        const wsRoot = this.workspaceByKey(arg2);
+        if (!wsRoot) {
+          await this.answerCallback(cb.id, 'Nút này đã cũ. Hãy gửi lại /git.');
+          return;
+        }
+        const changed = await this.sendGitResult(cmd, messageId, wsRoot);
         await this.answerCallback(cb.id, changed ? undefined : 'Chưa có thay đổi mới');
         return;
       }
 
       if (action === 'sig' && arg1 === 'int') {
-        const target = arg2 ? this.resolveSessionByPrefix(arg2) : this.resolveTargetSession();
-        if (!target) {
-          await this.answerCallback(cb.id, arg2 ? 'Phiên đã kết thúc' : 'Hãy chọn tab (/tabs) trước khi gửi Ctrl+C');
-          return;
-        }
-        const sent = this.sendInputToTargetSession(target.sessionId, '\x03');
-        await this.answerCallback(cb.id, sent ? 'Đã gửi Ctrl+C' : 'Không có phiên đang chạy');
+        // The message names its session, so the button must never act on another one.
+        const target = this.resolveSessionByPrefix(arg2);
+        await this.answerCallback(cb.id, target ? this.stopTurn(target) : 'Nút này đã cũ. Hãy gửi /stop hoặc mở lại /shortcuts.');
         return;
       }
 
       if (action === 'un') {
         if (arg1 === 'ask') {
-          const target = this.resolveTargetSession();
+          const target = this.resolveSessionByPrefix(arg2);
           if (!target) {
-            await this.answerCallback(cb.id, 'Không có phiên đang chạy');
+            await this.answerCallback(cb.id, 'Nút này đã cũ. Hãy gửi /undo hoặc mở lại /shortcuts.');
             return;
           }
           await this.editOrSendMessage(
             messageId,
-            `⏪ Xác nhận hoàn tác 1 bước (Shadow Git <code>/undo</code>) tại:\n<code>${this.escapeHtml(target.workspaceRoot)}</code>?`,
+            `⏪ Xác nhận hoàn tác 1 bước (Shadow Git <code>/undo</code>) tại:\n<code>${escapeHtml(target.workspaceRoot)}</code>?`,
             [
               [
                 { text: '✅ Xác nhận Undo', callback_data: `un:ok:${target.sessionId}` },
@@ -600,7 +654,7 @@ export class TelegramBridgeService {
           try {
             const res = await undoCheckpoint(target.workspaceRoot, this.guard);
             const msg = res.restored
-              ? `✅ Đã hoàn tác Shadow Git thành công${res.restoredLabel ? ` (${this.escapeHtml(res.restoredLabel)})` : ''}.`
+              ? `✅ Đã hoàn tác Shadow Git thành công${res.restoredLabel ? ` (${escapeHtml(res.restoredLabel)})` : ''}.`
               : 'ℹ️ Workspace này chưa có Shadow Git checkpoint để hoàn tác.';
             await this.editOrSendMessage(messageId, msg, [[{ text: '⚙️ Lệnh tắt', callback_data: 'sc:menu' }]]);
             await this.answerCallback(cb.id, res.restored ? 'Đã Undo thành công' : 'Chưa có checkpoint');
@@ -609,7 +663,7 @@ export class TelegramBridgeService {
             const friendly = /NO_CHECKPOINT|not found|chưa có/i.test(detail)
               ? 'Workspace này chưa có Shadow Git checkpoint để hoàn tác.'
               : detail;
-            await this.editOrSendMessage(messageId, `⚠️ Không thể Undo: <code>${this.escapeHtml(friendly)}</code>`, [
+            await this.editOrSendMessage(messageId, `⚠️ Không thể Undo: <code>${escapeHtml(friendly)}</code>`, [
               [{ text: '⚙️ Lệnh tắt', callback_data: 'sc:menu' }],
             ]);
             await this.answerCallback(cb.id, 'Chưa có checkpoint');
@@ -629,18 +683,28 @@ export class TelegramBridgeService {
           await this.answerCallback(cb.id, 'Lệnh tắt không tồn tại hoặc đã tắt');
           return;
         }
+        const session = this.resolveSessionByPrefix(arg2);
         if (shortcut.kind === 'git') {
-          const changed = await this.sendGitResult(shortcut.command, messageId);
-          await this.answerCallback(cb.id, changed ? `Đã chạy ${shortcut.label}` : 'Chưa có thay đổi mới');
-        } else {
-          const sent = this.sendInputToTargetSession(undefined, `${shortcut.command}\r`);
-          await this.answerCallback(cb.id, sent ? `Đã gửi: ${shortcut.label}` : 'Kiểm tra TUI và chọn phiên bằng /tabs');
-          if (sent) {
-            await this.sendTelegramMessage(
-              `💬 Đã chạy lệnh tắt <b>${this.escapeHtml(shortcut.label)}</b> trên <b>${sent.cli.toUpperCase()}</b> (<code>${sent.sessionId.slice(0, 8)}</code>).`
-            ).catch(() => {});
+          const wsRoot = session?.workspaceRoot ?? this.workspaceByKey(arg2);
+          if (!wsRoot) {
+            await this.answerCallback(cb.id, 'Nút này đã cũ. Hãy mở lại /shortcuts.');
+            return;
           }
+          const changed = await this.sendGitResult(shortcut.command, messageId, wsRoot);
+          await this.answerCallback(cb.id, changed ? `Đã chạy ${shortcut.label}` : 'Chưa có thay đổi mới');
+        } else if (!session) {
+          await this.answerCallback(cb.id, 'Phiên của nút này không còn. Hãy mở lại /shortcuts.');
+        } else {
+          // Answer first: saving a checkpoint can outlast the time Telegram allows.
+          await this.answerCallback(cb.id, `Đang gửi: ${shortcut.label}`);
+          await this.submitAndReport(session, shortcut.command, shortcut.label);
         }
+        return;
+      }
+
+      if (action === 'qt') {
+        await this.answerCallback(cb.id, 'Đang đọc hạn mức…');
+        this.reportQuota(true, messageId);
         return;
       }
 
@@ -654,14 +718,21 @@ export class TelegramBridgeService {
     }
 
     const msg = upd.message;
-    if (!msg || !msg.text) return;
+    if (!msg) return;
     if (String(msg.chat?.id ?? '') !== this.config.chatId) return;
+    if (!msg.text) {
+      if (msg.photo || msg.document || msg.voice || msg.audio || msg.video) {
+        await this.sendTelegramMessage('⚠️ Bot chỉ nhận tin chữ. Ảnh, file và tin thoại chưa được gửi tới CLI, kể cả phần chú thích.');
+      }
+      return;
+    }
 
-    const text = msg.text.trim();
+    // Telegram adds the bot's name to commands picked from the menu in a group.
+    const text = msg.text.trim().replace(/^(\/\w+)@\w+/, '$1');
     const lower = text.toLowerCase();
 
     if (lower === '/hide') {
-      await this.sendTelegramMessage('🔽 Đã ẩn bàn phím nhanh. Gõ `/menu` bất cứ lúc nào để mở lại.', {
+      await this.sendTelegramMessage('🔽 Đã ẩn bàn phím nhanh. Gõ /menu bất cứ lúc nào để mở lại.', {
         remove_keyboard: true,
       });
       return;
@@ -673,10 +744,13 @@ export class TelegramBridgeService {
           `• <code>/tabs</code> — Xem, chuyển, mở mới hoặc tắt tab CLI\n` +
           `• <code>/tail</code> — Xem 20 dòng cuối TUI (có nút Làm mới)\n` +
           `• <code>/git</code> — Xem nhanh git status/diff/log (0 token AI)\n` +
-          `• <code>/quota</code> — Xem quota Google Agy &amp; thời gian hồi\n` +
-          `• <code>/shortcuts</code> — Bảng lệnh tắt dự án & dừng Ctrl+C\n` +
+          `• <code>/quota</code> — Hạn mức Claude, Codex, Agy &amp; giờ hồi\n` +
+          `• <code>/stop</code> — Dừng lượt đang chạy của tab đích\n` +
+          `• <code>/shortcuts</code> — Bảng lệnh tắt dự án\n` +
           `• <code>/undo</code> — Hoàn tác 1 bước Shadow Git\n` +
-          `• <code>/use &lt;mã&gt;</code> — Ghim tab CLI đích · <code>/hide</code> — Ẩn bàn phím`,
+          `• <code>/use &lt;mã&gt;</code> — Ghim tab CLI đích · <code>/hide</code> — Ẩn bàn phím\n\n` +
+          `Tin chữ khác được gửi tới tab đích. Lệnh của CLI như <code>/compact</code> cũng gửi thẳng được. ` +
+          `Nếu trùng tên lệnh của bot, dùng <code>/send /status</code>.`,
         this.config.showReplyKeyboard ? this.buildQuickReplyKeyboard() : { remove_keyboard: true }
       );
       return;
@@ -697,20 +771,26 @@ export class TelegramBridgeService {
       return;
     }
 
-    if (lower === '/quota') {
-      await this.sendAgyQuotaReport();
+    if (lower === '/quota' || text === '📊 Hạn mức') {
+      this.reportQuota(false);
+      return;
+    }
+
+    if (lower === '/stop' || text === '⛔ Dừng') {
+      const target = this.resolveTargetSession();
+      await this.sendTelegramMessage(target ? `${this.stopTurn(target)} (${this.describe(target)})` : SUBMIT_ERROR['no-target']);
       return;
     }
 
     if (lower === '/undo') {
       const target = this.resolveTargetSession();
       if (!target) {
-        await this.sendTelegramMessage('⚠️ Hiện không có phiên CLI nào đang chạy.');
+        await this.sendTelegramMessage(SUBMIT_ERROR['no-target']);
         return;
       }
       await this.callTelegram('sendMessage', {
         chat_id: this.config.chatId,
-        text: `⏪ Xác nhận hoàn tác 1 bước (Shadow Git <code>/undo</code>) tại:\n<code>${this.escapeHtml(target.workspaceRoot)}</code>?`,
+        text: `⏪ Xác nhận hoàn tác 1 bước (Shadow Git <code>/undo</code>) tại:\n<code>${escapeHtml(target.workspaceRoot)}</code>?`,
         parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
@@ -734,14 +814,14 @@ export class TelegramBridgeService {
       const matched = this.resolveSessionByPrefix(arg);
       if (!matched) {
         await this.sendTelegramMessage(
-          `⚠️ Không tìm thấy phiên nào khớp với mã <code>${this.escapeHtml(arg)}</code>. Gõ <code>/tabs</code> để xem danh sách.`
+          `⚠️ Không tìm thấy phiên nào khớp với mã <code>${escapeHtml(arg)}</code>. Gõ <code>/tabs</code> để xem danh sách.`
         );
         return;
       }
       this.selectedSessionId = matched.sessionId;
       const proj = path.basename(matched.workspaceRoot) || matched.workspaceRoot;
       await this.sendTelegramMessage(
-        `🎯 Đã chọn đích điều khiển: <b>${matched.cli.toUpperCase()}</b> (${this.escapeHtml(proj)} · <code>${matched.sessionId.slice(0, 8)}</code>)`
+        `🎯 Đã chọn đích điều khiển: <b>${matched.cli.toUpperCase()}</b> (${escapeHtml(proj)} · <code>${matched.sessionId.slice(0, 8)}</code>)`
       );
       return;
     }
@@ -763,19 +843,10 @@ export class TelegramBridgeService {
       return;
     }
 
-    if (
-      lower === 'y' ||
-      lower === 'yes' ||
-      lower === 'n' ||
-      lower === 'no' ||
-      /^[1-9]$/.test(lower) ||
-      text === '✅ Đồng ý' ||
-      text === '❌ Từ chối' ||
-      text === '✅ Đồng ý (y)' ||
-      text === '❌ Từ chối (n)' ||
-      text === '✅ Chọn 1' ||
-      text === '❌ Chọn 2'
-    ) {
+    const shortAnswer = /^(?:y|yes|n|no|[1-9])$/.test(lower);
+    const oldButton = ['✅ Đồng ý', '❌ Từ chối', '✅ Đồng ý (y)', '❌ Từ chối (n)', '✅ Chọn 1', '❌ Chọn 2'].includes(text);
+    // Without a waiting menu, a plain "y" or "2" is an ordinary answer to what the AI asked.
+    if (oldButton || (shortAnswer && (msg.reply_to_message || this.requests.size > 0))) {
       const approve = lower === 'y' || lower === 'yes' || text.startsWith('✅ Đồng ý');
       const numbered = /^[1-9]$/.test(text) || text.includes('Chọn');
       const result = numbered ? 'Hãy chọn số trực tiếp trong TUI.'
@@ -784,39 +855,27 @@ export class TelegramBridgeService {
       return;
     }
 
-    if (lower.startsWith('/send ') || !text.startsWith('/')) {
-      const target = this.resolveTargetSession();
-      if (!target) {
-        await this.sendTelegramMessage('Hãy chọn đúng phiên CLI bằng /tabs trước khi gửi.');
-        return;
-      }
-      const screen = target.visibleScreen();
-      if (screen === null || permissionMenu(screen) || this.requests.has(target.sessionId)) {
-        await this.sendTelegramMessage('Hãy dùng nút trong tin xin quyền hoặc kiểm tra trực tiếp trong TUI.');
-        return;
-      }
-    }
-    if (lower.startsWith('/send ')) {
-      const payload = text.slice('/send '.length);
-      if (payload) {
-        const sent = this.sendInputToTargetSession(undefined, `${payload}\r`);
-        await this.sendTelegramMessage(
-          sent
-            ? `💬 Đã gửi tới <b>${sent.cli.toUpperCase()}</b> (<code>${sent.sessionId.slice(0, 8)}</code>): <code>${this.escapeHtml(payload)}</code>`
-            : '⚠️ Không có phiên CLI nào đang chạy.'
-        );
-      }
+    if (lower === '/send') {
+      await this.sendTelegramMessage('Hãy thêm nội dung, ví dụ <code>/send npm test</code>.');
       return;
     }
-
-    if (!text.startsWith('/')) {
-      const sent = this.sendInputToTargetSession(undefined, `${text}\r`);
-      await this.sendTelegramMessage(
-        sent
-          ? `💬 Đã gửi tới <b>${sent.cli.toUpperCase()}</b> (<code>${sent.sessionId.slice(0, 8)}</code>). Đang chờ AI phản hồi...`
-          : '⚠️ Hiện không có phiên CLI nào đang chạy. Hãy bấm <b>Tabs</b> hoặc gõ <code>/tabs</code> để mở phiên mới.'
-      );
+    const payload = lower.startsWith('/send ') ? text.slice('/send '.length).trim() : text;
+    const target = this.resolveTargetSession();
+    if (!target) {
+      await this.sendTelegramMessage(SUBMIT_ERROR['no-target']);
+      return;
     }
+    await this.submitAndReport(target, payload);
+  }
+
+  private describe(session: { cli: CliId; workspaceRoot: string; sessionId: string }): string {
+    const project = path.basename(session.workspaceRoot) || session.workspaceRoot;
+    return `<b>${session.cli.toUpperCase()}</b> · ${escapeHtml(project)} · <code>${session.sessionId.slice(0, 8)}</code>`;
+  }
+
+  private workspaceByKey(key: string): string | null {
+    const roots = [...loadConfig().recentWorkspaces, ...this.sessions.listSessions().map((s) => s.workspaceRoot)];
+    return roots.find((root) => workspaceKey(root) === key) ?? null;
   }
 
   private async sendTabsMenu(messageId?: number): Promise<void> {
@@ -829,7 +888,9 @@ export class TelegramBridgeService {
         ? ['ℹ️ Hiện chưa có tab CLI nào đang chạy.']
         : shown.map((s) => {
             const isTarget = currentTarget?.sessionId === s.sessionId;
-            return `• <code>${s.sessionId.slice(0, 8)}</code> · <b>${s.cli}</b> · ${this.escapeHtml(path.basename(s.workspaceRoot))}${isTarget ? ' 🎯' : ''}`;
+            const phase = this.turns.get(s.sessionId)?.activity.get().phase;
+            const state = phase && phase !== 'unknown' ? ` · ${activityLabel[phase]}` : '';
+            return `• <code>${s.sessionId.slice(0, 8)}</code> · <b>${s.cli}</b> · ${escapeHtml(path.basename(s.workspaceRoot))}${state}${isTarget ? ' 🎯' : ''}`;
           });
 
     if (active.length > shown.length) {
@@ -857,13 +918,13 @@ export class TelegramBridgeService {
   private async sendNewSessionWorkspaceMenu(messageId?: number): Promise<void> {
     const recent = loadConfig().recentWorkspaces.slice(0, 8);
     if (recent.length === 0) {
-      await this.editOrSendMessage(messageId, '⚠️ Chưa có workspace gần đây trong `config.json`.', [
+      await this.editOrSendMessage(messageId, '⚠️ Chưa có workspace gần đây trong <code>config.json</code>.', [
         [{ text: '↩️ Quay lại', callback_data: 'tabs:0' }],
       ]);
       return;
     }
-    const keyboard = recent.map((ws, idx) => [
-      { text: `📁 ${path.basename(ws) || ws}`, callback_data: `nw:${idx}` },
+    const keyboard = recent.map((ws) => [
+      { text: `📁 ${path.basename(ws) || ws}`, callback_data: `nw:${workspaceKey(ws)}` },
     ]);
     keyboard.push([{ text: '↩️ Quay lại', callback_data: 'tabs:0' }]);
     await this.editOrSendMessage(messageId, '📁 <b>Chọn dự án để mở phiên CLI mới:</b>', keyboard);
@@ -871,31 +932,36 @@ export class TelegramBridgeService {
 
   private async sendShortcutsMenu(messageId?: number): Promise<void> {
     const target = this.resolveTargetSession();
+    const recent = loadConfig().recentWorkspaces[0];
+    // Every button carries the target shown in this message, even if another tab is pinned later.
+    const bound = target ? target.sessionId.slice(0, 8) : recent ? workspaceKey(recent) : '';
     const enabledShortcuts = this.config.shortcuts.filter((s) => s.enabled);
     const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
 
     for (let i = 0; i < enabledShortcuts.length; i += 2) {
       const row = enabledShortcuts.slice(i, i + 2).map((sc) => ({
         text: `${sc.kind === 'git' ? '⚡' : '💬'} ${sc.label}`,
-        callback_data: `sc:${sc.id}`,
+        callback_data: `sc:${sc.id}:${bound}`,
       }));
       keyboard.push(row);
     }
 
-    keyboard.push([
-      { text: '⛔ Dừng lệnh (Ctrl+C)', callback_data: 'sig:int' },
-      { text: '⏪ Undo Shadow Git', callback_data: 'un:ask' },
-    ]);
+    if (target) {
+      keyboard.push([
+        { text: '⛔ Dừng lượt chạy', callback_data: `sig:int:${bound}` },
+        { text: '⏪ Undo Shadow Git', callback_data: `un:ask:${bound}` },
+      ]);
+    }
 
     const targetLabel = target
-      ? `<b>${target.cli.toUpperCase()}</b> (<code>${target.sessionId.slice(0, 8)}</code>)`
-      : '<i>Chưa có phiên đang chạy</i>';
+      ? this.describe(target)
+      : '<i>Chưa chọn phiên</i>';
     await this.editOrSendMessage(messageId, `⚙️ <b>Lệnh tắt dự án</b> · Đích: ${targetLabel}`, keyboard);
   }
 
-  private async sendGitResult(rawCmd: string, messageId?: number): Promise<boolean> {
+  private async sendGitResult(rawCmd: string, messageId?: number, workspaceRoot?: string): Promise<boolean> {
     const target = this.resolveTargetSession();
-    const wsRoot = target?.workspaceRoot || loadConfig().recentWorkspaces[0];
+    const wsRoot = workspaceRoot || target?.workspaceRoot || loadConfig().recentWorkspaces[0];
     if (!wsRoot) {
       await this.editOrSendMessage(messageId, '⚠️ Chưa xác định được thư mục dự án để chạy Git.');
       return true;
@@ -907,18 +973,18 @@ export class TelegramBridgeService {
       const proj = path.basename(wsRoot) || wsRoot;
       return await this.editOrSendMessage(
         messageId,
-        `⚡ <b>${this.escapeHtml(normalized)}</b> · ${this.escapeHtml(proj)}\n<pre>${this.escapeHtml(out)}</pre>`,
+        `⚡ <b>${escapeHtml(normalized)}</b> · ${escapeHtml(proj)}\n<pre>${escapeHtml(out)}</pre>`,
         [
           [
-            { text: 'Status', callback_data: 'g:st' },
-            { text: 'Diff Stat', callback_data: 'g:df' },
-            { text: 'Log 5', callback_data: 'g:lg' },
+            { text: 'Status', callback_data: `g:st:${workspaceKey(wsRoot)}` },
+            { text: 'Diff Stat', callback_data: `g:df:${workspaceKey(wsRoot)}` },
+            { text: 'Log 5', callback_data: `g:lg:${workspaceKey(wsRoot)}` },
           ],
         ]
       );
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      return await this.editOrSendMessage(messageId, `⚠️ Lỗi Git: <code>${this.escapeHtml(detail)}</code>`);
+      return await this.editOrSendMessage(messageId, `⚠️ Lỗi Git: <code>${escapeHtml(detail)}</code>`);
     }
   }
 
@@ -929,23 +995,19 @@ export class TelegramBridgeService {
   ): Promise<boolean> {
     const target = this.resolveTargetSession(preferredSessionId);
     if (!target) {
-      return await this.editOrSendMessage(messageId, '⚠️ Hiện không có phiên CLI nào đang chạy.');
+      return await this.editOrSendMessage(messageId, SUBMIT_ERROR['no-target']);
     }
     const shortId = target.sessionId.slice(0, 8);
-    const rawBuf = this.outputBuffers.get(target.sessionId) ?? '';
-    const lines = rawBuf
-      .split('\n')
-      .map((l) => l.trimEnd())
-      .filter((l) => l.length > 0);
+    const lines = tidyScreen(await target.recentText(Math.max(80, lineCount * 3))).split('\n').filter((l) => l.trim());
     if (lines.length === 0) {
-      return await this.editOrSendMessage(messageId, `ℹ️ Phiên <code>${shortId}</code> chưa có output mới.`, [
+      return await this.editOrSendMessage(messageId, `ℹ️ Phiên <code>${shortId}</code> chưa có nội dung.`, [
         [{ text: '↻ Làm mới', callback_data: `rf:${shortId}` }],
       ]);
     }
     const tailText = lines.slice(-lineCount).join('\n').slice(-3400);
     return await this.editOrSendMessage(
       messageId,
-      `📺 <b>${target.cli.toUpperCase()}</b> (<code>${shortId}</code> · ${lineCount} dòng cuối)\n<pre>${this.escapeHtml(tailText)}</pre>`,
+      `📺 <b>${target.cli.toUpperCase()}</b> (<code>${shortId}</code> · ${lineCount} dòng cuối)\n<pre>${escapeHtml(tailText)}</pre>`,
       [
         [
           { text: '↻ Làm mới', callback_data: `rf:${shortId}` },
@@ -966,21 +1028,74 @@ export class TelegramBridgeService {
     return target && (target.state === 'running' || target.state === 'detached') ? target : null;
   }
 
-  private sendInputToTargetSession(preferredSessionId: string | undefined, text: string): PtySessionInfo | null {
-    const target = this.resolveTargetSession(preferredSessionId);
-    if (!target) return null;
-    if (text !== '\x03') {
-      const screen = target.visibleScreen();
-      if (this.requests.has(target.sessionId) || screen === null || permissionMenu(screen)) return null;
+  /** Esc interrupts Claude and Codex. Ctrl+C would also quit them when nothing is running. */
+  private stopTurn(target: PtySession): string {
+    const esc = target.cli === 'claude' || target.cli === 'codex';
+    return target.writeInput(Buffer.from(esc ? '\x1b' : '\x03'))
+      ? `⛔ Đã gửi ${esc ? 'Esc' : 'Ctrl+C'} để dừng` : 'Phiên không nhận được lệnh dừng';
+  }
+
+  private async submitAndReport(target: PtySession, text: string, label?: string): Promise<void> {
+    const { result, checkpointError } = await this.submitPrompt(target, text);
+    if (result !== 'sent') {
+      await this.sendTelegramMessage(SUBMIT_ERROR[result]);
+      return;
     }
-    if (!target.writeInput(Buffer.from(text, 'utf8'))) return null;
-    this.armReplyWatcher(target.sessionId);
-    return target.info();
+    const what = label ? `Đã gửi lệnh tắt <b>${escapeHtml(label)}</b>` : text.startsWith('/') ? `Đã gửi <code>${escapeHtml(text.slice(0, 200))}</code>` : 'Đã gửi';
+    const note = checkpointError ? '\n⚠️ Chưa lưu được checkpoint, nên /undo sẽ không lùi về trước tin này.' : '';
+    await this.sendTelegramMessage(`💬 ${what} tới ${this.describe(target)}.${note}`);
+  }
+
+  /** Same steps as the web composer: checkpoint, paste, a quiet moment, then one Enter. */
+  private async submitPrompt(target: PtySession, raw: string): Promise<{ result: SubmitResult; checkpointError?: boolean }> {
+    const id = target.sessionId;
+    const alive = () => target.state === 'running' || target.state === 'detached';
+    const menuOpen = () => {
+      const screen = target.visibleScreen();
+      return this.requests.has(id) || (screen !== null && permissionMenu(screen) !== null);
+    };
+    // The screen is unreadable for a moment while output arrives. Never type into an unseen menu.
+    const settled = async () => {
+      for (let i = 0; i < 40 && alive() && target.visibleScreen() === null; i++) await new Promise((r) => setTimeout(r, 25));
+      return target.visibleScreen() !== null;
+    };
+    const text = raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').replace(/\r?\n/g, '\r');
+    if (!text.trim()) return { result: 'failed' };
+    if (this.submitting.has(id)) return { result: 'busy' };
+    this.submitting.add(id);
+    try {
+      if (!(await settled())) return { result: alive() ? 'busy' : 'failed' };
+      if (menuOpen()) return { result: 'menu' };
+      let checkpointError = false;
+      if (!text.startsWith('/')) {
+        try {
+          await createCheckpoint(target.workspaceRoot, this.guard, `Telegram: ${raw}`);
+        } catch (err) {
+          checkpointError = true;
+          logger.warn('Telegram prompt has no checkpoint', { error: err instanceof Error ? err.message : String(err) });
+        }
+        if (!(await settled())) return { result: alive() ? 'busy' : 'failed' };
+        if (menuOpen()) return { result: 'menu' };
+      }
+      if (!alive() || !target.writeInput(Buffer.from(target.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text, 'utf8'))) {
+        return { result: 'failed' };
+      }
+      const revision = target.inputRevision;
+      // Codex reads an Enter that follows pasted text too closely as a new line.
+      const slow = target.cli === 'codex' || target.cli === 'claude';
+      const delay = slow ? 350 + Math.min(650, Math.floor(text.length / 80)) : Math.min(120, 20 + Math.ceil(text.length / 80));
+      await new Promise((r) => setTimeout(r, delay));
+      if (!alive() || !(await settled()) || menuOpen() || target.inputRevision !== revision) return { result: 'uncertain', checkpointError };
+      if (!target.writeInput(Buffer.from('\r'))) return { result: 'uncertain', checkpointError };
+      this.armReplyWatcher(id);
+      return { result: 'sent', checkpointError };
+    } finally {
+      this.submitting.delete(id);
+    }
   }
 
   private armReplyWatcher(sessionId: string): void {
-    this.awaitingReplySessions.add(sessionId);
-    this.pendingReplyChunks.delete(sessionId);
+    if (this.config.autoReplyOnIdle) this.awaitingReplySessions.add(sessionId);
     this.clearIdleReplyTimer(sessionId);
   }
 
@@ -992,25 +1107,78 @@ export class TelegramBridgeService {
     }
   }
 
+  /**
+   * Fallback for CLIs whose screen does not tell when a turn ends. Silence proves nothing while
+   * the screen still says the CLI is working, so that case waits for `finishTurn`.
+   */
   private scheduleIdleReplyFlush(info: PtySessionInfo): void {
     this.clearIdleReplyTimer(info.sessionId);
     const timer = setTimeout(() => {
       this.idleReplyTimers.delete(info.sessionId);
-      if (!this.running || !this.config.autoReplyOnIdle || !this.awaitingReplySessions.has(info.sessionId)) return;
-      const raw = this.pendingReplyChunks.get(info.sessionId) ?? '';
-      this.pendingReplyChunks.delete(info.sessionId);
-      const cleaned = formatTuiResponseChunk(raw);
-      if (cleaned.length < 2) return;
-      this.awaitingReplySessions.delete(info.sessionId);
-      const clipped = cleaned.length > 3400 ? `...\n${cleaned.slice(-3400)}` : cleaned;
-      void this.sendTelegramMessage(
-        `🤖 <b>${info.cli.toUpperCase()}</b> (<code>${info.sessionId.slice(0, 8)}</code>) phản hồi:\n<pre>${this.escapeHtml(clipped)}</pre>`
-      ).catch((err) => {
-        this.lastError = err instanceof Error ? err.message : String(err);
-      });
-    }, 3500);
+      const phase = this.turns.get(info.sessionId)?.activity.get().phase;
+      if (phase === 'running' || phase === 'permission' || this.requests.has(info.sessionId)) return;
+      if (!this.running || !this.awaitingReplySessions.has(info.sessionId)) return;
+      this.report(this.sendTurnResult(info, `🤖 ${this.describe(info)} phản hồi:`));
+    }, IDLE_REPLY_MS);
     timer.unref?.();
     this.idleReplyTimers.set(info.sessionId, timer);
+  }
+
+  private report(task: Promise<unknown>): void {
+    void task.catch((err) => {
+      this.lastError = err instanceof Error ? err.message : String(err);
+    });
+  }
+
+  private forgetTurn(id: string): void {
+    const turn = this.turns.get(id);
+    clearTimeout(turn?.poll);
+    clearTimeout(turn?.settle);
+    this.turns.delete(id);
+  }
+
+  /** Reads the screen at a steady pace: spinners redraw all the time, so waiting for silence would miss the turn. */
+  private scheduleTurnCheck(info: PtySessionInfo): void {
+    const turn: Turn = this.turns.get(info.sessionId) ?? { activity: new TerminalActivity() };
+    this.turns.set(info.sessionId, turn);
+    if (turn.poll) return;
+    const { activity } = turn;
+    turn.poll = setTimeout(() => {
+      turn.poll = undefined;
+      const screen = this.sessions.getSession(info.sessionId)?.visibleScreen();
+      if (screen === undefined) return;
+      if (screen === null) return this.scheduleTurnCheck(info);
+      const before = activity.get().phase;
+      activity.observe(screen, permissionMenu(screen) !== null);
+      const { phase, start, end } = activity.get();
+      if (phase === before) return;
+      clearTimeout(turn.settle);
+      if (phase !== 'done' && phase !== 'error') return;
+      turn.settle = setTimeout(() => this.report(this.finishTurn(info, phase === 'error', start ? end - start : 0)), TURN_SETTLE_MS);
+      turn.settle.unref();
+    }, ACTIVITY_POLL_MS);
+    turn.poll.unref();
+  }
+
+  private async finishTurn(info: PtySessionInfo, failed: boolean, tookMs: number): Promise<void> {
+    if (!this.running) return;
+    const asked = this.awaitingReplySessions.has(info.sessionId);
+    if (!asked && (!this.config.notifyOnTurnDone || tookMs < MIN_NOTIFY_TURN_MS)) return;
+    const took = tookMs >= 1000 ? ` sau ${formatDuration(tookMs)}` : '';
+    await this.sendTurnResult(info, `${failed ? '⚠️' : '✅'} ${this.describe(info)} ${failed ? 'dừng vì lỗi' : 'đã xong'}${took}`);
+  }
+
+  private async sendTurnResult(info: PtySessionInfo, title: string): Promise<void> {
+    this.awaitingReplySessions.delete(info.sessionId);
+    this.clearIdleReplyTimer(info.sessionId);
+    const session = this.sessions.getSession(info.sessionId);
+    if (!session) return;
+    const reply = lastReply(await session.recentText(400));
+    const clipped = reply.length > 3400 ? `...\n${reply.slice(-3400)}` : reply;
+    const shortId = info.sessionId.slice(0, 8);
+    await this.sendTelegramMessage(`${title}${clipped ? `\n<pre>${escapeHtml(clipped)}</pre>` : ''}`, {
+      inline_keyboard: [[{ text: '🎯 Chọn tab này', callback_data: `u:${shortId}` }, { text: '📺 Log', callback_data: `t:${shortId}` }]],
+    });
   }
 
   private schedulePermission(info: PtySessionInfo): void {
@@ -1031,7 +1199,7 @@ export class TelegramBridgeService {
     const screen = session.visibleScreen();
     if (screen === null) return this.schedulePermission(info);
     const current = this.requests.get(id);
-    if (current?.screen === screen) return;
+    if (current && menuIdentity(current.screen) === menuIdentity(screen)) return;
     this.requests.delete(id);
     const menu = permissionMenu(screen);
     if (!menu) return;
@@ -1042,14 +1210,13 @@ export class TelegramBridgeService {
     };
     this.requests.set(id, request);
     this.clearIdleReplyTimer(id);
-    this.pendingReplyChunks.delete(id);
     const project = path.basename(info.workspaceRoot) || info.workspaceRoot;
-    const text = `🔐 <b>${info.cli.toUpperCase()} đang xin quyền</b> (${this.escapeHtml(project)})\n` +
-      `<pre>${this.escapeHtml(screen.slice(-500))}</pre>`;
+    const text = `🔐 <b>${info.cli.toUpperCase()} đang xin quyền</b> (${escapeHtml(project)})\n` +
+      `<pre>${escapeHtml(screen.slice(-500))}</pre>`;
     try {
       if (menu.kind === 'unknown') {
         // Do not forward the contents of an unrecognized menu.
-        await this.sendTelegramMessage(`⚠️ ${this.escapeHtml(project)} · Chưa rõ lựa chọn. Hãy kiểm tra trực tiếp trong TUI.`);
+        await this.sendTelegramMessage(`⚠️ ${escapeHtml(project)} · Chưa rõ lựa chọn. Hãy kiểm tra trực tiếp trong TUI.`);
         return;
       }
       const sent = await this.callTelegram<{ message_id: number }>('sendMessage', {
@@ -1075,7 +1242,9 @@ export class TelegramBridgeService {
     if (request.consumed || (token !== undefined && request.token !== token)) return stale;
     const session = this.sessions.getSession(id);
     if (!session || !['running', 'detached'].includes(session.state) ||
-        session.inputRevision !== request.revision || session.visibleScreen() !== request.screen) return stale;
+        session.inputRevision !== request.revision) return stale;
+    const screen = session.visibleScreen();
+    if (screen === null || menuIdentity(screen) !== menuIdentity(request.screen)) return stale;
     const menu = permissionMenu(request.screen);
     const key = approve ? menu?.approve : menu?.deny;
     if (!key) return stale;
@@ -1089,65 +1258,52 @@ export class TelegramBridgeService {
     return {
       keyboard: [
         [{ text: '🟢 Tabs' }, { text: '📺 Log (/tail)' }, { text: '⚡ Git Status' }],
-        [{ text: '✅ Đồng ý' }, { text: '❌ Từ chối' }, { text: '⚙️ Lệnh tắt' }],
+        [{ text: '⛔ Dừng' }, { text: '📊 Hạn mức' }, { text: '⚙️ Lệnh tắt' }],
       ],
       resize_keyboard: true,
       is_persistent: true,
     };
   }
 
-  private async sendAgyQuotaReport(): Promise<void> {
-    const status = await getAgyAccountStatus(false);
-    if (status.accountState === 'not_installed') {
-      await this.sendTelegramMessage('⚠️ <b>Agy CLI</b> chưa được cài đặt trên máy chủ.');
-      return;
-    }
-    if (status.accountState === 'logged_out') {
-      await this.sendTelegramMessage('⚠️ <b>Agy CLI</b> chưa đăng nhập Google. Hãy mở Agy trên desktop để đăng nhập.');
-      return;
-    }
-    if (status.accountState === 'unavailable') {
-      const err = status.error ? `\n<code>${this.escapeHtml(status.error)}</code>` : '';
-      await this.sendTelegramMessage(`⚠️ Không thể đọc quota Agy lúc này.${err}`);
-      return;
-    }
-    if (status.quotas.length === 0) {
-      const accLine = status.accountEmail ? ` (<code>${this.escapeHtml(status.accountEmail)}</code>)` : '';
-      await this.sendTelegramMessage(`ℹ️ Đã đăng nhập Agy${accLine} nhưng chưa có dữ liệu quota.`);
-      return;
-    }
-    const formatReset = (resetAt: string | null, resetState: string): string => {
-      if (resetState === 'full') return 'Đầy 100% · Chưa bắt đầu chu kỳ';
-      if (resetState === 'ready') return 'Đã tới giờ hồi · Bấm Làm mới';
-      if (resetState === 'unknown' || !resetAt) return 'Không rõ';
-      const ms = Date.parse(resetAt) - Date.now();
-      if (!Number.isFinite(ms) || ms <= 0) return 'Đã tới giờ hồi · Bấm Làm mới';
-      const mins = Math.floor(ms / 60000);
-      const days = Math.floor(mins / 1440);
-      const hrs = Math.floor((mins % 1440) / 60);
-      const remMins = mins % 60;
-      const d = new Date(resetAt);
-      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
-      if (days > 0) return `Hồi sau: ${days}n ${hrs}g (${hhmm})`;
-      if (hrs > 0) return `Hồi sau: ${hrs}g ${remMins}p (${hhmm})`;
-      return `Hồi sau: ${remMins}p (${hhmm})`;
-    };
+  /** Runs beside the message loop: asking three CLIs can take a while and must not hold up /stop. */
+  private reportQuota(refresh: boolean, messageId?: number): void {
+    this.report(this.sendQuotaReport(refresh, messageId));
+  }
+
+  private async sendQuotaReport(refresh: boolean, messageId?: number): Promise<void> {
+    const failed = (name: string) => () => `<b>${name}</b>: không đọc được lúc này`;
+    const claude = resolveClaudeEntry();
+    const parts = await Promise.all([
+      claude
+        ? getClaudeAccount(claude.mode === 'exe' ? claude.targetPath : null, refresh)
+            .then((view) => formatCliQuota('Claude', view)).catch(failed('Claude'))
+        : '<b>Claude</b>: chưa cài đặt',
+      getCodexAccount(refresh)
+        .then((view) => formatCliQuota('Codex', { ...view, accounts: listEarlierAccounts('codex', view.plan) }))
+        .catch(failed('Codex')),
+      this.agyQuotaText(refresh).catch(failed('Agy')),
+    ]);
+    await this.editOrSendMessage(messageId, `📊 <b>Hạn mức</b>\n\n${parts.join('\n\n')}`, [
+      [{ text: '↻ Làm mới', callback_data: 'qt' }],
+    ]);
+  }
+
+  private async agyQuotaText(refresh: boolean): Promise<string> {
+    const status = await getAgyAccountStatus(refresh);
+    if (status.accountState === 'not_installed') return '<b>Agy</b>: chưa cài đặt';
+    if (status.accountState === 'logged_out') return '<b>Agy</b>: chưa đăng nhập';
+    if (status.accountState === 'unavailable') return '<b>Agy</b>: không đọc được lúc này';
     const lines = status.quotas.map((q) => {
-      const delta = typeof q.deltaPoints === 'number' && q.deltaPoints !== 0
-        ? ` (${q.deltaPoints > 0 ? `+${q.deltaPoints}` : q.deltaPoints}%)`
-        : '';
-      return `• <b>${this.escapeHtml(q.label)}</b>: <code>${q.remainingPct}%</code>${delta} — ${this.escapeHtml(formatReset(q.resetAt, q.resetState))}`;
+      const reset = q.resetState === 'full' ? 'chưa bắt đầu chu kỳ'
+        : q.resetState === 'ready' ? 'đã tới giờ hồi'
+        : q.resetAt && q.resetState !== 'unknown' ? formatReset(q.resetAt) : 'chưa rõ giờ hồi';
+      return `• ${escapeHtml(q.label)}: còn <code>${q.remainingPct}%</code>, ${reset}`;
     });
-    const cacheNote = status.fromCache ? ' (cache 60s)' : '';
-    const emailLine = status.accountEmail
-      ? `👤 Tài khoản: <code>${this.escapeHtml(status.accountEmail)}</code>\n`
-      : '';
-    await this.sendTelegramMessage(
-      `📊 <b>Google Agy Quota</b>${cacheNote}\n` +
-        emailLine +
-        lines.join('\n') +
-        `\nCredits G1: <code>${status.useG1Credits ? 'Bật' : 'Tắt'}</code>`
-    );
+    return [
+      `<b>Agy</b>${status.accountEmail ? ` · ${escapeHtml(status.accountEmail)}` : ''}`,
+      ...(lines.length ? lines : ['• Chưa có số liệu hạn mức']),
+      `• Credits G1: ${status.useG1Credits ? 'bật' : 'tắt'}`,
+    ].join('\n');
   }
 
   private async registerBotCommands(): Promise<void> {
@@ -1156,8 +1312,9 @@ export class TelegramBridgeService {
         { command: 'tabs', description: 'Xem, chuyển, mở mới hoặc tắt tab CLI' },
         { command: 'tail', description: 'Xem 20 dòng cuối màn hình TUI' },
         { command: 'git', description: 'Xem nhanh git status/diff/log (0 token)' },
-        { command: 'quota', description: 'Xem quota Google Agy & thời gian hồi' },
-        { command: 'shortcuts', description: 'Bảng lệnh tắt dự án & Ctrl+C' },
+        { command: 'quota', description: 'Hạn mức Claude, Codex, Agy & giờ hồi' },
+        { command: 'stop', description: 'Dừng lượt đang chạy của tab đích' },
+        { command: 'shortcuts', description: 'Bảng lệnh tắt dự án' },
         { command: 'undo', description: 'Hoàn tác 1 bước qua Shadow Git' },
         { command: 'menu', description: 'Hiện thanh bàn phím nhanh 2 hàng' },
         { command: 'hide', description: 'Ẩn thanh bàn phím nhanh' },
@@ -1215,20 +1372,18 @@ export class TelegramBridgeService {
 
   private async callTelegram<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const url = `https://api.telegram.org/bot${this.config.botToken}/${method}`;
+    // Longer than the 20 s long poll. Without a limit a dropped connection could hang the bot.
+    const timeout = AbortSignal.timeout(30_000);
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const data = (await res.json()) as { ok: boolean; result?: T; description?: string };
     if (!res.ok || !data.ok) {
       throw new Error(data.description || `TELEGRAM_HTTP_${res.status}`);
     }
     return data.result as T;
-  }
-
-  private escapeHtml(str: string): string {
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 }

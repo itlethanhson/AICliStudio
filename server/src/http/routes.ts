@@ -2180,6 +2180,7 @@ export function createApiRouter(deps: {
       chatId?: string;
       notifyOnPermission?: boolean;
       notifyOnComplete?: boolean;
+      notifyOnTurnDone?: boolean;
       autoReplyOnIdle?: boolean;
       showReplyKeyboard?: boolean;
       shortcuts?: TelegramShortcutItem[];
