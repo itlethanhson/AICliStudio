@@ -442,6 +442,13 @@ export interface AgyConversationItem {
   workspacePaths?: string[];
 }
 
+export interface ClaudeConversationItem {
+  id: string;
+  title: string;
+  size: string;
+  modified: string;
+}
+
 export interface TrashedConversationItem {
   id: string;
   title: string;
@@ -713,6 +720,10 @@ export const api = {
     }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
+  listClaudeConversations: (workspace: string) =>
+    apiFetch<{ conversations: ClaudeConversationItem[] }>(
+      `/api/cli/claude/conversations?workspace=${encodeURIComponent(workspace)}`
+    ),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
     const params = new URLSearchParams();
     if (options?.workspace) params.set('workspace', options.workspace);

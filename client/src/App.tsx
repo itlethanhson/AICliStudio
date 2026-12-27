@@ -2,7 +2,7 @@ import { TabActivity } from './components/TabActivity';
 import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type ClaudeConversationItem, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliQuotaPill } from './components/CliUsagePanel';
@@ -205,6 +205,7 @@ export function App() {
   const viewMode = activeTab.viewMode;
   const structuredCards = activeTab.structuredCards;
   const agyConversationId = activeTab.agyConversationId;
+  const claudeConversationId = activeTab.claudeConversationId;
 
   const updateTab = useCallback(
     (tabId: string, updater: Partial<WorkspaceTab> | ((prev: WorkspaceTab) => WorkspaceTab)) => {
@@ -233,7 +234,13 @@ export function App() {
     [activeTab.id, updateTab]
   );
   const setWorkspacePath = useCallback(
-    (nextPath: string) => updateTab(activeTab.id, { workspacePath: nextPath }),
+    (nextPath: string) =>
+      updateTab(activeTab.id, (prev) =>
+        prev.workspacePath === nextPath
+          ? prev
+          : // Claude can only resume a chat from the folder it was started in
+            { ...prev, workspacePath: nextPath, claudeConversationId: '' }
+      ),
     [activeTab.id, updateTab]
   );
   const setSession = useCallback(
@@ -405,6 +412,7 @@ export function App() {
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
   const lastAgyRefreshRef = useRef<number>(0);
   const [agyConversations, setAgyConversations] = useState<AgyConversationItem[]>([]);
+  const [claudeConversations, setClaudeConversations] = useState<Record<string, ClaudeConversationItem[]>>({});
   const [filterConvByWorkspace, setFilterConvByWorkspace] = useState(true);
   const [cliModels, setCliModels] = useState<{ codex: string; claude: string }>({ codex: '', claude: '' });
 
@@ -768,7 +776,7 @@ export function App() {
       return;
     }
     setBannerMsg(null);
-    const activeConv = skipHandoff ? '' : agyConversationId;
+    const activeConv = skipHandoff ? '' : selectedCli === 'claude' ? claudeConversationId : agyConversationId;
 
     setTakenOver(false);
     setStructuredCards([]);
@@ -780,7 +788,7 @@ export function App() {
         model: activeModel || undefined,
         permissionMode,
         reasoningEffort,
-        conversationId: selectedCli === 'agy' && activeConv ? activeConv : undefined,
+        conversationId: (selectedCli === 'agy' || selectedCli === 'claude') && activeConv ? activeConv : undefined,
         tunnelId: activeTab.tunnelId || undefined,
       });
       setSession(res.session);
@@ -1080,7 +1088,9 @@ export function App() {
       ? ''
       : overrideConversationId !== undefined
         ? overrideConversationId
-        : agyConversationId;
+        : targetCli === 'claude'
+          ? claudeConversationId
+          : agyConversationId;
     if (missingTunnel(activeTab)) {
       setShowTunnelModal(true);
       return;
@@ -1103,7 +1113,7 @@ export function App() {
         model: targetModel || undefined,
         permissionMode: targetPerm,
         reasoningEffort,
-        conversationId: targetCli === 'agy' && targetConv ? targetConv : undefined,
+        conversationId: (targetCli === 'agy' || targetCli === 'claude') && targetConv ? targetConv : undefined,
         tunnelId: activeTab.tunnelId || undefined,
       });
       setSession(res.session);
@@ -1122,6 +1132,46 @@ export function App() {
     if (isSessionActive && selectedCli === 'agy') {
       void handleRestart(nextConvId);
     }
+  };
+
+  const handleClaudeConversationChange = (tab: WorkspaceTab, nextConvId: string) => {
+    setActiveTabId(tab.id);
+    updateTab(tab.id, { claudeConversationId: nextConvId });
+    if (tab.id === activeTab.id && session && sessionState !== 'exited') {
+      void handleRestart(nextConvId);
+    }
+  };
+
+  const renderClaudeConversationSelect = (tab: WorkspaceTab, label: string) => {
+    const items = claudeConversations[tab.workspacePath] ?? [];
+    const selected = tab.claudeConversationId;
+    return (
+      <PillSelect
+        icon={<FileTextIcon size={12} />}
+        label={label}
+        value={selected}
+        options={[
+          { value: '', label: 'Phiên mới' },
+          // The list may still be loading right after a page reload
+          ...(selected && !items.some((c) => c.id === selected)
+            ? [{ value: selected, label: `[Claude] ${selected.slice(0, 8)}` }]
+            : []),
+          ...items.map((c) => ({
+            value: c.id,
+            label: `[Claude] ${c.title}`,
+            group: 'Phiên Claude của workspace',
+            description: `${c.size} · ${c.modified}`,
+          })),
+        ]}
+        disabled={restarting}
+        variant="ghost"
+        searchable
+        searchPlaceholder="Tìm phiên Claude..."
+        title="Chọn phiên Claude đã lưu của workspace này để mở lại"
+        onOpen={() => refreshClaudeConversations(tab.workspacePath)}
+        onChange={(next) => handleClaudeConversationChange(tab, next)}
+      />
+    );
   };
 
   const handleOpenConvRename = (id: string) => {
@@ -1480,6 +1530,34 @@ export function App() {
     };
   }, [tokenReady, cliStatus?.agy?.available, workspacePath, filterConvByWorkspace]);
 
+  const refreshClaudeConversations = useCallback(
+    (workspace: string) => {
+      if (!tokenReady || !workspace) return;
+      api
+        .listClaudeConversations(workspace)
+        .then(({ conversations }) => {
+          setClaudeConversations((prev) => ({ ...prev, [workspace]: conversations }));
+          // Forget chats that were deleted, otherwise `claude --resume` exits with an error
+          const ids = new Set(conversations.map((c) => c.id));
+          setTabs((prev) =>
+            prev.some((t) => t.workspacePath === workspace && t.claudeConversationId && !ids.has(t.claudeConversationId))
+              ? prev.map((t) =>
+                  t.workspacePath === workspace && t.claudeConversationId && !ids.has(t.claudeConversationId)
+                    ? { ...t, claudeConversationId: '' }
+                    : t
+                )
+              : prev
+          );
+        })
+        .catch(() => {});
+    },
+    [tokenReady]
+  );
+
+  useEffect(() => {
+    if (selectedCli === 'claude') refreshClaudeConversations(workspacePath);
+  }, [selectedCli, workspacePath, sessionState, refreshClaudeConversations]);
+
   useEffect(() => {
     refreshTrashedConvs();
   }, [refreshTrashedConvs]);
@@ -1755,7 +1833,13 @@ export function App() {
         <div className="topbar-right">
           {isSessionActive && (
             <>
-              {cliStatus?.agy?.available && (
+              {selectedCli === 'claude' && (
+                <>
+                  {renderClaudeConversationSelect(activeTab, 'Chat')}
+                  <span className="divider-v" />
+                </>
+              )}
+              {selectedCli !== 'claude' && cliStatus?.agy?.available && (
                 <>
                   <PillSelect
                     icon={<FileTextIcon size={12} />}
@@ -2319,6 +2403,8 @@ export function App() {
                         <div className="launch-config-grid">
                           <div className="launch-config-item full">
                             <div className="launch-conv-row">
+                              {tab.cli === 'claude' ? renderClaudeConversationSelect(tab, 'Phiên chat') : (
+                              <>
                               <PillSelect
                                 icon={<FileTextIcon size={12} />}
                                 label="Phiên chat"
@@ -2435,6 +2521,8 @@ export function App() {
                                     </>
                                   )}
                                 </div>
+                              )}
+                              </>
                               )}
                             </div>
                           </div>

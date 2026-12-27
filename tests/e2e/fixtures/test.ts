@@ -32,11 +32,19 @@ export const test = base.extend<{ studio: Studio; app: Page }>({
         }
       };
     });
-    await page.goto(studio.url);
+    await untilRestored(page, () => page.goto(studio.url));
     await expect(page.locator('.topbar')).toBeVisible();
     await use(page);
   },
 });
+
+/**
+ * Loads the page and waits until the saved tabs are back. Restoring replaces every tab, so a CLI or
+ * workspace picked before that is lost. The page asks for the Telegram status in that same step.
+ */
+export async function untilRestored(page: Page, load: () => Promise<unknown>): Promise<void> {
+  await Promise.all([page.waitForResponse('**/api/telegram/status'), load()]);
+}
 
 /** The panel of the tab that is currently shown (works in single and split view). */
 export function visiblePanel(page: Page): Locator {

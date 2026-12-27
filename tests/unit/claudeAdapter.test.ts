@@ -29,6 +29,14 @@ describe('ClaudeAdapter scrollback', () => {
     expect(launch.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN).toBe('1');
   });
 
+  it('resumes the chosen chat', () => {
+    const id = '271140ee-8b19-4ed9-bb4a-35fce4d34e23';
+    const build = (resume?: { kind: 'id'; id: string }) =>
+      new ClaudeAdapter(DEFAULT_CONFIG).buildPtyLaunchConfig({ cwd: appData, resume }).args;
+    expect(build({ kind: 'id', id }).slice(0, 2)).toEqual(['--resume', id]);
+    expect(build()).not.toContain('--resume');
+  });
+
   it('respects an explicit user override', () => {
     vi.stubEnv('CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN', '0');
     const launch = new ClaudeAdapter(DEFAULT_CONFIG).buildPtyLaunchConfig({ cwd: appData });

@@ -22,6 +22,12 @@ describe('workspace tabs tunnel', () => {
     expect(restoreTabsState([], 'codex', '').tabs.map((t) => t.tunnelId)).toEqual(['cn-1', '']);
   });
 
+  it('restores the Claude chat chosen for each tab', () => {
+    const a = createEmptyTab('claude', 'D:/p', { claudeConversationId: 'c1' });
+    saveTabsState([a, createEmptyTab('claude', 'D:/p')], a.id, null);
+    expect(restoreTabsState([], 'codex', '').tabs.map((t) => t.claudeConversationId)).toEqual(['c1', '']);
+  });
+
   it('trusts the tunnel a running session really uses', () => {
     const a = createEmptyTab('claude', 'D:/p', { tunnelId: 'old', session: live('s1'), sessionState: 'running' });
     saveTabsState([a], a.id, null);

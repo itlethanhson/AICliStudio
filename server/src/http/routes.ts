@@ -13,6 +13,7 @@ import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
+import { listClaudeConversations } from '../services/claudeConversationService.js';
 import { getClaudeQuota, getClaudeUsage } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
@@ -403,6 +404,21 @@ export function createApiRouter(deps: {
 
   router.get('/cli/claude/quota', (_req, res) => {
     res.json({ quota: getClaudeQuota() });
+  });
+
+  router.get('/cli/claude/conversations', async (req, res, next) => {
+    const validation = deps.guard.validateWorkspaceRoot(
+      typeof req.query.workspace === 'string' ? req.query.workspace.trim() : ''
+    );
+    if (!validation.ok) {
+      res.status(403).json({ error: validation.reason });
+      return;
+    }
+    try {
+      res.json({ conversations: await listClaudeConversations(validation.realPath) });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/cli/claude/usage', async (req, res) => {
@@ -1039,7 +1055,7 @@ export function createApiRouter(deps: {
       res.status(400).json({ error: 'INVALID_CONVERSATION_ID' });
       return;
     }
-    const resume = cli === 'agy' && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
+    const resume = (cli === 'agy' || cli === 'claude') && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
     const tunnelId = typeof body.tunnelId === 'string' && body.tunnelId.trim() ? body.tunnelId.trim() : undefined;
 
     let activeTunnel: ActiveSessionTunnel | null = null;

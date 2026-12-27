@@ -1141,6 +1141,7 @@ input[type="color"]::-moz-color-swatch {
   background: var(--bg-elevated);
   color: var(--text-muted);
   font-weight: 400;
+  white-space: nowrap;
 }
 
 .statusbar-pill.warn {
@@ -2049,6 +2050,14 @@ input[type="color"]::-moz-color-swatch {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.composer-config-row .pill-trigger.ghost {
+  max-width: 280px;
+}
+
+.composer-config-row .pill-value {
+  max-width: 200px;
 }
 
 .composer-config-label {

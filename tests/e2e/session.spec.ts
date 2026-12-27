@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
-  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test,
+  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test, untilRestored,
 } from './fixtures/test.js';
 import type { Studio } from './fixtures/studio.js';
 
@@ -46,6 +48,38 @@ test.describe('sessions', () => {
     await expect(tabs(app).nth(0)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.a)));
     await expect(tabs(app).nth(1)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.b)));
     await expect(tabs(app).nth(3)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.b)));
+  });
+
+  test('a Claude tab lists the saved chats of its workspace and resumes the chosen one', async ({ app, studio }) => {
+    const id = '271140ee-8b19-4ed9-bb4a-35fce4d34e23';
+    const dir = path.join(studio.home, '.claude', 'projects', studio.workspaces.a.replace(/[^a-zA-Z0-9]/g, '-'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'ai-title', aiTitle: 'Phiên đã lưu' }));
+    // The real Claude must never start here: only record what the page asks for.
+    const requests: Array<{ cli: string; conversationId?: string }> = [];
+    await app.route('**/api/sessions', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ status: 500, json: { error: 'blocked by test' } });
+    });
+    await app.route('**/api/cli/status*', async (route) => {
+      const body = await (await route.fetch()).json();
+      await route.fulfill({ json: { ...body, claude: { available: true, version: 'test' } } });
+    });
+    await untilRestored(app, () => app.reload());
+
+    const picker = app.getByTitle('Chọn phiên Claude đã lưu của workspace này để mở lại').last();
+    await app.getByRole('button', { name: /^CLI:/ }).last().click();
+    await app.getByRole('menuitemradio', { name: /Claude/ }).first().click();
+    await picker.click();
+    await app.getByRole('menuitemradio', { name: /Phiên đã lưu/ }).click();
+    await expect(picker).toContainText('Phiên đã lưu');
+    await app.getByRole('button', { name: /^Start Claude/ }).last().click();
+    await expect.poll(() => requests).toMatchObject([{ cli: 'claude', conversationId: id }]);
+
+    // A chat belongs to its folder, so another workspace starts clean.
+    await chooseWorkspace(app, studio.workspaces.b);
+    await expect(picker).toContainText('Phiên mới');
   });
 
   test('split view shows two live terminals and routes input to the focused one', async ({ app, studio }) => {

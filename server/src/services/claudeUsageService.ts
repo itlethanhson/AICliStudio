@@ -16,7 +16,7 @@ function dataDir(): string {
   return process.env.AICLI_DATA_DIR || path.join(os.homedir(), '.aiclistudio');
 }
 
-function claudeConfigDir(): string {
+export function claudeConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 

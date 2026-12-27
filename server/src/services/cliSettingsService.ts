@@ -1189,12 +1189,12 @@ export async function listAgyModels(forceRefresh = false): Promise<AgyModelItem[
   return agyModelsInflight;
 }
 
-function formatBytesShort(bytes: number): string {
+export function formatBytesShort(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function formatDateMinute(d: Date): string {
+export function formatDateMinute(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
