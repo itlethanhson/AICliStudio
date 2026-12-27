@@ -1077,10 +1077,6 @@ export function createApiRouter(deps: {
     } catch (err) {
       releaseTunnel();
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg === 'MAX_SESSIONS_REACHED') {
-        res.status(409).json({ error: 'MAX_SESSIONS_REACHED' });
-        return;
-      }
       res.status(500).json({ error: msg });
     }
   });

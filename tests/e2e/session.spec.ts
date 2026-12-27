@@ -4,7 +4,7 @@ import {
 import type { Studio } from './fixtures/studio.js';
 
 test.describe('sessions', () => {
-  test('four tabs keep their own workspace and tunnel, a fifth running tab is refused', async ({ app, studio }) => {
+  test('tabs keep their own workspace and tunnel, and more than four can run', async ({ app, studio }) => {
     await studio.api('POST', '/tunnels', { name: 'Proxy thử', kind: 'proxy', proxyUrl: 'http://127.0.0.1:9' });
     await app.reload();
 
@@ -30,13 +30,17 @@ test.describe('sessions', () => {
     ]);
     expect(launched.map((e) => e.env?.HTTP_PROXY ?? '')).toEqual(['http://127.0.0.1:9', '', '', '']);
 
-    // Tab 5 must not spawn another PTY.
-    await newTab(app);
-    await app.getByRole('button', { name: 'Start Fake CLI' }).last().click();
-    await app.waitForTimeout(1500);
-    expect(starts(studio)).toHaveLength(4);
-    expect(await activeSessionCount(studio)).toBe(4);
-    await expect(app.getByRole('button', { name: 'Start Fake CLI' }).last()).toBeVisible();
+    // Past the old limits: more than 4 PTYs and more than 8 WebSockets.
+    for (let count = 5; count <= 10; count++) {
+      await newTab(app);
+      await startCli(app, studio);
+      expect(await activeSessionCount(studio)).toBe(count);
+    }
+    const live = await studio.api('GET', '/sessions') as { sessions: Array<{ state: string }> };
+    expect(live.sessions.map((s) => s.state)).toEqual(Array(10).fill('running'));
+    await expect(tabs(app).nth(9)).toBeInViewport();
+    await sendPrompt(app, 'tab thứ mười');
+    await expect.poll(() => studio.submits()).toEqual(['tab thứ mười']);
 
     // Every tab still points at its own workspace.
     await expect(tabs(app).nth(0)).toHaveAttribute('title', new RegExp(escape(studio.workspaces.a)));

@@ -40,7 +40,7 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     port = (server.address() as { port: number }).port;
     auth = new AuthService(port, 'integration-token');
-    sessions = new PtySessionManager(fixture.registry, 2);
+    sessions = new PtySessionManager(fixture.registry);
 
     const mockAdapter: PtyCliAdapter = {
       id: 'codex',
@@ -55,7 +55,7 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
       }),
     };
     sessions.registerAdapter(mockAdapter);
-    gateway = new WsGateway(server, auth, sessions, 4);
+    gateway = new WsGateway(server, auth, sessions);
   });
 
   afterAll(async () => {
@@ -309,7 +309,7 @@ describe('WsGateway & PtySessionManager Lifecycle', () => {
 it('handles a fast exit, an immediate double close and four PTYs with children at shutdown', async () => {
   const fixture = temporaryRegistry();
   const { registry } = fixture;
-  const manager = new PtySessionManager(registry, 4);
+  const manager = new PtySessionManager(registry);
   const children = new Set<number>();
   const output = new Map<string, string>();
   const stopListening = manager.onSessionData((info, data) => {

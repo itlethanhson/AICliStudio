@@ -41,7 +41,7 @@ async function startServer(): Promise<void> {
   const viteDev = process.argv.includes('--vite-dev');
   const auth = new AuthService(config.port, undefined, viteDev);
   const guard = new WorkspaceGuard(config.allowedRoots);
-  const sessions = new PtySessionManager(registry, 4);
+  const sessions = new PtySessionManager(registry);
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
@@ -54,7 +54,7 @@ async function startServer(): Promise<void> {
 
   const app = express();
   const server = http.createServer(app);
-  const wsGateway = new WsGateway(server, auth, sessions, config.maxConcurrentWs);
+  const wsGateway = new WsGateway(server, auth, sessions);
 
   let shuttingDown = false;
   const shutdown = (reason: string) => {

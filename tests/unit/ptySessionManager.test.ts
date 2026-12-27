@@ -14,7 +14,7 @@ vi.mock('../../server/src/pty/windowsSpawn.js', () => ({
 function fixture() {
   vi.useFakeTimers();
   const registry = { register: vi.fn(), unregister: vi.fn() };
-  const manager = new PtySessionManager(registry as unknown as ProcessRegistry, 4);
+  const manager = new PtySessionManager(registry as unknown as ProcessRegistry);
   const launch = vi.fn(() => ({}));
   manager.registerAdapter({ id: 'codex', buildPtyLaunchConfig: launch } as unknown as PtyCliAdapter);
   const proc = { pid: 123, pause: vi.fn(), resume: vi.fn(), onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() };
@@ -29,7 +29,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it('returns every slot after launch or spawn fails', () => {
+it('leaves no session behind after launch or spawn fails, then opens any number', () => {
   const { manager, launch, open } = fixture();
   for (const mock of [launch, spawnWindowsPty, launch, spawnWindowsPty]) {
     vi.mocked(mock).mockImplementationOnce(() => { throw new Error('launch failed'); });
@@ -37,8 +37,8 @@ it('returns every slot after launch or spawn fails', () => {
     expect(manager.activeSessionCount()).toBe(0);
     expect(manager.listSessions()).toEqual([]);
   }
-  for (let i = 0; i < 4; i++) open();
-  expect(open).toThrow('MAX_SESSIONS_REACHED');
+  for (let i = 0; i < 20; i++) open();
+  expect(manager.activeSessionCount()).toBe(20);
   manager.killAll();
 });
 

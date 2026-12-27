@@ -59,6 +59,8 @@ export const DEFAULT_TELEGRAM_SHORTCUTS: TelegramShortcutItem[] = [
   { id: 'sc4', label: 'Compact Context', kind: 'prompt', command: '/compact', enabled: true },
 ];
 
+const MAX_TABS_IN_MENU = 30;
+
 const DEFAULT_TELEGRAM_CONFIG: TelegramBridgeConfig = {
   enabled: false,
   botToken: '',
@@ -820,15 +822,21 @@ export class TelegramBridgeService {
   private async sendTabsMenu(messageId?: number): Promise<void> {
     const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
     const currentTarget = this.resolveTargetSession();
+    // Telegram rejects messages over 4096 characters or 100 inline buttons (3 per session here).
+    const shown = active.slice(0, MAX_TABS_IN_MENU);
     const lines =
       active.length === 0
         ? ['ℹ️ Hiện chưa có tab CLI nào đang chạy.']
-        : active.map((s) => {
+        : shown.map((s) => {
             const isTarget = currentTarget?.sessionId === s.sessionId;
             return `• <code>${s.sessionId.slice(0, 8)}</code> · <b>${s.cli}</b> · ${this.escapeHtml(path.basename(s.workspaceRoot))}${isTarget ? ' 🎯' : ''}`;
           });
 
-    const keyboard = active.map((s) => {
+    if (active.length > shown.length) {
+      lines.push(`… và ${active.length - shown.length} phiên khác. Dùng <code>/tail &lt;mã&gt;</code> để xem.`);
+    }
+
+    const keyboard = shown.map((s) => {
       const shortId = s.sessionId.slice(0, 8);
       const proj = path.basename(s.workspaceRoot) || s.workspaceRoot;
       return [
@@ -837,13 +845,11 @@ export class TelegramBridgeService {
         { text: '🛑', callback_data: `k:${shortId}` },
       ];
     });
-    if (active.length < 4) {
-      keyboard.push([{ text: '➕ Mở phiên CLI mới', callback_data: 'nw:menu' }]);
-    }
+    keyboard.push([{ text: '➕ Mở phiên CLI mới', callback_data: 'nw:menu' }]);
 
     await this.editOrSendMessage(
       messageId,
-      `🟢 <b>Các tab CLI (${active.length}/4):</b>\n${lines.join('\n')}`,
+      `🟢 <b>Các tab CLI (${active.length}):</b>\n${lines.join('\n')}`,
       keyboard
     );
   }

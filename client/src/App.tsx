@@ -1450,6 +1450,11 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [workspacePath, tabs, codeDrawerTabRequest.tab]);
 
+  // With many tabs open the active one can sit outside the scrolled tab bar.
+  useEffect(() => {
+    document.querySelector('.tabbar-item.active')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [activeTabId]);
+
   const conversationRequest = useRef(0);
   const refreshAgyConversations = useCallback(() => {
     const request = ++conversationRequest.current;
