@@ -309,6 +309,7 @@ export interface SharedContextData {
 }
 
 export interface ClaudeSettingsView {
+  latestModels?: Record<string, string>;
   path: string;
   exists: boolean;
   baseUrl: string;

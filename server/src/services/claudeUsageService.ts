@@ -20,6 +20,10 @@ export function claudeConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
+function claudeStateFile(): string {
+  return path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
+}
+
 function rateLimitsFile(): string {
   return path.join(dataDir(), 'claude_rate_limits.json');
 }
@@ -72,11 +76,22 @@ function hasGitBash(): boolean {
   );
 }
 
+/** Newest model id per family (opus, sonnet...) in the list Claude Code caches, which its aliases point to. */
+export function getLatestClaudeModels(): Record<string, string> {
+  const latest: Record<string, { id: string; version: number }> = {};
+  for (const id of Object.keys(readJson(claudeStateFile())?.additionalModelCostsCache ?? {})) {
+    const m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+    if (!m) continue;
+    const version = Number(m[2]) * 100 + Number(m[3] ?? 0);
+    if (!latest[m[1]] || version > latest[m[1]].version) latest[m[1]] = { id, version };
+  }
+  return Object.fromEntries(Object.entries(latest).map(([family, { id }]) => [family, id]));
+}
+
 export function getClaudeQuota(now = Date.now()): CliQuotaWindow[] {
   const stored = readJson(rateLimitsFile());
   if (!stored?.windows) return [];
-  const accountFile = path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
-  const account = readJson(accountFile)?.oauthAccount?.accountUuid ?? null;
+  const account = readJson(claudeStateFile())?.oauthAccount?.accountUuid ?? null;
   // Numbers captured for another login would be misleading.
   if (stored.account !== account) return [];
 

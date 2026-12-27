@@ -14,7 +14,7 @@ import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
-import { getClaudeQuota, getClaudeUsage } from '../services/claudeUsageService.js';
+import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
   deleteTunnelProfile,
@@ -367,7 +367,10 @@ export function createApiRouter(deps: {
     try {
       const settings = getCliSettingsView();
       const models = await listCodexModels();
-      res.json({ ...settings, codex: { ...settings.codex, models } });
+      res.json({
+        claude: { ...settings.claude, latestModels: getLatestClaudeModels() },
+        codex: { ...settings.codex, models },
+      });
     } catch (error) {
       next(error);
     }

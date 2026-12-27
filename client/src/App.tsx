@@ -34,6 +34,7 @@ import {
   XIcon,
   ZapIcon,
 } from './components/Icons';
+import { CLAUDE_MODEL_ALIASES, claudeModelLabel } from './utils/claudeModels';
 import { PillSelect, type PillOption } from './components/PillSelect';
 import { LogsModal } from './components/LogsModal';
 import { SharedContextModal } from './components/SharedContextModal';
@@ -416,12 +417,14 @@ export function App() {
   const [filterConvByWorkspace, setFilterConvByWorkspace] = useState(true);
   const [cliModels, setCliModels] = useState<{ codex: string; claude: string }>({ codex: '', claude: '' });
 
+  const [latestClaudeModels, setLatestClaudeModels] = useState<Record<string, string>>({});
   const [codexModels, setCodexModels] = useState<string[]>([]);
   const refreshCliModels = useCallback(() => {
     api
       .getCliSettings()
       .then((s) => {
         setCodexModels(s.codex.models ?? []);
+        setLatestClaudeModels(s.claude.latestModels ?? {});
         setCliModels({
           codex: s.codex.model || '',
           claude: s.claude.model || '',
@@ -949,8 +952,7 @@ export function App() {
               label: ef.label,
               active: agyModel === single.id && reasoningEffort === ef.value,
               onSelect: () => {
-                void handleEffortChange(ef.value);
-                void handleModelChange(single.id, 'agy');
+                void handleModelChange(single.id, 'agy', ef.value);
               },
             })),
           };
@@ -995,20 +997,38 @@ export function App() {
           label: ef.label,
           active: getActiveModelForCli('codex') === item.value && reasoningEffort === ef.value,
           onSelect: () => {
-            void handleEffortChange(ef.value);
-            void handleModelChange(item.value, 'codex');
+            void handleModelChange(item.value, 'codex', ef.value);
           },
         })),
       }));
     }
     if (cli === 'claude') {
-      return [
-        { value: '', label: 'Model', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-default' },
-        { value: 'opus', label: 'Opus', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
-        { value: 'fable', label: 'Fable', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
-        { value: 'sonnet', label: 'Sonnet', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
-        { value: 'haiku', label: 'Haiku', icon: <ClaudeBrandIcon size={13} />, toneClass: 'model-tone-claude', group: 'Claude' },
+      const claudeList = [
+        {
+          value: '',
+          label: cliModels.claude ? `Mặc định · ${claudeModelLabel(cliModels.claude, latestClaudeModels)}` : 'Mặc định',
+          icon: <ClaudeBrandIcon size={13} />,
+          toneClass: 'model-tone-default',
+        },
+        ...CLAUDE_MODEL_ALIASES.map((alias) => ({
+          value: alias,
+          label: claudeModelLabel(alias, latestClaudeModels),
+          icon: <ClaudeBrandIcon size={13} />,
+          toneClass: 'model-tone-claude',
+          group: 'Claude',
+        })),
       ];
+      return claudeList.map((item) => ({
+        ...item,
+        subOptions: EFFORT_OPTIONS.map((ef) => ({
+          key: `${item.value || 'default'}-${ef.value}`,
+          label: ef.label,
+          active: getActiveModelForCli('claude') === item.value && reasoningEffort === ef.value,
+          onSelect: () => {
+            void handleModelChange(item.value, 'claude', ef.value);
+          },
+        })),
+      }));
     }
     const customModels = cliStatus?.[cli]?.models ?? [];
     const mappedCustom = customModels.map((m) => {
@@ -1032,10 +1052,15 @@ export function App() {
   const getActiveModelForCli = (cli: CliId): string =>
     cli === 'agy' ? agyModel : (selectedCliModels[cli] || '');
 
-  const handleModelChange = async (next: string, targetCli: CliId = selectedCli) => {
+  const handleModelChange = async (
+    next: string,
+    targetCli: CliId = selectedCli,
+    nextEffort: ReasoningEffort = reasoningEffort
+  ) => {
     const wasActive = Boolean(session && sessionState !== 'exited');
     const prevModel = getActiveModelForCli(targetCli);
-    const changed = next !== prevModel;
+    const changed = next !== prevModel || nextEffort !== reasoningEffort;
+    if (nextEffort !== reasoningEffort) void handleEffortChange(nextEffort);
     if (targetCli === 'agy') {
       setAgyModel(next);
       localStorage.setItem('aicli_agy_model', next);
@@ -1050,7 +1075,7 @@ export function App() {
       }
     }
     if (wasActive && changed && targetCli === selectedCli) {
-      void handleRestart(undefined, false, targetCli, undefined, next);
+      void handleRestart(undefined, false, targetCli, undefined, next, nextEffort);
     }
   };
 
@@ -1074,7 +1099,8 @@ export function App() {
     skipHandoff = false,
     overrideCli?: CliId,
     overridePermissionMode?: PermissionMode,
-    overrideModel?: string
+    overrideModel?: string,
+    targetEffort: ReasoningEffort = reasoningEffort
   ) => {
     if (restarting) return;
     if (!workspacePath) {
@@ -1112,7 +1138,7 @@ export function App() {
       const res = await api.createSession(targetCli, workspacePath, initDims.cols, initDims.rows, {
         model: targetModel || undefined,
         permissionMode: targetPerm,
-        reasoningEffort,
+        reasoningEffort: targetEffort,
         conversationId: (targetCli === 'agy' || targetCli === 'claude') && targetConv ? targetConv : undefined,
         tunnelId: activeTab.tunnelId || undefined,
       });
@@ -2355,7 +2381,7 @@ export function App() {
                                 label="Model"
                                 value={getActiveModelForCli(tab.cli)}
                                 options={getModelOptionsForCli(tab.cli)}
-                                onOpen={tab.cli === 'codex' ? refreshCliModels : undefined}
+                                onOpen={tab.cli === 'codex' || tab.cli === 'claude' ? refreshCliModels : undefined}
                                 disabled={restarting}
                                 variant="ghost"
                                 placement="up"
@@ -2549,7 +2575,7 @@ export function App() {
                               label="Model"
                               value={getActiveModelForCli(tab.cli)}
                               options={getModelOptionsForCli(tab.cli)}
-                              onOpen={tab.cli === 'codex' ? refreshCliModels : undefined}
+                              onOpen={tab.cli === 'codex' || tab.cli === 'claude' ? refreshCliModels : undefined}
                               disabled={restarting}
                               variant="ghost"
                               menuMaxHeight="min(230px, 36vh)"
@@ -2932,7 +2958,7 @@ export function App() {
             {selectedCli === 'agy'
               ? splitModelEffort(agyModels.find((m) => m.id === agyModel)?.label || agyModel || 'Mặc định').base
               : selectedCli === 'claude'
-                ? cliModels.claude || 'Mặc định'
+                ? claudeModelLabel(selectedCliModels.claude || cliModels.claude, latestClaudeModels) || 'Mặc định'
                 : selectedCliModels[selectedCli] || (selectedCli === 'codex' && cliModels.codex) || 'Mặc định'}
           </span>
           {(selectedCli === 'claude' || selectedCli === 'codex') && tokenReady && (
