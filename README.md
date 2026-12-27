@@ -395,7 +395,7 @@ Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên
 - **Hội thoại Agy đã ghim:** Dùng nút **Export Pinned** trong tab **Agy** ở máy cũ (xuất file `.aicli-conv.gz`) rồi **Import** ở máy mới.
 
 ### Biến môi trường tùy chọn của `AICliStudio`
-- `AICLI_PORT`: Đổi cổng chạy server (mặc định `3456`).
+- `AICLI_PORT`: Đổi cổng chạy server (mặc định `3456`). Trường `port` trong `~/.aiclistudio/config.json` không còn được dùng.
 - `AICLI_DATA_DIR`: Đổi thư mục lưu dữ liệu nội bộ (mặc định `~/.aiclistudio`).
 - `AICLI_NO_BROWSER=1`: Không tự mở trình duyệt khi khởi động server (hữu ích khi chạy qua tool nền như `LocalServerControl`).
 
