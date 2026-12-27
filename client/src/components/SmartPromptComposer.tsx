@@ -139,7 +139,7 @@ function enhancePromptText(raw: string): string {
   return lines.join('\n');
 }
 
-type GitPresetCategory = 'daily' | 'team' | 'tools' | 'init';
+type GitPresetCategory = 'daily' | 'team' | 'merge' | 'tools' | 'init';
 type GitPresetRisk = 'safe' | 'sync' | 'caution';
 
 interface GitPresetCommand {
@@ -154,6 +154,7 @@ interface GitPresetCommand {
 const GIT_CATEGORY_TABS: Array<{ id: 'all' | GitPresetCategory; label: string }> = [
   { id: 'daily', label: 'Hằng ngày' },
   { id: 'team', label: 'Làm việc nhóm' },
+  { id: 'merge', label: 'Gộp nhánh' },
   { id: 'tools', label: 'Xử lý nhanh' },
   { id: 'init', label: 'Khởi tạo' },
   { id: 'all', label: 'Tất cả' },
@@ -262,9 +263,7 @@ const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
   { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git checkout -b feat/<ten-nhanh>', desc: 'Tạo và chuyển sang nhánh tính năng mới' },
   { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git stash push -m "wip"', desc: 'Cất tạm các thay đổi chưa commit' },
   { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git stash pop', desc: 'Khôi phục lại thay đổi vừa cất bằng stash' },
-  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'sync', cmd: 'git rebase --continue', desc: 'Khi bị conflict lúc pull/rebase: dùng sau khi đã sửa xong xung đột và git add để đi tiếp' },
-  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'caution', cmd: 'git rebase --abort', desc: 'Khi bị conflict lúc pull/rebase: hủy bỏ quá trình rebase để quay lại trạng thái an toàn trước đó' },
-  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'caution', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất' },
+  { category: 'tools', group: '3. Kiểm tra & Xử lý nhanh', risk: 'caution', cmd: 'git restore .', desc: 'Hoàn tác các file chưa stage về commit gần nhất (tự sao lưu trước, lấy lại trong /timeline)' },
 
   // Nhóm 4: Làm việc nhóm (2+ người, Branch & Merge/PR)
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git fetch --all --prune', desc: 'Cập nhật toàn bộ nhánh mới và dọn nhánh đồng đội đã xóa trên remote' },
@@ -272,11 +271,85 @@ const GIT_PRESET_COMMANDS: GitPresetCommand[] = [
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git switch <ten-nhanh>', desc: 'Chuyển sang nhánh của mình hoặc nhánh đồng đội để test/review' },
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git push -u origin HEAD', desc: 'Đẩy nhánh hiện tại (feat/...) lên GitHub để tạo Pull Request cho nhóm review' },
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'sync', cmd: 'git merge origin/main', desc: 'Gộp code mới nhất từ main vào nhánh hiện tại (an toàn khi làm chung nhánh)' },
-  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git diff --name-only --diff-filter=U', desc: 'Liệt kê nhanh các file đang bị conflict cần sửa khi merge/rebase' },
-  { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git merge --abort', desc: 'Hủy bỏ quá trình merge đang bị conflict để quay lại trạng thái trước đó' },
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'safe', cmd: 'git log --oneline origin/main..HEAD', desc: 'Xem các commit chỉ có trên nhánh mình mà chưa gộp vào main' },
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git revert <commit_id>', desc: 'Hoàn tác an toàn một commit đã push lên nhánh chung mà không phá lịch sử nhóm' },
   { category: 'team', group: '4. Làm việc nhóm (Branch & Merge/PR)', risk: 'caution', cmd: 'git branch -d <ten-nhanh>', desc: 'Xóa nhánh tính năng local sau khi đã merge xong vào main' },
+
+  // Nhóm 5: Gộp nhánh vào main và xử lý conflict
+  {
+    category: 'merge',
+    group: '5. Gộp nhánh của mình vào main (Theo thứ tự 1 → 4)',
+    step: 'B1',
+    risk: 'sync',
+    cmd: 'git switch main',
+    desc: 'Bước 1: Commit xong trên nhánh của mình rồi chuyển về main',
+  },
+  {
+    category: 'merge',
+    group: '5. Gộp nhánh của mình vào main (Theo thứ tự 1 → 4)',
+    step: 'B2',
+    risk: 'sync',
+    cmd: 'git pull --rebase --autostash',
+    desc: 'Bước 2: Kéo main mới nhất trước khi gộp',
+  },
+  {
+    category: 'merge',
+    group: '5. Gộp nhánh của mình vào main (Theo thứ tự 1 → 4)',
+    step: 'B3',
+    risk: 'sync',
+    cmd: 'git merge <ten-nhanh>',
+    desc: 'Bước 3: Gộp nhánh của mình vào main. Nếu báo conflict, xem nhóm 6',
+  },
+  {
+    category: 'merge',
+    group: '5. Gộp nhánh của mình vào main (Theo thứ tự 1 → 4)',
+    step: 'B4',
+    risk: 'sync',
+    cmd: 'git push',
+    desc: 'Bước 4: Đẩy main đã gộp lên remote. Nếu main bị khóa, hãy tạo Pull Request',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'safe',
+    cmd: 'git diff --name-only --diff-filter=U',
+    desc: 'Liệt kê các file đang bị conflict',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'safe',
+    cmd: 'git diff --check',
+    desc: 'Kiểm tra còn sót dấu conflict <<<<<<< trong file hay không, chạy trước khi hoàn tất',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'sync',
+    cmd: 'git add . && git commit --no-edit',
+    desc: 'Hoàn tất merge sau khi đã sửa hết conflict',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'sync',
+    cmd: 'git add . && git rebase --continue',
+    desc: 'Đi tiếp pull/rebase sau khi đã sửa hết conflict',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'caution',
+    cmd: 'git merge --abort',
+    desc: 'Hủy merge, quay lại trước khi gộp (tự sao lưu trước)',
+  },
+  {
+    category: 'merge',
+    group: '6. Khi bị conflict',
+    risk: 'caution',
+    cmd: 'git rebase --abort',
+    desc: 'Hủy pull/rebase, quay lại trước khi kéo code (tự sao lưu trước)',
+  },
 ];
 
 function applyOrderByIds<T extends { id: string }>(items: T[], orderIds: string[]): T[] {
@@ -805,6 +878,7 @@ export function SmartPromptComposer({
     stdout: string;
     stderr: string;
     durationMs: number;
+    hint?: string;
   } | null>(null);
   const [gitCopied, setGitCopied] = useState(false);
   const [gitCategory, setGitCategory] = useState<'all' | GitPresetCategory>('daily');
@@ -2198,6 +2272,7 @@ export function SmartPromptComposer({
               </div>
               <div className="git-side-panel-cmd">$ {gitShellResult.cmd}</div>
               <div className="git-side-panel-body">
+                {gitShellResult.hint && <div className="git-side-panel-hint">{gitShellResult.hint}</div>}
                 {gitShellResult.stdout && (
                   <pre className="git-side-panel-pre">{renderGitOutputLines(gitShellResult.stdout)}</pre>
                 )}

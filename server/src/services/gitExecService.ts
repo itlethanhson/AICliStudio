@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
+import { backupBeforeOverwrite } from './shadowGitService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -12,6 +13,8 @@ export interface GitExecResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  /** What to do next, in Vietnamese, when the command failed or left conflicts. */
+  hint?: string;
 }
 
 const ALLOWED_GIT_SUBCOMMANDS = new Set([
@@ -63,6 +66,10 @@ function splitAndChainRespectingQuotes(input: string): string[] {
       current = '';
       i++;
       continue;
+    }
+    const placeholder = ch === '<' ? /^<[^<>]+>/.exec(input.slice(i)) : null;
+    if (placeholder) {
+      throw new Error(`MISSING_VALUE: Vui lòng thay ${placeholder[0]} bằng giá trị thật trước khi chạy.`);
     }
     if (ch === ';' || ch === '|' || ch === '`' || ch === '>' || ch === '<' || ch === '\n' || ch === '\r') {
       throw new Error(`UNSAFE_SHELL_OPERATOR: "${ch}" không được phép trong lệnh Git trực tiếp.`);
@@ -182,25 +189,96 @@ export function parseSafeShellCommandChain(rawCommand: string): ParsedShellComma
   });
 }
 
-export async function execSafeShellInWorkspace(
-  workspaceRoot: string,
-  guard: WorkspaceGuard,
-  rawCommand: string
-): Promise<GitExecResult> {
-  const check = guard.validateWorkspaceRoot(workspaceRoot);
-  if (!check.ok) {
-    throw new Error(check.reason);
-  }
+// Git runs without a terminal, so an editor would wait unseen until the timeout. ":" keeps the prepared message.
+export const GIT_NO_EDITOR = { GIT_EDITOR: ':', GIT_SEQUENCE_EDITOR: ':' };
 
-  const commands = parseSafeShellCommandChain(rawCommand);
+/** Commands that can throw away changes in the working tree. */
+export function discardsChanges(args: string[]): boolean {
+  const [sub, ...rest] = args;
+  const has = (...flags: string[]) => rest.some((arg) => flags.includes(arg));
+  switch (sub) {
+    case 'restore':
+      return !has('--staged', '-S') || has('--worktree', '-W');
+    case 'reset':
+      return has('--hard', '--merge');
+    case 'checkout':
+      return !has('-b') || has('-f', '--force');
+    case 'switch':
+      return has('-f', '--force', '--discard-changes');
+    case 'merge':
+    case 'rebase':
+    case 'revert':
+    case 'cherry-pick':
+      return has('--abort', '--skip');
+    default:
+      return false;
+  }
+}
+
+async function readGit(cwd: string, args: string[]): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('git', args, { cwd, timeout: 10_000, windowsHide: true });
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Explains files left in conflict, or returns null. `git pull --autostash` exits 0 in that state. */
+export async function describeConflict(cwd: string): Promise<string | null> {
+  const files = (await readGit(cwd, ['diff', '--name-only', '--diff-filter=U'])).split(/\r?\n/).filter(Boolean);
+  if (files.length === 0) return null;
+  const list = files.slice(0, 5).join(', ') + (files.length > 5 ? ` và ${files.length - 5} file khác` : '');
+  const inProgress = async (ref: string) => Boolean(await readGit(cwd, ['rev-parse', '-q', '--verify', ref]));
+
+  let next: string;
+  if (await inProgress('MERGE_HEAD')) {
+    next = 'chạy: git add . && git commit --no-edit. Muốn hủy: git merge --abort';
+  } else if (await inProgress('REBASE_HEAD')) {
+    next = 'chạy: git add . && git rebase --continue. Muốn hủy: git rebase --abort';
+  } else if (await inProgress('REVERT_HEAD')) {
+    next = 'chạy: git add . && git revert --continue. Muốn hủy: git revert --abort';
+  } else if (await inProgress('CHERRY_PICK_HEAD')) {
+    next = 'chạy: git add . && git cherry-pick --continue. Muốn hủy: git cherry-pick --abort';
+  } else {
+    next = 'chạy: git add . Bản sửa dở của bạn vẫn còn trong git stash list';
+  }
+  return `Còn conflict ở: ${list}. Sửa các file này, xóa hết dấu <<<<<<< và >>>>>>>, rồi ${next}.`;
+}
+
+export function explainFailure(output: string): string | undefined {
+  if (/no tracking information/i.test(output)) {
+    return 'Nhánh này chưa nối với nhánh nào trên remote nên chưa pull được. Nhánh mới tạo trên máy: chạy git push -u origin HEAD. Nhánh đã có trên remote: chạy git branch --set-upstream-to=origin/<ten-nhanh>, rồi pull lại.';
+  }
+  if (/has no upstream branch/i.test(output)) {
+    return 'Nhánh này chưa có trên remote. Chạy: git push -u origin HEAD';
+  }
+  if (/\[rejected\]|non-fast-forward|fetch first/i.test(output)) {
+    return 'Remote có commit mà máy bạn chưa có. Chạy: git pull --rebase --autostash, rồi push lại.';
+  }
+  if (/nothing to commit/i.test(output)) {
+    return 'Không có thay đổi mới để commit.';
+  }
+  return undefined;
+}
+
+async function runCommands(root: string, guard: WorkspaceGuard, commands: ParsedShellCommand[]): Promise<GitExecResult> {
   const startedAt = Date.now();
   const stdoutParts: string[] = [];
   const stderrParts: string[] = [];
+  const finish = (exitCode: number, hint?: string): GitExecResult => ({
+    ok: exitCode === 0,
+    exitCode,
+    stdout: stdoutParts.join('\n'),
+    stderr: stderrParts.join('\n'),
+    durationMs: Date.now() - startedAt,
+    ...(hint ? { hint } : {}),
+  });
 
   for (const { bin, args } of commands) {
     if (bin === 'ls' || bin === 'dir') {
       const targetSub = args[0] && !args[0].startsWith('-') ? args[0] : '.';
-      const resolved = guard.resolveInsideWorkspace(check.realPath, targetSub);
+      const resolved = guard.resolveInsideWorkspace(root, targetSub);
       if (!resolved.ok) {
         throw new Error(resolved.reason);
       }
@@ -212,15 +290,26 @@ export async function execSafeShellInWorkspace(
       continue;
     }
 
+    const isGit = bin === 'git';
+    if (isGit && discardsChanges(args)) {
+      try {
+        await backupBeforeOverwrite(root, guard, `Sao lưu tự động trước git ${args.join(' ')}`);
+      } catch (err) {
+        stderrParts.push(err instanceof Error ? err.message : String(err));
+        return finish(1, `Chưa chạy git ${args[0]} vì không sao lưu được file hiện tại.`);
+      }
+    }
+
     try {
       const useWinCmd = process.platform === 'win32' && WIN_CMD_WRAPPERS.has(bin);
       const execBin = useWinCmd ? process.env.ComSpec || 'cmd.exe' : bin;
       const execArgs = useWinCmd ? ['/d', '/s', '/c', bin, ...args] : args;
       const { stdout, stderr } = await execFileAsync(execBin, execArgs, {
-        cwd: check.realPath,
+        cwd: root,
         timeout: 45_000,
         maxBuffer: 1024 * 1024,
         windowsHide: true,
+        ...(isGit ? { env: { ...process.env, ...GIT_NO_EDITOR } } : {}),
       });
       if (stdout.trim()) stdoutParts.push(stdout.trimEnd());
       if (stderr.trim()) stderrParts.push(stderr.trimEnd());
@@ -232,23 +321,31 @@ export async function execSafeShellInWorkspace(
       } else if (e.message) {
         stderrParts.push(e.message);
       }
-      return {
-        ok: false,
-        exitCode: typeof e.code === 'number' ? e.code : 1,
-        stdout: stdoutParts.join('\n'),
-        stderr: stderrParts.join('\n'),
-        durationMs: Date.now() - startedAt,
-      };
+      const hint = isGit
+        ? (await describeConflict(root)) ?? explainFailure(`${e.stdout ?? ''}\n${e.stderr ?? ''}`)
+        : undefined;
+      return finish(typeof e.code === 'number' ? e.code : 1, hint);
+    }
+
+    if (isGit && (args[0] === 'pull' || args[0] === 'rebase' || args[0] === 'merge')) {
+      const conflict = await describeConflict(root);
+      if (conflict) return finish(1, conflict);
     }
   }
 
-  return {
-    ok: true,
-    exitCode: 0,
-    stdout: stdoutParts.join('\n'),
-    stderr: stderrParts.join('\n'),
-    durationMs: Date.now() - startedAt,
-  };
+  return finish(0);
+}
+
+export async function execSafeShellInWorkspace(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  rawCommand: string
+): Promise<GitExecResult> {
+  const check = guard.validateWorkspaceRoot(workspaceRoot);
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  return runCommands(check.realPath, guard, parseSafeShellCommandChain(rawCommand));
 }
 
 export function parseGitCommandChain(rawCommand: string): string[][] {
@@ -287,40 +384,6 @@ export async function execGitCommandInWorkspace(
   if (!check.ok) {
     throw new Error(check.reason);
   }
-  const chains = parseGitCommandChain(rawCommand);
-  const startedAt = Date.now();
-  const stdoutParts: string[] = [];
-  const stderrParts: string[] = [];
-  let lastExitCode = 0;
-
-  for (const args of chains) {
-    try {
-      const { stdout, stderr } = await execFileAsync('git', args, {
-        cwd: check.realPath,
-        timeout: 30_000,
-        maxBuffer: 512 * 1024,
-        windowsHide: true,
-      });
-      if (stdout.trim()) stdoutParts.push(stdout.trimEnd());
-      if (stderr.trim()) stderrParts.push(stderr.trimEnd());
-    } catch (err) {
-      const e = err as { code?: number | string; stdout?: string; stderr?: string; message?: string };
-      if (typeof e.stdout === 'string' && e.stdout.trim()) stdoutParts.push(e.stdout.trimEnd());
-      if (typeof e.stderr === 'string' && e.stderr.trim()) {
-        stderrParts.push(e.stderr.trimEnd());
-      } else if (e.message) {
-        stderrParts.push(e.message);
-      }
-      lastExitCode = typeof e.code === 'number' ? e.code : 1;
-      break;
-    }
-  }
-
-  return {
-    ok: lastExitCode === 0,
-    exitCode: lastExitCode,
-    stdout: stdoutParts.join('\n'),
-    stderr: stderrParts.join('\n'),
-    durationMs: Date.now() - startedAt,
-  };
+  const commands = parseGitCommandChain(rawCommand).map((args) => ({ bin: 'git', args }));
+  return runCommands(check.realPath, guard, commands);
 }

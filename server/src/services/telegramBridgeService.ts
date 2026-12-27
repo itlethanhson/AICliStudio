@@ -971,9 +971,10 @@ export class TelegramBridgeService {
       const res = await execGitCommandInWorkspace(wsRoot, this.guard, normalized);
       const out = (res.stdout || res.stderr || '(Sạch — không có thay đổi)').trim().slice(-3200);
       const proj = path.basename(wsRoot) || wsRoot;
+      const hint = res.hint ? `\n💡 ${escapeHtml(res.hint)}` : '';
       return await this.editOrSendMessage(
         messageId,
-        `⚡ <b>${escapeHtml(normalized)}</b> · ${escapeHtml(proj)}\n<pre>${escapeHtml(out)}</pre>`,
+        `⚡ <b>${escapeHtml(normalized)}</b> · ${escapeHtml(proj)}\n<pre>${escapeHtml(out)}</pre>${hint}`,
         [
           [
             { text: 'Status', callback_data: `g:st:${workspaceKey(wsRoot)}` },
