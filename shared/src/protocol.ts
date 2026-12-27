@@ -49,9 +49,20 @@ export interface CliLoginState {
   error: string | null;
 }
 
+/** An account that was logged in on this machine, with the last limits seen for it. */
+export interface CliSavedAccount {
+  id: string;
+  email: string;
+  subscriptionType: string | null;
+  lastSeenAt: string;
+  quota: CliQuotaWindow[];
+}
+
 export interface CliUsageView {
   plan: CliPlan | null;
   quota: CliQuotaWindow[];
+  /** Earlier accounts, without the one in `plan`. */
+  accounts: CliSavedAccount[];
   today: CliModelUsage[];
   last7Days: CliModelUsage[];
 }

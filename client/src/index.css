@@ -4026,6 +4026,10 @@ body.is-resizing-col .monaco-editor {
 .cli-window.is-high .quota-fill { background: #ef4444; }
 .cli-window.is-high > span, .cli-quota-pill.warn { color: #fca5a5; }
 .cli-window small, .cli-usage-note { color: var(--text-muted); font-size: 11.5px; line-height: 1.5; }
+.cli-account-window { display: flex; gap: 8px; }
+.cli-account-window > span:first-child { flex: 0 0 48px; color: var(--text-muted); }
+.cli-account-window .is-ready { color: var(--accent); }
+.cli-account-window .is-high { color: #fca5a5; }
 .cli-quota-pill { cursor: pointer; }
 
 .tab-activity {

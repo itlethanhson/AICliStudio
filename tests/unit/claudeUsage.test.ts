@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getClaudeQuota,
   getClaudeTokenUsage,
+  getClaudeUsage,
   prepareClaudeStatusLineSettings,
 } from '../../server/src/services/claudeUsageService.js';
 
@@ -20,7 +21,9 @@ describe('Claude usage', () => {
   let limitsFile: string;
 
   const login = (accountUuid: string) =>
-    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid } }));
+    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({
+      oauthAccount: { accountUuid, emailAddress: `${accountUuid}@example.invalid` },
+    }));
 
   const runStatusLine = (payload: unknown) =>
     execFileSync(process.execPath, [SCRIPT, limitsFile], {
@@ -71,6 +74,35 @@ describe('Claude usage', () => {
     expect(getClaudeQuota(NOW)).toEqual([]);
     runStatusLine(limits(3));
     expect(getClaudeQuota(NOW)[0].usedPercentage).toBe(3);
+  });
+
+  it('keeps the last numbers of an earlier account and restores them after switching back', async () => {
+    const both = (used: number, resetsAt: number) => ({ rate_limits: {
+      five_hour: { used_percentage: used, resets_at: resetsAt },
+      seven_day: { used_percentage: used, resets_at: resetsAt + 86400 },
+    } });
+    const later = Math.floor(Date.now() / 1000) + 3600;
+    runStatusLine(both(90, later));
+    getClaudeQuota();
+    runStatusLine(both(92, later)); // Nobody has the page open for this one.
+    login('account-b');
+    // A session that is still open from the first account must not count for the second one.
+    runStatusLine(both(88, later));
+    expect(getClaudeQuota()).toEqual([]);
+    runStatusLine(both(3, later + 60));
+    expect(getClaudeQuota().map(q => q.usedPercentage)).toEqual([3, 3]);
+
+    const { accounts } = await getClaudeUsage(null);
+    expect(accounts.map(a => a.id)).toEqual(['account-b', 'account-a']);
+    expect(accounts[1]).toMatchObject({
+      email: 'account-a@example.invalid',
+      quota: [{ usedPercentage: 92, resetsAt: new Date(later * 1000).toISOString() }, { usedPercentage: 92 }],
+    });
+
+    login('account-a');
+    expect(getClaudeQuota().map(q => q.usedPercentage)).toEqual([92, 92]);
+    runStatusLine(both(95, later));
+    expect(getClaudeQuota().map(q => q.usedPercentage)).toEqual([95, 95]);
   });
 
   it('keeps both windows usable when one reading is malformed', () => {

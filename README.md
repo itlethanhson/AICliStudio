@@ -46,6 +46,7 @@ AICliStudio/
 │   ├── services/
 │   │   ├── cliSettingsService.ts   # Đọc/ghi cấu hình Claude, Codex, tài khoản/model Agy & test kết nối
 │   │   ├── cliAuthService.ts       # Đăng nhập/đăng xuất Claude và Codex qua lệnh của CLI
+│   │   ├── cliAccountHistory.ts    # Tài khoản Claude và Codex đã dùng, hạn mức đọc lần cuối
 │   │   ├── conversationPortabilityService.ts # Export/Import conversation (.aicli-conv.gz) chuyển máy
 │   │   ├── ideService.ts           # Cây thư mục, đọc/ghi file & Git diff (qua WorkspaceGuard)
 │   │   ├── shadowGitService.ts     # Shadow Git repo ngoài workspace phục vụ /undo
@@ -145,6 +146,7 @@ AICliStudio/
   - Hiển thị **Tài khoản Agy (Google)** đang đăng nhập, chọn **Model Agy**, theo dõi **Hạn mức tuần/giờ & thời gian reset**.
   - Chọn **Codex CLI** hoặc **Claude CLI** để xem **Mức sử dụng tài khoản**. Bấm nhãn Usage trên thanh trạng thái để mở đúng tab. Mỗi kỳ 5 giờ và 7 ngày hiển thị phần trăm đã dùng, còn lại, thời gian đặt lại và cảnh báo từ 85%. Bảng tự làm mới mỗi phút khi trang hiển thị. Bấm **Làm mới** để kiểm tra ngay.
   - Tab **Claude CLI** và **Codex CLI** có nút **Đăng nhập**, **Đổi tài khoản** và **Đăng xuất**. Việc đăng nhập diễn ra trong trình duyệt mặc định. Nếu trình duyệt không mở, bấm liên kết trong bảng. Với Claude, trang mở từ liên kết này hiện một mã để dán lại vào ô bên dưới. Khi đổi tài khoản, tài khoản cũ được giữ đến khi đăng nhập xong. Đăng xuất áp dụng cho CLI trên cả máy, không chỉ trong AICliStudio. API key đã nhập trong cấu hình không bị xóa.
+  - Mục **Tài khoản đã dùng** liệt kê tối đa 20 tài khoản từng đăng nhập ở mỗi CLI, kèm phần trăm còn lại và thời gian đặt lại của hai kỳ. Khi qua giờ đặt lại, dòng đó hiện **Đã hồi**. Đây là số liệu đọc lần cuối khi tài khoản còn đăng nhập trên máy này. Danh sách chỉ lưu email, gói và hạn mức trong `~/.aiclistudio/cli_accounts.json`, không lưu token, nên muốn dùng lại tài khoản cũ cần đăng nhập lại.
   - Codex đọc tài khoản và hạn mức ChatGPT qua [Codex App Server](https://developers.openai.com/codex/app-server/). Claude lấy hạn mức từ [status line](https://code.claude.com/docs/en/statusline) khi CLI cung cấp sau phản hồi trong phiên mở từ AICliStudio. Dự án có status line riêng được giữ nguyên. Khi hết kỳ hoặc thiếu dữ liệu, ứng dụng chờ số liệu mới.
   - Token theo model tính từ lịch sử trên máy của từng CLI, gồm các tài khoản từng dùng. Với Codex, Input đã bao gồm token đọc từ cache. Ứng dụng không gửi prompt để kiểm tra Usage.
   - Nút **Test kết nối** (`POST /api/cli/test`) kiểm tra trực tiếp CLI/API với `stdin` đóng (`stdio: ['ignore', 'pipe', 'pipe']`) để tránh treo CLI.
@@ -237,10 +239,11 @@ flowchart TD
 | **CLI & Settings** | `GET /api/cli/status`, `GET /api/cli/settings` | Kiểm tra CLI có sẵn và đọc cấu hình, bao gồm danh sách ID trong `codex.models` |
 | | `PUT /api/cli/settings/claude`, `PUT /api/cli/settings/codex` | Lưu cài đặt Claude / Codex |
 | | `GET /api/cli/{codex,claude}/quota` | Hạn mức tài khoản 5 giờ và 7 ngày |
-| | `GET /api/cli/{codex,claude}/usage` | Thông tin đăng nhập, hạn mức và token theo model hôm nay, 7 ngày qua. Dùng `?refresh=1` để đọc lại thông tin tài khoản |
+| | `GET /api/cli/{codex,claude}/usage` | Thông tin đăng nhập, hạn mức, tài khoản đã dùng (`accounts`) và token theo model hôm nay, 7 ngày qua. Dùng `?refresh=1` để đọc lại thông tin tài khoản |
 | | `GET/POST/DELETE /api/cli/{codex,claude}/login` | Xem trạng thái, bắt đầu, hủy đăng nhập |
 | | `POST /api/cli/claude/login/code` | Gửi mã từ trang đăng nhập Claude (`code`) |
 | | `POST /api/cli/{codex,claude}/logout` | Đăng xuất CLI, trả về tài khoản CLI còn nhận |
+| | `DELETE /api/cli/{codex,claude}/accounts/:id` | Xóa một tài khoản khỏi danh sách đã dùng |
 | | `GET /api/cli/claude/conversations?workspace=` | Danh sách phiên Claude Code đã lưu của workspace |
 | | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |

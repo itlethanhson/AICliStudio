@@ -1,5 +1,5 @@
 // Status line wrapper passed to Claude Code through `--settings` (see claudeUsageService.ts).
-// It stores the account's rate limits, then runs the user's own status line command unchanged.
+// It stores the rate limits of each account, then runs the user's own status line command unchanged.
 // Usage: node claude-statusline.mjs <output.json>
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,7 +28,22 @@ function saveRateLimits(outFile, limits) {
   if (!outFile || !limits) return;
   const account = readJson(path.join(configDir || os.homedir(), '.claude.json'))?.oauthAccount?.accountUuid ?? null;
   const previous = readJson(outFile);
-  const windows = previous?.account === account ? { ...previous.windows } : {};
+  // After a switch, the earlier account's numbers move to `others` so its reset times stay known.
+  const others = { ...previous?.others };
+  let windows = { ...previous?.windows };
+  if (previous && previous.account !== account) {
+    if (previous.account) {
+      delete others[previous.account];
+      others[previous.account] = windows;
+    }
+    windows = { ...others[account] };
+    delete others[account];
+  }
+  // A session opened before the switch can still report the earlier account's windows.
+  const isSame = (other, key) =>
+    Number.isFinite(limits[key]?.resets_at) && other[key]?.resetsAt === limits[key].resets_at;
+  if (Object.values(others).some((o) => isSame(o, 'five_hour') && isSame(o, 'seven_day'))) return;
+
   const now = Date.now();
   let changed = false;
 
@@ -46,7 +61,7 @@ function saveRateLimits(outFile, limits) {
 
   const tmp = `${outFile}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ account, windows }));
+    fs.writeFileSync(tmp, JSON.stringify({ account, windows, others: Object.fromEntries(Object.entries(others).slice(-20)) }));
     fs.renameSync(tmp, outFile);
   } finally {
     fs.rmSync(tmp, { force: true });

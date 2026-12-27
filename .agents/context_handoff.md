@@ -2,6 +2,10 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Tài khoản Claude và Codex đã dùng · 27/12/2026
+- File: `server/src/services/cliAccountHistory.ts`, `claudeUsageService.ts` (`storedQuota`), `codexUsageService.ts`, `server/scripts/claude-statusline.mjs` (`others`), `CliUsagePanel.tsx` (`SavedAccounts`). API: `accounts` trong `/usage`, `DELETE /api/cli/{claude,codex}/accounts/:id`.
+- Test: `cliAccountHistory.test.ts`, `claudeUsage.test.ts`, `account.spec.ts`. Đã đọc tài khoản thật của cả hai CLI vào thư mục tạm. Chưa thử đổi giữa hai tài khoản thật.
+
 ### Khôi phục tab lúc mở trang · 27/12/2026
 - Trước đây tab, CLI hoặc workspace chọn khi `GET /api/cli/status` chưa trả về bị `setTabs(restored.tabs)` ghi đè. Đã sửa trong `App.tsx` (`tabsRestored`).
 - Test: ca E2E `choices made while the CLI check is still running are kept`. Bỏ `untilRestored()` khỏi `fixtures/test.ts` vì không cần nữa.

@@ -12,6 +12,7 @@ import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
+import { forgetAccount } from '../services/cliAccountHistory.js';
 import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
@@ -423,6 +424,12 @@ export function createApiRouter(deps: {
   router.delete(cliAuthRoute('login'), cliAuthAction(cancelCliLogin));
   router.post(cliAuthRoute('login/code'), cliAuthAction((cli, body) => submitCliLoginCode(cli, body?.code)));
   router.post(cliAuthRoute('logout'), cliAuthAction(async (cli) => ({ plan: await logoutCli(cli) })));
+  router.delete(cliAuthRoute('accounts/:id'), (req, res, next) => {
+    try {
+      forgetAccount(req.params.cli as AuthCli, String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
 
   router.get('/cli/claude/conversations', async (req, res, next) => {
     const validation = deps.guard.validateWorkspaceRoot(

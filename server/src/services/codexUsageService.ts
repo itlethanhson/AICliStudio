@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type { CliPlan, CliQuotaWindow, CliUsageView } from '@aiclistudio/shared';
 import { resolveCodexEntry } from '../adapters/CodexAdapter.js';
+import { listEarlierAccounts, rememberAccount } from './cliAccountHistory.js';
 import { getTokenUsage, type UsageEntry } from './tokenUsageService.js';
 
 type Snapshot = Pick<CliUsageView, 'plan' | 'quota'>;
@@ -106,6 +107,10 @@ export async function getCodexAccount(refresh = false): Promise<Snapshot> {
   }
   pending = readAccount().catch((): Snapshot => ({ plan: null, quota: [] })).then(data => {
     cached = { at: Date.now(), data };
+    const { plan, quota } = data;
+    if (plan?.loggedIn && plan.email) {
+      rememberAccount('codex', { email: plan.email, subscriptionType: plan.subscriptionType, quota });
+    }
     return data;
   }).finally(() => { pending = undefined; });
   return pending;
@@ -152,5 +157,5 @@ export function getCodexTokenUsage(now = Date.now()) {
 
 export async function getCodexUsage(refresh = false): Promise<CliUsageView> {
   const [account, tokens] = await Promise.all([getCodexAccount(refresh), getCodexTokenUsage()]);
-  return { ...account, ...tokens };
+  return { ...account, accounts: listEarlierAccounts('codex', account.plan), ...tokens };
 }

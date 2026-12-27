@@ -11,6 +11,7 @@ describe('Codex usage', () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-codex-usage-'));
     vi.stubEnv('CODEX_HOME', home);
     vi.stubEnv('APPDATA', home);
+    vi.stubEnv('AICLI_DATA_DIR', path.join(home, 'data'));
   });
   afterEach(() => {
     vi.unstubAllEnvs();

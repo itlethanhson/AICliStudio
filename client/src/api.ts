@@ -673,6 +673,8 @@ export const api = {
   submitCliLoginCode: (cli: AuthCli, code: string) =>
     apiFetch<CliLoginState>(`/api/cli/${cli}/login/code`, { method: 'POST', body: JSON.stringify({ code }) }),
   logoutCli: (cli: AuthCli) => apiFetch<{ plan: CliPlan | null }>(`/api/cli/${cli}/logout`, { method: 'POST' }),
+  forgetCliAccount: (cli: AuthCli, id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/cli/${cli}/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
   logoutAgyAccount: () =>
