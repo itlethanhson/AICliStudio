@@ -38,6 +38,9 @@ interface SmartPromptComposerProps {
   sessionConfigContent?: ReactNode;
 }
 
+// Text already put in a composer. Switching tabs passes the same object to another composer, which must not add it again.
+const usedDraftInjections = new WeakSet<object>();
+
 const SNIPPETS_ORDER_STORAGE_KEY = 'aiclistudio_snippets_order';
 const PROMPT_HISTORY_KEY = 'aiclistudio_prompt_history';
 const PINNED_PROMPTS_KEY = 'aiclistudio_pinned_prompts';
@@ -705,7 +708,8 @@ export function SmartPromptComposer({
   }, [isAiStreaming, notifySound]);
 
   useEffect(() => {
-    if (!externalDraftInjection || !externalDraftInjection.text) return;
+    if (!externalDraftInjection?.text || usedDraftInjections.has(externalDraftInjection)) return;
+    usedDraftInjections.add(externalDraftInjection);
     setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${externalDraftInjection.text}` : externalDraftInjection.text));
     textareaRef.current?.focus();
   }, [externalDraftInjection]);

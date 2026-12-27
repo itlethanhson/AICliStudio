@@ -158,6 +158,12 @@ AICliStudio/
     - Phiên **Agy** mở lại bằng `--conversation <id>`. Nếu gặp `AGY_CONVERSATION_NOT_FOUND`, tự làm mới danh sách và hỏi người dùng chọn phiên mới hoặc hủy an toàn.
     - **Export / Import Conversation (Đơn lẻ & Batch Pinned)**: Trong **Cài đặt -> Tab Agy**, cho phép xuất từng conversation hoặc **`Export Pinned`** toàn bộ hội thoại đã ghim thành file `.aicli-conv.gz` để import sang máy tính khác an toàn.
 
+#### Thống kê phiên chat và tiết kiệm token
+- Bấm **Thống kê** trên thanh trạng thái, hoặc tìm trong `Ctrl+K`. Bảng đọc log Claude, Codex và Agy của workspace đang mở, không gọi AI nên không tốn token.
+- **Tổng quan** gộp 10 phiên mới nhất. Chọn một phiên để xem biểu đồ ngữ cảnh theo lượt gọi, chỗ tốn token kèm cách sửa, yêu cầu tốn nhiều nhất và kết quả công cụ dài nhất.
+- **Quy tắc tiết kiệm token** và **Tóm tắt để mở phiên mới** là văn bản thường, dùng được với mọi AI. Bấm **Sao chép** hoặc **Chèn vào ô nhập**. Hãy xem lại bản tóm tắt trước khi gửi, vì chỉ các dạng khóa và token thường gặp được che.
+- Số token lấy từ log của CLI. Riêng kích thước kết quả công cụ là ước tính. CLI tùy chỉnh không có log chung nên chưa thống kê được.
+
 ### 3.7. Code Explorer & Git Diff Viewer (Monaco Editor cục bộ)
 - Bấm nút **Code** trên Topbar để mở **CodeWorkspaceDrawer** chia đôi màn hình cùng Terminal:
   - **Tab Files**: Duyệt cây thư mục workspace, mở file với syntax highlighting, chỉnh sửa và lưu nhanh bằng `Ctrl+S`.
@@ -250,6 +256,8 @@ flowchart TD
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
 | | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
 | | `POST /api/cli/test` | Kiểm tra kết nối tới CLI / nhà cung cấp |
+| **Thống kê phiên** | `GET /api/insights/sessions?workspace=`, `/overview?workspace=` | Danh sách phiên có log và tổng quan 10 phiên mới nhất |
+| | `GET /api/insights/sessions/:cli/:id?workspace=` | Phân tích một phiên `claude`, `codex` hoặc `agy` |
 | **Filesystem** | `GET /api/fs/git-branch`, `GET /api/fs/dirs` | Lấy nhánh Git hiện tại & duyệt thư mục chọn workspace |
 | **Sessions & PTY** | `GET /api/sessions`, `POST /api/sessions`, `DELETE /api/sessions/:id` | Liệt kê, khởi tạo & tắt phiên CLI |
 | | `GET /api/sessions/:id/files`, `POST /api/sessions/:id/attachments` | Tìm file `@mention` & tải ảnh/file đính kèm (tối đa 10 MB) |

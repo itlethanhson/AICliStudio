@@ -16,6 +16,7 @@ import { forgetAccount } from '../services/cliAccountHistory.js';
 import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
+import { getInsightOverview, getSessionInsight, listInsightSessions } from '../services/sessionInsightsService.js';
 import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
@@ -445,6 +446,28 @@ export function createApiRouter(deps: {
       next(error);
     }
   });
+
+  // Read-only statistics of saved chats: no AI call, nothing is written.
+  const insightRoute = (route: string, answer: (workspace: string, params: Record<string, string>) => Promise<unknown>) =>
+    router.get(route, async (req, res, next) => {
+      const validation = deps.guard.validateWorkspaceRoot(
+        typeof req.query.workspace === 'string' ? req.query.workspace.trim() : ''
+      );
+      if (!validation.ok) {
+        res.status(403).json({ error: validation.reason });
+        return;
+      }
+      try {
+        const body = await answer(validation.realPath, req.params as Record<string, string>);
+        if (body) res.json(body);
+        else res.status(404).json({ error: 'Không tìm thấy phiên này trong workspace.' });
+      } catch (error) {
+        next(error);
+      }
+    });
+  insightRoute('/insights/sessions', async (workspace) => ({ sessions: await listInsightSessions(workspace) }));
+  insightRoute('/insights/overview', getInsightOverview);
+  insightRoute('/insights/sessions/:cli/:id', (workspace, { cli, id }) => getSessionInsight(workspace, cli, id));
 
   router.get('/cli/claude/usage', async (req, res) => {
     try {

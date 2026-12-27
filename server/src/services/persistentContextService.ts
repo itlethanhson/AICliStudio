@@ -62,7 +62,8 @@ export function redactTranscriptSecrets(text: string): string {
   return text
     .replace(/(sk-(?:ant-|proj-)?[A-Za-z0-9_-]{12,})/g, '[REDACTED_KEY]')
     .replace(/(AIza[0-9A-Za-z_-]{20,})/g, '[REDACTED_KEY]')
-    .replace(/(ghp_[A-Za-z0-9]{20,})/g, '[REDACTED_TOKEN]')
+    .replace(/\b(?:gh[pousr]_|github_pat_|figd_|glpat-|xox[abprs]-|npm_)[A-Za-z0-9_-]{16,}/g, '[REDACTED_TOKEN]')
+    .replace(/([\w-]*(?:Token|Api-?Key|Secret|Authorization)["']?\s*:\s*["']?)(?!Bearer|\[REDACTED)[A-Za-z0-9._+/=-]{16,}/gi, '$1[REDACTED_TOKEN]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi, '$1[REDACTED_TOKEN]')
     .replace(/([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)\s*=\s*)([^\s'"]+)/gi, '$1[REDACTED]');
 }
