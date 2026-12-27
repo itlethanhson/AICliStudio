@@ -366,6 +366,16 @@ async function restoreCheckpointByHashUnlocked(
   };
 }
 
+/** Saves the working tree before a Git command that discards changes. The copy appears in /timeline. */
+async function backupBeforeOverwriteUnlocked(root: string, guard: WorkspaceGuard, label: string): Promise<void> {
+  const { gitDir, workTree } = await ensureShadowRepo(root, guard);
+  const { count } = await getCheckpointStatusUnlocked(workTree, guard);
+  // The first backup of a project has no commit to build on, so it becomes the first checkpoint.
+  if (count === 0) await createCheckpointUnlocked(workTree, guard, label);
+  else await backupWorkingTree(gitDir, workTree, label);
+}
+
+export const backupBeforeOverwrite = serialized(backupBeforeOverwriteUnlocked);
 export const getCheckpointStatus = serialized(getCheckpointStatusUnlocked);
 export const createCheckpoint = serialized(createCheckpointUnlocked);
 export const undoCheckpoint = serialized(undoCheckpointUnlocked);

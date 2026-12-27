@@ -989,7 +989,7 @@ export const api = {
       body: JSON.stringify({ sessionId }),
     }),
   execSessionGit: (sessionId: string, command: string) =>
-    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number }>(
+    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number; hint?: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/git/exec`,
       {
         method: 'POST',
@@ -997,7 +997,7 @@ export const api = {
       }
     ),
   execSessionShell: (sessionId: string, command: string) =>
-    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number }>(
+    apiFetch<{ ok: boolean; exitCode: number; stdout: string; stderr: string; durationMs: number; hint?: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/shell/exec`,
       {
         method: 'POST',

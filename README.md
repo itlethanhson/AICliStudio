@@ -129,6 +129,7 @@ AICliStudio/
   - `/undo`: Hoàn tác thay đổi mã nguồn về checkpoint gần nhất thông qua **Shadow Git**.
   - `/compact`, `/clear`, `/reset`: Gửi lệnh tối ưu hoặc làm mới ngữ cảnh.
   - `/snippet`: Chèn nhanh mẫu prompt tái sử dụng (`snippetService`).
+- **Lệnh Shell & Git** (nút **Mẫu**, 0 token AI): lệnh tạo sẵn để khởi tạo repo, pull, push, làm việc nhóm, gộp nhánh vào `main` và xử lý conflict. Khi lệnh lỗi hoặc còn conflict, bảng kết quả gợi ý lệnh cần chạy tiếp. Lệnh bỏ thay đổi như `git restore .` hay `git merge --abort` được sao lưu trước, lấy lại trong `/timeline`.
 
 ### 3.4. Shadow Git Checkpoints (`/undo` an toàn)
 - Các tab cùng workspace dùng chung kho Shadow Git tại `~/.aiclistudio/checkpoints/<hash>/.git`. Server xử lý lần lượt các thao tác checkpoint, Undo và khôi phục trong từng workspace.

@@ -2,6 +2,12 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Lệnh Git tạo sẵn · 27/12/2026
+- File: `gitExecService.ts` (`runCommands`, `describeConflict`, `discardsChanges`, `hint`), `shadowGitService.ts` (`backupBeforeOverwrite`), `gitManagerService.ts`, `telegramBridgeService.ts`, `api.ts`, `SmartPromptComposer.tsx`, `index.css` (`.git-side-panel-hint`).
+- Đã sửa: `git rebase --continue` treo 45 giây, pull báo thành công khi còn conflict, `git restore .` và các lệnh hủy không sao lưu.
+- Đã thêm: tab `Gộp nhánh`, gợi ý bước tiếp theo khi push bị từ chối, nhánh chưa có trên remote, còn conflict hoặc quên điền `<...>`.
+- Test: `gitPresets.test.ts` chạy trên repo và remote tạm. Chưa thử với GitHub thật.
+
 ### Telegram Remote · 27/12/2026
 - File: `telegramBridgeService.ts`, `telegramFormat.ts` (mới), `HeadlessScreenBuffer.ts` (`recentText`, `bracketedPaste`), `claudeUsageService.ts` (`getClaudeAccount`), `shared/src/terminalActivity.ts` (chuyển từ client), `routes.ts`, `api.ts`, `TelegramBridgeModal.tsx` (`notifyOnTurnDone`).
 - Đã sửa: tin cũ chạy khi bật lại, nút mở nhầm dự án, nút tác động nhầm tab, bot dừng hẳn khi mất mạng lúc khởi động, log và câu trả lời bị vỡ chữ, text và Enter gửi liền nhau, thiếu checkpoint, báo xin quyền lặp lại.

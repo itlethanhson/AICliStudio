@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { loadConfig, saveRecentWorkspace } from '../config/config.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
+import { describeConflict, explainFailure } from './gitExecService.js';
+import { backupBeforeOverwrite } from './shadowGitService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -731,7 +733,16 @@ export async function runGitSyncAction(
   if (action === 'fetch') {
     output = await runGit(root, ['fetch', '--all', '--prune'], 30_000);
   } else if (action === 'pull') {
-    output = await runGit(root, ['pull', '--rebase', '--autostash'], 45_000);
+    try {
+      output = await runGit(root, ['pull', '--rebase', '--autostash'], 45_000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const hint = (await describeConflict(root)) ?? explainFailure(msg);
+      throw hint ? new Error(hint) : err;
+    }
+    // Git exits 0 when only the autostashed changes conflict.
+    const conflict = await describeConflict(root);
+    if (conflict) throw new Error(conflict);
   } else {
     try {
       output = await runGit(root, ['push'], 45_000);
@@ -1116,6 +1127,7 @@ export async function runConflictAction(
   const op = await detectGitOpState(root);
   if (op.inRebase) {
     if (action === 'abort') {
+      await backupBeforeOverwrite(root, guard, 'Sao lưu tự động trước git rebase --abort');
       const out = await runGit(root, ['rebase', '--abort'], 20_000);
       return { ok: true, output: out || 'Đã hủy bỏ quá trình Rebase.' };
     }
@@ -1125,6 +1137,7 @@ export async function runConflictAction(
 
   if (op.inMerge) {
     if (action === 'abort') {
+      await backupBeforeOverwrite(root, guard, 'Sao lưu tự động trước git merge --abort');
       const out = await runGit(root, ['merge', '--abort'], 20_000);
       return { ok: true, output: out || 'Đã hủy bỏ quá trình Merge.' };
     }
