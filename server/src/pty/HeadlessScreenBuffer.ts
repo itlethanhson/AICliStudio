@@ -41,6 +41,31 @@ export class HeadlessScreenBuffer {
     return this.disposed || this.pending ? null : visibleTerminalText(this.term);
   }
 
+  /** The last rendered lines, scrollback included, with soft-wrapped rows joined. */
+  recentText(maxRows: number): Promise<string> {
+    if (this.disposed) return Promise.resolve('');
+    return new Promise((resolve) => {
+      this.term.write('', () => {
+        const buf = this.term.buffer.active;
+        const lines: string[] = [];
+        for (let i = Math.max(0, buf.length - maxRows); i < buf.length; i++) {
+          const line = buf.getLine(i);
+          if (!line) continue;
+          const wrapped = buf.getLine(i + 1)?.isWrapped ?? false;
+          const text = line.translateToString(!wrapped);
+          if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+          else lines.push(text);
+        }
+        resolve(lines.map((l) => l.trimEnd()).join('\n').trimEnd());
+      });
+    });
+  }
+
+  /** True when the CLI asked for pasted text to be marked, so its newlines do not act as Enter. */
+  get bracketedPaste(): boolean {
+    return !this.disposed && this.term.modes.bracketedPasteMode;
+  }
+
   resize(cols: number, rows: number): void {
     if (this.disposed) return;
     try {

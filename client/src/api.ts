@@ -1145,6 +1145,7 @@ export const api = {
     chatId?: string;
     notifyOnPermission?: boolean;
     notifyOnComplete?: boolean;
+    notifyOnTurnDone?: boolean;
     autoReplyOnIdle?: boolean;
     showReplyKeyboard?: boolean;
     shortcuts?: TelegramShortcutItem[];
@@ -1361,6 +1362,7 @@ export interface TelegramBridgeStatus {
   chatId: string;
   notifyOnPermission: boolean;
   notifyOnComplete: boolean;
+  notifyOnTurnDone: boolean;
   autoReplyOnIdle: boolean;
   showReplyKeyboard: boolean;
   shortcuts: TelegramShortcutItem[];

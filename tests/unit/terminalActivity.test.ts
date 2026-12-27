@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { TerminalActivity, unreadRows } from '../../client/src/terminal/terminalActivity.js';
+import { TerminalActivity, unreadRows } from '../../shared/src/terminalActivity.js';
 
 it('does not assume silence, history, menu dismissal or partial output means completion', () => {
   const a = new TerminalActivity();

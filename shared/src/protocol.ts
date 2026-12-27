@@ -200,3 +200,4 @@ export function normalizeWorkspacePath(raw: string): string {
 }
 
 export * from './permissionMenu.js';
+export * from './terminalActivity.js';

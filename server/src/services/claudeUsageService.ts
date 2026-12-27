@@ -190,13 +190,21 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
   }
 }
 
-export async function getClaudeUsage(claudeExe: string | null, forceRefresh = false): Promise<CliUsageView> {
-  const [plan, tokens] = await Promise.all([getClaudePlan(claudeExe, forceRefresh), getClaudeTokenUsage()]);
+export async function getClaudeAccount(
+  claudeExe: string | null,
+  forceRefresh = false
+): Promise<Pick<CliUsageView, 'plan' | 'quota' | 'accounts'>> {
+  const plan = await getClaudePlan(claudeExe, forceRefresh);
   const quota = plan?.loggedIn === false ? [] : getClaudeQuota();
   // Sessions keep reporting while no page is open, so the status line file can be newer than the history.
   const accounts = listEarlierAccounts('claude', plan).map((a) => {
     const latest = storedQuota(a.id, Date.now());
     return latest.length ? { ...a, quota: latest } : a;
   });
-  return { plan, quota, accounts, ...tokens };
+  return { plan, quota, accounts };
+}
+
+export async function getClaudeUsage(claudeExe: string | null, forceRefresh = false): Promise<CliUsageView> {
+  const [account, tokens] = await Promise.all([getClaudeAccount(claudeExe, forceRefresh), getClaudeTokenUsage()]);
+  return { ...account, ...tokens };
 }

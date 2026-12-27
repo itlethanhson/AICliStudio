@@ -1,4 +1,4 @@
-import { activityLabel, type TerminalActivity } from '../terminal/terminalActivity';
+import { activityLabel, type TerminalActivity } from '@aiclistudio/shared';
 import { PermissionButtons } from './PermissionButtons';
 import type { PromptSender, QuickSender, ActiveMenu } from '../terminal/terminalSend';
 import { useEffect, useLayoutEffect, useSyncExternalStore, useRef, useState, type ReactNode } from 'react';

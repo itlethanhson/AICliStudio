@@ -1,4 +1,4 @@
-import { TerminalActivity } from '../terminal/terminalActivity';
+import { TerminalActivity } from '@aiclistudio/shared';
 import type { CliId, SessionState } from '@aiclistudio/shared';
 import type { SessionInfo } from '../api';
 import type { StructuredLogCard } from '../utils/structuredLogParser';

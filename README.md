@@ -106,7 +106,7 @@ AICliStudio/
 - Khi quay lại tab có thêm nội dung, thanh cuộn cập nhật theo lịch sử mới. Trên thanh công cụ mỗi TUI, nhấn **↑ Đầu** để xem dòng đầu tiên còn lưu hoặc **↓ Cuối** để về dòng mới nhất.
 - Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, **Đầu** gửi Ctrl+Home và **Cuối** gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
 - Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 350 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
-- Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để dùng bàn phím hoặc nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
+- Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Bot cũng báo khi AI làm xong một lượt dài, xem hạn mức ba CLI (`/quota`), dừng lượt chạy (`/stop`), lưu checkpoint trước mỗi prompt và bỏ qua tin gửi lúc máy tắt. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
 - Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, không giới hạn số phiên song song, tùy RAM và CPU của máy), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
 - **Multi-Tab & Split View**: Thanh **Tab Bar** cho phép mở nhiều tab (`+ Tab`), chuyển qua lại không mất kết nối nền, và bật **Split View** để làm việc song song 2 khung cạnh nhau.
 - **Session Resume**: Tự động lưu bố cục tab, Split View và `sessionId` vào `localStorage`, đối soát với server khi tải lại trang để kết nối lại đúng buffer đang chạy.
@@ -375,7 +375,7 @@ Mở trình duyệt tại `http://127.0.0.1:3456` → vào **Setting API & Tài 
 | **Claude CLI** | Tab **Claude CLI**: bấm **Đăng nhập Claude**, hoặc nhập `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`, `Model` | `~/.claude/settings.json` |
 | **Codex CLI** | Tab **Codex CLI**: bấm **Đăng nhập Codex**, hoặc nhập `OPENAI_API_KEY` / `env_key`, `base_url`, `Model` | `~/.codex/auth.json`, `~/.codex/config.toml`, `~/.codex/.env` |
 | **Custom CLI & Profiles** | Tab **+ Custom CLI & Models**: thêm endpoint/provider riêng nếu dùng | `~/.aiclistudio/custom_clis.json`, `~/.aiclistudio/model_profiles.json` |
-| **Telegram Bridge** *(tùy chọn)* | Nút **Telegram** trên Topbar: nhập `Bot Token` (`@BotFather`) & `Chat ID` | `~/.aiclistudio/telegram_bridge.json` |
+| **Telegram Bridge** *(tùy chọn)* | Nút **Telegram** trên Topbar: nhập `Bot Token` (`@BotFather`) & `Chat ID` | `~/.aiclistudio/telegram.json` |
 
 ### Bước 5: Đồng bộ Skills, MCP & Hội thoại (tùy chọn khi đổi máy)
 Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên **không tự đẩy lên Git repo mã nguồn**:
