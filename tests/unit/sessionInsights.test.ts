@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getInsightOverview, getSessionInsight, listInsightSessions } from '../../server/src/services/sessionInsightsService.js';
+import { getInsightOverview, getLiveContext, getSessionInsight, listInsightSessions } from '../../server/src/services/sessionInsightsService.js';
 import { redactTranscriptSecrets } from '../../server/src/services/persistentContextService.js';
 import { agyPrompt, codexPrompt, estimateTokens } from '../../server/src/services/sessionTranscripts.js';
 
@@ -101,6 +101,33 @@ describe('Claude chats', () => {
     expect(planText).toContain('Không đọc lại file đã đọc');
   });
 
+  it('rates repeated compactions and heavy output, telling code from answers', async () => {
+    const rows: unknown[] = [{ type: 'user', timestamp: time(0), message: { content: 'Viết nhiều file' } }];
+    for (let i = 0; i < 12; i += 1) {
+      if (i % 2 === 1) rows.push({ type: 'system', subtype: 'compact_boundary' });
+      rows.push(claudeReply(`m${i}`, i, [10, 20_000, i % 2 === 1 ? 50_000 : 300_000, 25_000], [
+        { type: 'tool_use', id: `t${i}`, name: 'Write', input: { file_path: 'a.ts', content: 'c'.repeat(36_000) } },
+        { type: 'text', text: 'd'.repeat(4_000) },
+      ]));
+    }
+    writeRows(claudeFile(), rows);
+    const { findings, written } = (await getSessionInsight(workspace, 'claude', CLAUDE_ID))!;
+    const compactions = findings.find((finding) => finding.id === 'compactions')!;
+    // Six compactions, each followed by a call that wrote 50.000 tokens to the cache and read 10 without it.
+    expect(compactions).toMatchObject({ level: 'high', tokens: 300_060 });
+    expect(compactions.detail).toContain('nén 6 lần');
+    expect(compactions.detail).toContain('300 nghìn token');
+    // 300.000 tokens written is far below 40% of the input here, and still worth saying.
+    const output = findings.find((finding) => finding.id === 'long-output')!;
+    expect(output.level).toBe('high');
+    expect(output.detail).toContain('90% là code và lệnh');
+    expect(output.detail).toContain('còn lại không có trong log');
+    expect(output.action).toMatch(/^Giảm mức suy nghĩ.*chỉ giảm được ít/);
+    expect(written.answers).toBe(12_000);
+    const levels = findings.map((finding) => finding.level);
+    expect(levels).toEqual([...levels].sort((a, b) => ['high', 'medium', 'info'].indexOf(a) - ['high', 'medium', 'info'].indexOf(b)));
+  });
+
   it('only opens chats of the given workspace', async () => {
     writeRows(claudeFile(), [
       { type: 'user', message: { content: 'xin chào' } },
@@ -109,6 +136,55 @@ describe('Claude chats', () => {
     expect(await getSessionInsight(path.join(root, 'other'), 'claude', CLAUDE_ID)).toBeNull();
     expect(await getSessionInsight(workspace, 'claude', `../${CLAUDE_ID}`)).toBeNull();
     expect(await getSessionInsight(workspace, 'codex', CLAUDE_ID)).toBeNull();
+  });
+});
+
+describe('Context of a running terminal', () => {
+  const OTHER_ID = '99999999-2222-4333-8444-555555555555';
+  let count = 0;
+  const terminal = (extra: object = {}) => ({
+    terminalId: `terminal-${(count += 1)}`, cli: 'claude', workspace, pid: 4242, startedAt: Date.now() - 60_000, shared: false, ...extra,
+  });
+  const chat = (id: string, context: number, tail: unknown[] = []) =>
+    writeRows(claudeFile(id), [
+      { type: 'user', message: { content: `Phiên ${id.slice(0, 4)}` } },
+      claudeReply('m1', 1, [10, 0, 20_000, 1]),
+      claudeReply('m2', 2, [0, context, 0, 1]),
+      ...tail,
+    ]);
+  const note = (sessionId: string, startedAt: number) => {
+    fs.mkdirSync(path.join(root, 'claude', 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'claude', 'sessions', '4242.json'), JSON.stringify({ pid: 4242, sessionId, startedAt }));
+  };
+
+  it('follows the chat Claude notes for the process, also after /clear', async () => {
+    chat(CLAUDE_ID, 130_000);
+    chat(OTHER_ID, 50_000);
+    const running = terminal({ shared: true });
+    note(CLAUDE_ID, Date.now());
+    expect(await getLiveContext(running)).toMatchObject({ session: { id: CLAUDE_ID }, context: 130_000 });
+    note(OTHER_ID, Date.now());
+    expect(await getLiveContext(running)).toMatchObject({ session: { id: OTHER_ID }, context: 50_000 });
+  });
+
+  it('says nothing rather than guess between two terminals', async () => {
+    chat(CLAUDE_ID, 130_000);
+    // Left by an earlier process that had the same id.
+    note(CLAUDE_ID, Date.now() - 3_600_000);
+    expect(await getLiveContext(terminal({ shared: true }))).toEqual({ session: null, context: 0 });
+    expect(await getLiveContext(terminal({ shared: true, resumed: CLAUDE_ID }))).toMatchObject({ context: 130_000 });
+    expect(await getLiveContext(terminal())).toMatchObject({ context: 130_000 });
+    // Written before this terminal was opened.
+    expect(await getLiveContext(terminal({ startedAt: Date.now() + 60_000 }))).toEqual({ session: null, context: 0 });
+    expect(await getLiveContext(terminal({ cli: 'custom' }))).toEqual({ session: null, context: 0 });
+  });
+
+  it('reads only the end of a long log and waits for a new count after a compaction', async () => {
+    const filler = Array.from({ length: 40 }, () => claudeResult('x', 'z'.repeat(10_000)));
+    chat(CLAUDE_ID, 130_000, filler);
+    expect(await getLiveContext(terminal({ resumed: CLAUDE_ID }))).toMatchObject({ context: 130_000 });
+    chat(CLAUDE_ID, 130_000, [{ type: 'system', subtype: 'compact_boundary' }]);
+    expect(await getLiveContext(terminal({ resumed: CLAUDE_ID }))).toMatchObject({ session: { id: CLAUDE_ID }, context: 0 });
   });
 });
 

@@ -43,7 +43,7 @@
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng (build/test đã chạy), cập nhật `README.md`, `docs/HISTORY.md` (thêm mục mới ở đầu) và `.agents/context_handoff.md`. Chỉ thêm vào `AGENTS.md` khi có quy tắc mới mà mọi phiên cần biết, viết một dòng ngắn.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **48/48 files / 249/249 tests PASS (3 workers)**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **49/49 files / 255/255 tests PASS (3 workers)**).
 - **Lịch sử & ghi chú kỹ thuật:** `docs/HISTORY.md`. Chỉ tìm phần liên quan tới file sắp sửa, không đọc cả file.
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 

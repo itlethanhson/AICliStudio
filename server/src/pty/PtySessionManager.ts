@@ -82,6 +82,7 @@ export class PtySession {
   private attachBytes = 0;
   private screen: HeadlessScreenBuffer;
   private startedAtIso = new Date().toISOString();
+  private resumed?: string;
   private graceTimer: NodeJS.Timeout | null = null;
   private retentionTimer: NodeJS.Timeout | null = null;
   private bufferPollTimer: NodeJS.Timeout | null = null;
@@ -141,6 +142,11 @@ export class PtySession {
     });
   }
 
+  /** What is needed to find the chat log this terminal writes to. */
+  origin(): { pid: number; startedAt: number; resumed?: string } {
+    return { pid: this.ptyProc?.pid ?? 0, startedAt: Date.parse(this.startedAtIso), resumed: this.resumed };
+  }
+
   private runTunnelCleanup(): void {
     if (this.tunnelCleaned) return;
     this.tunnelCleaned = true;
@@ -165,6 +171,7 @@ export class PtySession {
     const proc = spawnWindowsPty(launch, this.cols, this.rows);
     this.ptyProc = proc;
     this.startedAtIso = new Date().toISOString();
+    this.resumed = resume?.kind === 'id' ? resume.id : resume?.kind;
     this.state = 'running';
     void this.registry.register(this.sessionId, proc.pid);
     logger.info('PTY session started', { sessionId: this.sessionId, cli: this.cli, pid: proc.pid });

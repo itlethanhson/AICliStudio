@@ -1,6 +1,10 @@
 # Biên Bản Bàn Giao — AICliStudio
 
-> **Cập nhật:** 2026-12-27
+> **Cập nhật:** 2026-12-28
+
+### Báo ngữ cảnh phiên đang chạy · 28/12/2026
+- File: `client/src/components/LiveContextPill.tsx` (mới), `SessionInsightsModal.tsx` (`initialSession`, `reveal`), `App.tsx`, `api.ts`, `routes.ts` (`/api/sessions/:id/context`), `PtySessionManager.ts` (`origin()`), `sessionInsightsService.ts` (`getLiveContext`), `sessionTranscripts.ts` (`readLastContext`, `written`), `sessionAdvice.ts`.
+- Test: `sessionInsights.test.ts`, `insights.spec.ts` (API ngữ cảnh được giả lập vì CLI giả không ghi log). Đã đối chiếu với log và PID thật của Claude, log thật của Agy. Chưa mở Claude, Codex hay Agy thật từ trong app để xem nhãn.
 
 ### Thống kê phiên chat và tiết kiệm token · 27/12/2026
 - File mới: `shared/src/sessionInsights.ts`, `server/src/services/{sessionTranscripts,sessionInsightsService,sessionAdvice}.ts`, `client/src/components/SessionInsightsModal.tsx`. Sửa: `routes.ts` (`/api/insights/*`), `persistentContextService.ts` (che thêm token GitHub, Figma, GitLab, Slack, npm và header), `App.tsx`, `api.ts`, `index.css`.

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { BUILTIN_CLIS, isValidResize, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isValidResize, normalizeWorkspacePath, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
@@ -16,7 +16,7 @@ import { forgetAccount } from '../services/cliAccountHistory.js';
 import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
-import { getInsightOverview, getSessionInsight, listInsightSessions } from '../services/sessionInsightsService.js';
+import { getInsightOverview, getLiveContext, getSessionInsight, listInsightSessions } from '../services/sessionInsightsService.js';
 import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
@@ -1172,6 +1172,35 @@ export function createApiRouter(deps: {
       return;
     }
     res.json({ ok: true });
+  });
+
+  router.get('/sessions/:id/context', async (req, res, next) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    const root = normalizeWorkspacePath(session.workspaceRoot);
+    const shared = deps.sessions.listSessions().some(
+      (other) =>
+        other.sessionId !== session.sessionId &&
+        other.cli === session.cli &&
+        other.state !== 'exited' &&
+        normalizeWorkspacePath(other.workspaceRoot) === root
+    );
+    try {
+      res.json(
+        await getLiveContext({
+          terminalId: session.sessionId,
+          cli: session.cli,
+          workspace: session.workspaceRoot,
+          shared,
+          ...session.origin(),
+        })
+      );
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/sessions/:id/files', async (req, res, next) => {

@@ -1,12 +1,15 @@
-import type { InsightFinding, InsightFindingId, SessionInsight } from '@aiclistudio/shared';
+import { LONG_CONTEXT, type InsightFinding, type InsightFindingId, type SessionInsight } from '@aiclistudio/shared';
 import { contextOf, type Transcript } from './sessionTranscripts.js';
 
 type Analysed = Omit<SessionInsight, 'findings' | 'planText' | 'handoffText'>;
 
-/** Above this, most coding steps are paying for old chat rather than for the task at hand. */
-const LONG_CONTEXT = 100_000;
 const HEAVY_START = 20_000;
 const IDLE_MS = 5 * 60_000;
+const MANY_COMPACTIONS = 5;
+const MUCH_OUTPUT = 100_000;
+const VERY_MUCH_OUTPUT = 250_000;
+
+export const LEVEL_ORDER: Record<InsightFinding['level'], number> = { high: 0, medium: 1, info: 2 };
 
 export function shortTokens(value: number): string {
   const short = (n: number) => n.toFixed(n < 10 ? 1 : 0).replace(/\.0$/, '').replace('.', ',');
@@ -22,9 +25,12 @@ export function buildFindings(data: Analysed, transcript: Transcript): InsightFi
   const read = Math.max(1, contexts.reduce((sum, value) => sum + value, 0));
   const percent = (tokens: number) => Math.round((tokens / read) * 100);
   const found: InsightFinding[] = [];
-  const add = (id: InsightFindingId, tokens: number, title: string, detail: string, action: string) => {
+  const add = (id: InsightFindingId, tokens: number, title: string, detail: string, action: string, level?: InsightFinding['level']) => {
     const share = tokens / read;
-    found.push({ id, tokens: Math.round(tokens), title, detail, action, level: share >= 0.25 ? 'high' : share >= 0.05 ? 'medium' : 'info' });
+    found.push({
+      id, tokens: Math.round(tokens), title, detail, action,
+      level: level ?? (share >= 0.25 ? 'high' : share >= 0.05 ? 'medium' : 'info'),
+    });
   };
 
   const long = contexts.filter((value) => value > LONG_CONTEXT);
@@ -121,27 +127,44 @@ export function buildFindings(data: Analysed, transcript: Transcript): InsightFi
   }
 
   if (data.compactions >= 2) {
+    // Claude logs this as cache writes, the other CLIs as plain input.
+    const rewritten = transcript.compactions.reduce((sum, index) => sum + (calls[index] ? calls[index].cacheWrite + calls[index].input : 0), 0);
     add(
       'compactions',
-      0,
+      rewritten,
       'Phiên bị nén nhiều lần',
-      `Ngữ cảnh đã bị nén ${data.compactions} lần. Mỗi lần nén mất chi tiết nên AI thường phải đọc lại file.`,
-      'Tách việc lớn thành nhiều phiên, mỗi phiên một mục tiêu, và lưu quyết định quan trọng vào file handoff.'
+      `Ngữ cảnh đã bị nén ${data.compactions} lần${rewritten ? `, các lượt ngay sau đó phải nạp lại khoảng ${shortTokens(rewritten)} token không qua cache` : ''}. Mỗi lần nén mất chi tiết nên AI thường phải đọc lại file.`,
+      'Tách việc lớn thành nhiều phiên, mỗi phiên một mục tiêu, và lưu quyết định quan trọng vào file handoff.',
+      data.compactions >= MANY_COMPACTIONS ? 'high' : 'medium'
     );
   }
 
   const { input, cacheWrite, output } = data.totals;
-  if (output >= 50_000 && output / (input + cacheWrite + output) >= 0.4) {
+  if (output >= MUCH_OUTPUT || (output >= 50_000 && output / (input + cacheWrite + output) >= 0.4)) {
+    const { tools: code, answers } = data.written;
+    const codeShare = Math.round((code / Math.max(1, code + answers)) * 100);
+    const hidden = output - code - answers;
+    const parts = [
+      code + answers > 0 && `Phần thấy được khoảng ${shortTokens(code + answers)} (ước tính): ${codeShare}% là code và lệnh gửi cho công cụ, ${100 - codeShare}% là câu trả lời.`,
+      hidden >= output * 0.3 && `Khoảng ${shortTokens(hidden)} còn lại không có trong log, thường là phần suy nghĩ.`,
+    ].filter(Boolean);
+    const actions = [
+      hidden >= output * 0.3 && 'Giảm mức suy nghĩ (effort) cho việc đơn giản.',
+      codeShare >= 60
+        ? 'Yêu cầu chỉ sửa đoạn cần đổi thay vì viết lại cả file, dùng lại script có sẵn. Trả lời ngắn hơn chỉ giảm được ít.'
+        : 'Yêu cầu trả lời ngắn, không in lại code đã có trong file.',
+    ].filter(Boolean);
     add(
       'long-output',
       0,
       'AI viết ra nhiều',
-      `Model tạo ${shortTokens(output)} token, gồm cả phần suy nghĩ nếu CLI có ghi. Token đầu ra thường đắt hơn token đầu vào.`,
-      'Yêu cầu trả lời ngắn, chỉ sửa đoạn cần đổi thay vì viết lại cả file, giảm mức suy nghĩ cho việc đơn giản.'
+      [`Model tạo ${shortTokens(output)} token, loại thường đắt hơn token đầu vào.`, ...parts].join(' '),
+      actions.join(' '),
+      output >= VERY_MUCH_OUTPUT ? 'high' : 'medium'
     );
   }
 
-  return found.sort((a, b) => b.tokens - a.tokens);
+  return found.sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || b.tokens - a.tokens);
 }
 
 /** Orders for the AI itself, one per problem. What only the user can do stays in the finding's `action`. */
@@ -154,7 +177,7 @@ const RULES: Record<InsightFindingId, string> = {
   images: 'Chỉ chụp ảnh màn hình khi không kiểm tra được bằng chữ hoặc test.',
   'single-tool-calls': 'Gộp các lệnh và lượt đọc file độc lập vào cùng một lượt. Sửa xong một nhóm thay đổi rồi mới chạy kiểm tra.',
   compactions: 'Chia việc lớn thành các bước nhỏ và ghi quyết định quan trọng vào file handoff.',
-  'long-output': 'Trả lời ngắn. Chỉ sửa đoạn cần đổi, không viết lại hay in lại cả file.',
+  'long-output': 'Chỉ sửa đoạn cần đổi, không viết lại hay in lại cả file. Dùng lại script có sẵn thay vì viết mới. Trả lời ngắn.',
 };
 
 const DEFAULT_RULES: InsightFindingId[] = ['big-outputs', 'repeat-reads', 'single-tool-calls', 'long-output'];

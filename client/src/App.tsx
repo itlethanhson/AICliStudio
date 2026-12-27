@@ -1,11 +1,12 @@
 import { TabActivity } from './components/TabActivity';
 import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+import type { CliId, InsightSessionItem, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type ClaudeConversationItem, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliQuotaPill } from './components/CliUsagePanel';
+import { LiveContextPill } from './components/LiveContextPill';
 import { CliSettingsModal } from './components/CliSettingsModal';
 import { CheckpointTimelineModal } from './components/CheckpointTimelineModal';
 import { GitManagerModal } from './components/GitManagerModal';
@@ -395,7 +396,11 @@ export function App() {
   const [showTelegramModal, setShowTelegramModal] = useState(false);
   const [showLogsModal, setShowLogsModal] = useState(false);
   const [showInsights, setShowInsights] = useState(false);
-  const closeInsights = useCallback(() => setShowInsights(false), []);
+  const [insightChat, setInsightChat] = useState<InsightSessionItem | null>(null);
+  const closeInsights = useCallback(() => {
+    setShowInsights(false);
+    setInsightChat(null);
+  }, []);
   const [appearance, setAppearance] = useState<TerminalAppearance>(() => loadTerminalAppearance());
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     () => (localStorage.getItem('aicli_perm_mode') as PermissionMode) || 'default'
@@ -3039,6 +3044,16 @@ export function App() {
               </button>
             );
           })()}
+          {session && isSessionActive && (
+            <LiveContextPill
+              key={session.sessionId}
+              sessionId={session.sessionId}
+              onOpen={(chat) => {
+                setInsightChat(chat);
+                setShowInsights(true);
+              }}
+            />
+          )}
           <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
           {workspacePath && (
             <button
@@ -3795,11 +3810,12 @@ export function App() {
       {showInsights && workspacePath && (
         <SessionInsightsModal
           workspacePath={workspacePath}
+          initialSession={insightChat}
           onInsert={
             isSessionActive
               ? (text) => {
                   setComposerDraftInjection({ id: Date.now(), text });
-                  setShowInsights(false);
+                  closeInsights();
                 }
               : undefined
           }
