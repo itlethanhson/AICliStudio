@@ -58,7 +58,7 @@ describe('telegramBridgeService', () => {
   function fixture() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-menu-'));
     tempDirs.push(dir);
-    const sessions = new PtySessionManager(new ProcessRegistry(path.join(dir, 'run')), 2);
+    const sessions = new PtySessionManager(new ProcessRegistry(path.join(dir, 'run')));
     const bridge = new TelegramBridgeService(sessions, path.join(dir, 'test.json'));
     const calls: any[] = [];
     const writes: string[] = [];
@@ -197,6 +197,31 @@ describe('telegramBridgeService', () => {
     } finally { bridge.dispose(); }
   });
 
+  it('keeps the tabs menu within Telegram limits when many sessions run', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-tg-'));
+    tempDirs.push(dir);
+    const sessions = new PtySessionManager(new ProcessRegistry(path.join(dir, 'run')));
+    const bridge = new TelegramBridgeService(sessions, path.join(dir, 'telegram.json'));
+    const many = Array.from({ length: 50 }, (_, i) => ({
+      sessionId: `${String(i).padStart(8, '0')}-x`, state: 'running', cli: 'codex', workspaceRoot: dir,
+    }));
+    Object.assign(sessions, { listSessions: () => many });
+    const calls: any[] = [];
+    const svc = bridge as any;
+    svc.callTelegram = async (_method: string, body: any) => { calls.push(body); return {}; };
+    try {
+      await svc.sendTabsMenu();
+      const buttons = calls[0].reply_markup.inline_keyboard.flat();
+      expect(buttons.length).toBeLessThanOrEqual(100);
+      expect(buttons.at(-1).callback_data).toBe('nw:menu');
+      expect(calls[0].text).toContain('(50)');
+      expect(calls[0].text).toContain('20 phiên khác');
+      expect(calls[0].text.length).toBeLessThanOrEqual(4096);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it('masks bot tokens and persists config safely without exposing raw token', () => {
     expect(maskBotToken('123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ')).toBe('123456...WXYZ');
     expect(maskBotToken('')).toBe('');
@@ -205,7 +230,7 @@ describe('telegramBridgeService', () => {
     tempDirs.push(tmpDir);
     const cfgPath = path.join(tmpDir, 'telegram.json');
     const registry = new ProcessRegistry(path.join(tmpDir, 'run'));
-    const sessions = new PtySessionManager(registry, 2);
+    const sessions = new PtySessionManager(registry);
     const bridge = new TelegramBridgeService(sessions, cfgPath);
 
     try {

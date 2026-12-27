@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { AgyAdapter } from './adapters/AgyAdapter.js';
@@ -18,6 +17,7 @@ import { ProcessRegistry } from './pty/processRegistry.js';
 import { PtySessionManager } from './pty/PtySessionManager.js';
 import { TelegramBridgeService } from './services/telegramBridgeService.js';
 import { AuthService } from './security/auth.js';
+import { openBrowser } from './utils/openBrowser.js';
 import { WorkspaceGuard } from './security/workspaceGuard.js';
 import { WsGateway } from './ws/WsGateway.js';
 
@@ -41,7 +41,7 @@ async function startServer(): Promise<void> {
   const viteDev = process.argv.includes('--vite-dev');
   const auth = new AuthService(config.port, undefined, viteDev);
   const guard = new WorkspaceGuard(config.allowedRoots);
-  const sessions = new PtySessionManager(registry, 4);
+  const sessions = new PtySessionManager(registry);
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
@@ -54,7 +54,7 @@ async function startServer(): Promise<void> {
 
   const app = express();
   const server = http.createServer(app);
-  const wsGateway = new WsGateway(server, auth, sessions, config.maxConcurrentWs);
+  const wsGateway = new WsGateway(server, auth, sessions);
 
   let shuttingDown = false;
   const shutdown = (reason: string) => {
@@ -105,12 +105,7 @@ async function startServer(): Promise<void> {
     console.log(`========================================\n`);
 
     if (!viteDev && config.autoOpenBrowser && fs.existsSync(clientDistDir) && process.env.AICLI_NO_OPEN !== '1') {
-      // rundll32.exe is a GUI-subsystem binary, so it opens the browser without flashing a cmd.exe console window
-      spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }).unref();
+      openBrowser(url);
     }
   });
 

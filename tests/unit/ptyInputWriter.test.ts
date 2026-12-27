@@ -60,6 +60,32 @@ describe('createPtyInputWriter', () => {
     writer.dispose();
   });
 
+  it.each(['codex', 'claude', 'agy'] as const)('keeps a lone Esc apart from the input that follows on %s', (cli) => {
+    vi.useFakeTimers();
+    const written: string[] = [];
+    const writer = createPtyInputWriter(cli, (text) => written.push(text));
+
+    writer.write(Buffer.from('\x1b'));
+    writer.write(Buffer.from('\x1b[I'));
+    writer.write(Buffer.from('a'));
+    expect(written).toEqual(['\x1b']);
+    vi.advanceTimersByTime(60);
+    expect(written).toEqual(['\x1b', '\x1b[I', 'a']);
+
+    // Two Esc presses stay two presses; whole sequences and later input are not delayed.
+    writer.write(Buffer.from('\x1b'));
+    writer.write(Buffer.from('\x1b'));
+    writer.write(Buffer.from('b'));
+    vi.advanceTimersByTime(60);
+    expect(written.slice(3)).toEqual(['\x1b', '\x1b']);
+    vi.advanceTimersByTime(60);
+    expect(written.slice(5)).toEqual(['b']);
+    writer.write(Buffer.from('\x1b[A'));
+    writer.write(Buffer.from('c'));
+    expect(written.slice(6)).toEqual(['\x1b[A', 'c']);
+    writer.dispose();
+  });
+
   it('cancels pending paced writes when disposed', () => {
     vi.useFakeTimers();
     const written: string[] = [];

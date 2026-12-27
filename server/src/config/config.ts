@@ -10,7 +10,6 @@ export interface AppConfig {
   recentWorkspaces: string[];
   allowedRoots: string[];
   envPassthrough: string[];
-  maxConcurrentWs: number;
   defaultCli: CliId;
   defaultPermissionMode: PermissionMode;
   defaultReasoningEffort: ReasoningEffort;
@@ -50,7 +49,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   recentWorkspaces: [],
   allowedRoots: [],
   envPassthrough: ['OPENAI_API_KEY', 'CODEX_HOME', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY'],
-  maxConcurrentWs: 8,
   defaultCli: 'codex',
   defaultPermissionMode: 'default',
   defaultReasoningEffort: 'default',
@@ -73,7 +71,6 @@ export function loadConfig(): AppConfig {
       recentWorkspaces: Array.isArray(raw.recentWorkspaces) ? raw.recentWorkspaces : [],
       allowedRoots: Array.isArray(raw.allowedRoots) ? raw.allowedRoots : [],
       envPassthrough: Array.isArray(raw.envPassthrough) ? raw.envPassthrough : DEFAULT_CONFIG.envPassthrough,
-      maxConcurrentWs: Math.max(8, Number(raw.maxConcurrentWs) || DEFAULT_CONFIG.maxConcurrentWs),
     };
   } catch {
     return { ...DEFAULT_CONFIG };

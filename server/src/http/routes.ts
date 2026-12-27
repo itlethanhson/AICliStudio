@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { BUILTIN_CLIS, isValidResize, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isValidResize, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
@@ -12,8 +12,11 @@ import type { PtySessionManager } from '../pty/PtySessionManager.js';
 import type { AuthService } from '../security/auth.js';
 import type { WorkspaceGuard } from '../security/workspaceGuard.js';
 import { isAllowedImageMime, saveFileAttachment, saveImageAttachment } from '../services/attachmentService.js';
+import { forgetAccount } from '../services/cliAccountHistory.js';
+import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
-import { getClaudeQuota, getClaudeUsage } from '../services/claudeUsageService.js';
+import { listClaudeConversations } from '../services/claudeConversationService.js';
+import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
   deleteTunnelProfile,
@@ -366,7 +369,10 @@ export function createApiRouter(deps: {
     try {
       const settings = getCliSettingsView();
       const models = await listCodexModels();
-      res.json({ ...settings, codex: { ...settings.codex, models } });
+      res.json({
+        claude: { ...settings.claude, latestModels: getLatestClaudeModels() },
+        codex: { ...settings.codex, models },
+      });
     } catch (error) {
       next(error);
     }
@@ -403,6 +409,41 @@ export function createApiRouter(deps: {
 
   router.get('/cli/claude/quota', (_req, res) => {
     res.json({ quota: getClaudeQuota() });
+  });
+
+  const cliAuthRoute = (path: string) => `/cli/:cli(claude|codex)/${path}`;
+  const cliAuthAction = (action: (cli: AuthCli, body: any) => unknown): express.RequestHandler => async (req, res) => {
+    try {
+      res.json(await action(req.params.cli as AuthCli, req.body));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  router.get(cliAuthRoute('login'), cliAuthAction(getCliLogin));
+  router.post(cliAuthRoute('login'), cliAuthAction(startCliLogin));
+  router.delete(cliAuthRoute('login'), cliAuthAction(cancelCliLogin));
+  router.post(cliAuthRoute('login/code'), cliAuthAction((cli, body) => submitCliLoginCode(cli, body?.code)));
+  router.post(cliAuthRoute('logout'), cliAuthAction(async (cli) => ({ plan: await logoutCli(cli) })));
+  router.delete(cliAuthRoute('accounts/:id'), (req, res, next) => {
+    try {
+      forgetAccount(req.params.cli as AuthCli, String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/cli/claude/conversations', async (req, res, next) => {
+    const validation = deps.guard.validateWorkspaceRoot(
+      typeof req.query.workspace === 'string' ? req.query.workspace.trim() : ''
+    );
+    if (!validation.ok) {
+      res.status(403).json({ error: validation.reason });
+      return;
+    }
+    try {
+      res.json({ conversations: await listClaudeConversations(validation.realPath) });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.get('/cli/claude/usage', async (req, res) => {
@@ -1039,7 +1080,7 @@ export function createApiRouter(deps: {
       res.status(400).json({ error: 'INVALID_CONVERSATION_ID' });
       return;
     }
-    const resume = cli === 'agy' && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
+    const resume = (cli === 'agy' || cli === 'claude') && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
     const tunnelId = typeof body.tunnelId === 'string' && body.tunnelId.trim() ? body.tunnelId.trim() : undefined;
 
     let activeTunnel: ActiveSessionTunnel | null = null;
@@ -1077,10 +1118,6 @@ export function createApiRouter(deps: {
     } catch (err) {
       releaseTunnel();
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg === 'MAX_SESSIONS_REACHED') {
-        res.status(409).json({ error: 'MAX_SESSIONS_REACHED' });
-        return;
-      }
       res.status(500).json({ error: msg });
     }
   });

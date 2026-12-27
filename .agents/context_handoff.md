@@ -2,6 +2,39 @@
 
 > **Cập nhật:** 2026-12-27
 
+### Tài khoản Claude và Codex đã dùng · 27/12/2026
+- File: `server/src/services/cliAccountHistory.ts`, `claudeUsageService.ts` (`storedQuota`), `codexUsageService.ts`, `server/scripts/claude-statusline.mjs` (`others`), `CliUsagePanel.tsx` (`SavedAccounts`). API: `accounts` trong `/usage`, `DELETE /api/cli/{claude,codex}/accounts/:id`.
+- Test: `cliAccountHistory.test.ts`, `claudeUsage.test.ts`, `account.spec.ts`. Đã đọc tài khoản thật của cả hai CLI vào thư mục tạm. Chưa thử đổi giữa hai tài khoản thật.
+
+### Khôi phục tab lúc mở trang · 27/12/2026
+- Trước đây tab, CLI hoặc workspace chọn khi `GET /api/cli/status` chưa trả về bị `setTabs(restored.tabs)` ghi đè. Đã sửa trong `App.tsx` (`tabsRestored`).
+- Test: ca E2E `choices made while the CLI check is still running are kept`. Bỏ `untilRestored()` khỏi `fixtures/test.ts` vì không cần nữa.
+
+### Nút trả lời menu quyền · 27/12/2026
+- File: `server/src/pty/ptyInputWriter.ts` (`ESC_PACE_MS`), `client/src/terminal/{TerminalView.tsx,terminalSend.ts}` (`onResize`, `moveAnswer`).
+- Test: `ptyInputWriter.test.ts`, `terminalSend.test.ts`, ca E2E `menu buttons keep working once the terminal is full` (lỗi trên bản cũ, đạt trên bản mới). Chưa thử với Codex và Claude thật.
+
+### Đăng nhập, đăng xuất Claude và Codex · 27/12/2026
+- API: `GET/POST/DELETE /api/cli/{claude,codex}/login`, `POST /api/cli/claude/login/code`, `POST /api/cli/{claude,codex}/logout`. Client hỏi trạng thái mỗi 1,5 giây; lượt đăng nhập vẫn chạy khi đóng bảng, tự hủy sau 10 phút.
+- Test: `tests/unit/cliAuth.test.ts` (CLI giả; `claude.exe` giả là chính Node chạy file `auth` trong HOME tạm), `tests/e2e/account.spec.ts` (chặn API).
+- Đã thử với CLI thật trên cấu hình tạm: Claude 2.1.358 (lấy URL, mã sai, đăng xuất), Codex 0.180.0 (lấy URL, hủy, đăng xuất, trả cổng 1455). Chưa thử trọn lượt đăng nhập thành công bằng tài khoản thật.
+- Chưa có: đăng nhập Claude Console, SSO, Codex device code.
+
+### Mở lại phiên Claude · 27/12/2026
+- Trước đây ô chọn phiên chỉ đọc Agy và server bỏ qua `conversationId` của Claude. Đã thêm `claudeConversationService.ts`, `GET /api/cli/claude/conversations`, `--resume` trong `ClaudeAdapter`, `renderClaudeConversationSelect()` trong `App.tsx`.
+- Danh sách bỏ phiên trống và phiên `claude -p` (`entrypoint` bắt đầu bằng `sdk`). Tên lấy theo thứ tự: tự đặt, AI đặt, câu hỏi đầu tiên.
+- Test: `claudeConversations.test.ts`, `claudeAdapter.test.ts`, `workspaceTabs.test.ts` và một ca E2E chặn `POST /api/sessions` để không chạy Claude thật.
+- Chưa làm: Codex (`CodexAdapter` khai báo `supportsResume` nhưng không truyền tham số resume), đổi tên và xóa phiên Claude.
+
+### Tên model Claude · 27/12/2026
+- Menu Model và thanh dưới hiện tên kèm phiên bản. Nới bề rộng ô Model trong Composer (trước đây cắt ở 100 px). Test ở `tests/unit/claudeModels.test.ts`.
+- Menu model Claude có thêm menu con Effort. Đổi effort trong menu model giờ áp dụng ngay cho phiên đang chạy (Claude, Codex, Agy).
+
+### Bỏ giới hạn 4 tab · 27/12/2026
+- Gỡ trần 4 PTY (`PtySessionManager`, `index.ts`), trần 8 WS (`WsGateway`, `config.ts`) và nhánh 409 trong `routes.ts`. Khóa `maxConcurrentWs` cũ trong `config.json` không còn tác dụng.
+- `TerminalView.tsx`: tối đa 12 terminal WebGL, phần còn lại dùng canvas. `App.tsx`/`index.css`: cuộn tới tab đang chọn, `+ Tab` dính bên phải. `telegramBridgeService.ts`: `/tabs` hiện tối đa 30 phiên.
+- Ca E2E mở 10 tab chạy cùng lúc thay cho ca từ chối tab thứ 5.
+
 ### Gói F · Đo độ bền · 27/12/2026
 - `tests/stability/soak.ts`: chế độ `soak` (4 PTY in liên tục, Ctrl+C mỗi 10 giây, mỗi phút ghi RSS/CPU server, CLI giả, TCP, replay của 1 PTY xoay vòng) và `cycle` (50 lượt mở/gửi/đóng, chụp sau mỗi 10 lượt, +5 giây và +70 giây). `tests/stability/package.json` đặt `type: module` cho `tsx`.
 - `fake-cli.mjs` thêm `/stream` (`FAKE_CLI_STREAM_LPS`). `studio.ts` thêm `pid` và tham số `fakeCliEnv` (env PTY đi qua `buildWhitelistedPtyEnv`, phải truyền qua `custom_clis.json`).

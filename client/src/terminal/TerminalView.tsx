@@ -43,6 +43,11 @@ interface TerminalViewProps {
   onError: (msg: string) => void;
 }
 
+// Chrome keeps about 16 WebGL contexts per page and drops the oldest one beyond that,
+// which would blank an open terminal. Terminals past this count use the canvas renderer.
+const MAX_WEBGL_TERMINALS = 12;
+let webglTerminals = 0;
+
 export function TerminalView({
   cli,
   sessionId,
@@ -184,20 +189,34 @@ export function TerminalView({
         canvasAddon = null;
       }
     };
-    try {
-      webglAddon = new WebglAddon();
-      webglAddon.onContextLoss(() => {
-        try {
-          webglAddon?.dispose();
-        } catch {
-          // Ignore
-        }
+    let holdsWebglSlot = false;
+    const releaseWebglSlot = () => {
+      if (!holdsWebglSlot) return;
+      holdsWebglSlot = false;
+      webglTerminals--;
+    };
+    if (webglTerminals < MAX_WEBGL_TERMINALS) {
+      holdsWebglSlot = true;
+      webglTerminals++;
+      try {
+        webglAddon = new WebglAddon();
+        webglAddon.onContextLoss(() => {
+          try {
+            webglAddon?.dispose();
+          } catch {
+            // Ignore
+          }
+          webglAddon = null;
+          releaseWebglSlot();
+          loadCanvasFallback();
+        });
+        term.loadAddon(webglAddon);
+      } catch {
         webglAddon = null;
+        releaseWebglSlot();
         loadCanvasFallback();
-      });
-      term.loadAddon(webglAddon);
-    } catch {
-      webglAddon = null;
+      }
+    } else {
       loadCanvasFallback();
     }
 
@@ -428,6 +447,14 @@ export function TerminalView({
       if (!menu) sender.resetAnswer();
       onMenuChange(menu ? { ...menu, screen } : null);
     }
+    // A resize shifts the visible lines without any output. Read the open menu again,
+    // otherwise its buttons keep comparing with the old screen and refuse every click.
+    const onResize = term.onResize(() => {
+      // With output on the way, updateMenu runs after it anyway.
+      if (disposed || !lastMenu || pendingBytes || menuTimer !== undefined) return;
+      sender.moveAnswer(lastMenu, visibleTerminalText(term));
+      updateMenu();
+    });
     onRegisterRawSender?.(async (raw, id, expected) => {
       const result = await sender.quickReply(raw, id,
         () => pendingBytes ? null : visibleTerminalText(term), expected);
@@ -643,6 +670,7 @@ export function TerminalView({
       viewport?.removeEventListener('scroll', handleViewport);
       onScroll.dispose();
       onLine.dispose();
+      onResize.dispose();
       activity.reset();
       termDataDisp.dispose();
       termSelDisp.dispose();
@@ -657,6 +685,7 @@ export function TerminalView({
       } catch {
         // Ignore if already disposed
       }
+      releaseWebglSlot();
       try {
         canvasAddon?.dispose();
       } catch {

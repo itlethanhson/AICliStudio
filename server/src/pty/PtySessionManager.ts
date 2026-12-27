@@ -497,13 +497,11 @@ export class PtySessionManager {
   private readonly sessions = new Map<string, PtySession>();
   private readonly adapters = new Map<CliId, PtyCliAdapter>();
   private readonly registry: ProcessRegistry;
-  private readonly maxSessions: number;
   private readonly dataListeners = new Set<(info: PtySessionInfo, raw: string) => void>();
   private readonly exitListeners = new Set<(info: PtySessionInfo, exitCode: number) => void>();
 
-  constructor(registry: ProcessRegistry, maxSessions = 1) {
+  constructor(registry: ProcessRegistry) {
     this.registry = registry;
-    this.maxSessions = maxSessions;
   }
 
   onSessionData(listener: (info: PtySessionInfo, raw: string) => void): () => void {
@@ -563,9 +561,6 @@ export class PtySessionManager {
       onTunnelCleanup?: () => void;
     }
   ): PtySessionInfo {
-    if (this.activeSessionCount() >= this.maxSessions) {
-      throw new Error('MAX_SESSIONS_REACHED');
-    }
     const adapter = this.adapters.get(cli);
     if (!adapter) {
       throw new Error(`UNKNOWN_CLI:${cli}`);

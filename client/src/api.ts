@@ -1,4 +1,4 @@
-import type { CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
+import type { AuthCli, CliLoginState, CliPlan, CliQuotaWindow, CliUsageView, CliId, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 
 const TOKEN_STORAGE_KEY = 'aiclistudio_session_token';
 
@@ -309,6 +309,7 @@ export interface SharedContextData {
 }
 
 export interface ClaudeSettingsView {
+  latestModels?: Record<string, string>;
   path: string;
   exists: boolean;
   baseUrl: string;
@@ -440,6 +441,13 @@ export interface AgyConversationItem {
   pinned?: boolean;
   workspace?: string;
   workspacePaths?: string[];
+}
+
+export interface ClaudeConversationItem {
+  id: string;
+  title: string;
+  size: string;
+  modified: string;
 }
 
 export interface TrashedConversationItem {
@@ -659,6 +667,14 @@ export const api = {
   getClaudeQuota: () => apiFetch<{ quota: CliQuotaWindow[] }>('/api/cli/claude/quota'),
   getClaudeUsage: (forceRefresh = false) =>
     apiFetch<CliUsageView>(`/api/cli/claude/usage${forceRefresh ? '?refresh=1' : ''}`),
+  getCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`),
+  startCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`, { method: 'POST' }),
+  cancelCliLogin: (cli: AuthCli) => apiFetch<CliLoginState>(`/api/cli/${cli}/login`, { method: 'DELETE' }),
+  submitCliLoginCode: (cli: AuthCli, code: string) =>
+    apiFetch<CliLoginState>(`/api/cli/${cli}/login/code`, { method: 'POST', body: JSON.stringify({ code }) }),
+  logoutCli: (cli: AuthCli) => apiFetch<{ plan: CliPlan | null }>(`/api/cli/${cli}/logout`, { method: 'POST' }),
+  forgetCliAccount: (cli: AuthCli, id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/cli/${cli}/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getAgyAccount: (forceRefresh = false) =>
     apiFetch<AgyAccountStatus>(`/api/cli/agy/account${forceRefresh ? '?refresh=1' : ''}`),
   logoutAgyAccount: () =>
@@ -713,6 +729,10 @@ export const api = {
     }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
+  listClaudeConversations: (workspace: string) =>
+    apiFetch<{ conversations: ClaudeConversationItem[] }>(
+      `/api/cli/claude/conversations?workspace=${encodeURIComponent(workspace)}`
+    ),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
     const params = new URLSearchParams();
     if (options?.workspace) params.set('workspace', options.workspace);

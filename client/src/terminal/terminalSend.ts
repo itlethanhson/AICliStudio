@@ -164,5 +164,10 @@ export function createTerminalSender(
 
   function resetAnswer() { answered = null; }
 
-  return { setController, input, prompt, quickReply, resetAnswer };
+  // The same menu reads differently after a resize, but it is still answered.
+  function moveAnswer(before: string, after: string) {
+    if (answered === before) answered = after;
+  }
+
+  return { setController, input, prompt, quickReply, resetAnswer, moveAnswer };
 }

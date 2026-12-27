@@ -7,7 +7,7 @@ import type { AppConfig } from '../config/config.js';
 import { prepareClaudeStatusLineSettings } from '../services/claudeUsageService.js';
 import { buildWhitelistedPtyEnv } from './envBuilder.js';
 import type { PtyCliAdapter } from './PtyCliAdapter.js';
-import type { CliAvailability, PtyLaunchConfig } from './types.js';
+import type { CliAvailability, PtyLaunchConfig, ResumeTarget } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -69,6 +69,7 @@ export class ClaudeAdapter implements PtyCliAdapter {
   buildPtyLaunchConfig(options: {
     cwd: string;
     model?: string;
+    resume?: ResumeTarget;
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort;
   }): PtyLaunchConfig {
@@ -78,6 +79,11 @@ export class ClaudeAdapter implements PtyCliAdapter {
     }
 
     const cliArgs: string[] = [];
+    if (options.resume?.kind === 'latest') {
+      cliArgs.push('--continue');
+    } else if (options.resume?.kind === 'id') {
+      cliArgs.push('--resume', options.resume.id);
+    }
     if (options.model) {
       cliArgs.push('--model', options.model);
     }

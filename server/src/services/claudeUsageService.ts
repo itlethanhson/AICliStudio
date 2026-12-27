@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import type { CliQuotaWindow, CliUsageView, CliPlan } from '@aiclistudio/shared';
+import { dataDir, listEarlierAccounts, rememberAccount } from './cliAccountHistory.js';
 import { getTokenUsage, type UsageEntry } from './tokenUsageService.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,12 +13,12 @@ const execFileAsync = promisify(execFile);
 const PLAN_TTL_MS = 55_000;
 const STATUSLINE_SCRIPT = fileURLToPath(new URL('../../scripts/claude-statusline.mjs', import.meta.url));
 
-function dataDir(): string {
-  return process.env.AICLI_DATA_DIR || path.join(os.homedir(), '.aiclistudio');
+export function claudeConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 
-function claudeConfigDir(): string {
-  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+function claudeStateFile(): string {
+  return path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 }
 
 function rateLimitsFile(): string {
@@ -72,17 +73,27 @@ function hasGitBash(): boolean {
   );
 }
 
-export function getClaudeQuota(now = Date.now()): CliQuotaWindow[] {
+/** Newest model id per family (opus, sonnet...) in the list Claude Code caches, which its aliases point to. */
+export function getLatestClaudeModels(): Record<string, string> {
+  const latest: Record<string, { id: string; version: number }> = {};
+  for (const id of Object.keys(readJson(claudeStateFile())?.additionalModelCostsCache ?? {})) {
+    const m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
+    if (!m) continue;
+    const version = Number(m[2]) * 100 + Number(m[3] ?? 0);
+    if (!latest[m[1]] || version > latest[m[1]].version) latest[m[1]] = { id, version };
+  }
+  return Object.fromEntries(Object.entries(latest).map(([family, { id }]) => [family, id]));
+}
+
+/** The last limits the status line stored for one account. Other accounts' numbers would be misleading. */
+function storedQuota(account: string | null, now: number): CliQuotaWindow[] {
   const stored = readJson(rateLimitsFile());
-  if (!stored?.windows) return [];
-  const accountFile = path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
-  const account = readJson(accountFile)?.oauthAccount?.accountUuid ?? null;
-  // Numbers captured for another login would be misleading.
-  if (stored.account !== account) return [];
+  const windows = stored?.account === account ? stored?.windows : account && stored?.others?.[account];
+  if (!windows) return [];
 
   const quota: CliQuotaWindow[] = [];
   for (const key of ['five_hour', 'seven_day'] as const) {
-    const win = stored.windows[key];
+    const win = windows[key];
     if (!Number.isFinite(win?.usedPercentage) || !Number.isFinite(win?.resetsAt)) continue;
     const resetsAtMs = win.resetsAt * 1000;
     if (win.usedPercentage < 0 || !Number.isFinite(new Date(resetsAtMs).getTime()) ||
@@ -93,6 +104,16 @@ export function getClaudeQuota(now = Date.now()): CliQuotaWindow[] {
       resetsAt: new Date(resetsAtMs).toISOString(),
       capturedAt: new Date(win.capturedAt).toISOString(),
     });
+  }
+  return quota;
+}
+
+export function getClaudeQuota(now = Date.now()): CliQuotaWindow[] {
+  const login = readJson(claudeStateFile())?.oauthAccount;
+  const account = login?.accountUuid ?? null;
+  const quota = storedQuota(account, now);
+  if (account && typeof login.emailAddress === 'string' && quota.length) {
+    rememberAccount('claude', { id: account, email: login.emailAddress, quota }, now);
   }
   return quota;
 }
@@ -138,7 +159,9 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
   if (!claudeExe) return null;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(claudeExe, ['auth', 'status'], { timeout: 10_000, windowsHide: true }));
+    ({ stdout } = await execFileAsync(claudeExe, ['auth', 'status'], {
+      timeout: 10_000, windowsHide: true, cwd: os.homedir(),
+    }));
   } catch (err) {
     // The command exits with code 1 when logged out but still prints its JSON.
     stdout = String((err as { stdout?: string }).stdout ?? '');
@@ -153,6 +176,14 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
       subscriptionType: text(raw.subscriptionType),
     };
     planCache = { at: Date.now(), plan };
+    if (plan.loggedIn && plan.email) {
+      const login = readJson(claudeStateFile())?.oauthAccount;
+      rememberAccount('claude', {
+        id: login?.emailAddress === plan.email ? login?.accountUuid : undefined,
+        email: plan.email,
+        subscriptionType: plan.subscriptionType,
+      });
+    }
     return plan;
   } catch {
     return null;
@@ -161,5 +192,11 @@ export async function getClaudePlan(claudeExe: string | null, forceRefresh = fal
 
 export async function getClaudeUsage(claudeExe: string | null, forceRefresh = false): Promise<CliUsageView> {
   const [plan, tokens] = await Promise.all([getClaudePlan(claudeExe, forceRefresh), getClaudeTokenUsage()]);
-  return { plan, quota: plan?.loggedIn === false ? [] : getClaudeQuota(), ...tokens };
+  const quota = plan?.loggedIn === false ? [] : getClaudeQuota();
+  // Sessions keep reporting while no page is open, so the status line file can be newer than the history.
+  const accounts = listEarlierAccounts('claude', plan).map((a) => {
+    const latest = storedQuota(a.id, Date.now());
+    return latest.length ? { ...a, quota: latest } : a;
+  });
+  return { plan, quota, accounts, ...tokens };
 }

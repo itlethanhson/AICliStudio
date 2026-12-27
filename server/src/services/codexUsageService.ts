@@ -5,6 +5,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import type { CliPlan, CliQuotaWindow, CliUsageView } from '@aiclistudio/shared';
 import { resolveCodexEntry } from '../adapters/CodexAdapter.js';
+import { listEarlierAccounts, rememberAccount } from './cliAccountHistory.js';
 import { getTokenUsage, type UsageEntry } from './tokenUsageService.js';
 
 type Snapshot = Pick<CliUsageView, 'plan' | 'quota'>;
@@ -26,14 +27,22 @@ export function codexWindows(limits?: Limits, now = Date.now()): CliQuotaWindow[
   return windows;
 }
 
+/** Runs the installed Codex CLI in the background, without a console window. */
+export function codexCommand(args: string[]): { file: string; args: string[] } | null {
+  const entry = resolveCodexEntry();
+  if (!entry) return null;
+  if (entry.mode === 'node-js') return { file: process.execPath, args: [entry.targetPath, ...args] };
+  return {
+    file: 'powershell.exe',
+    args: ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-NonInteractive', '-File', entry.targetPath, ...args],
+  };
+}
+
 // Only ask the installed CLI for its public account summary and limits. No chat thread is opened.
 async function readAccount(): Promise<Snapshot> {
-  const entry = resolveCodexEntry();
-  if (!entry) return { plan: null, quota: [] };
-  const isJs = entry.mode === 'node-js';
-  const args = isJs ? [entry.targetPath] :
-    ['-NoLogo', '-NoProfile', '-WindowStyle', 'Hidden', '-NonInteractive', '-File', entry.targetPath];
-  const child = spawn(isJs ? process.execPath : 'powershell.exe', [...args, 'app-server', '--listen', 'stdio://'], {
+  const command = codexCommand(['app-server', '--listen', 'stdio://']);
+  if (!command) return { plan: null, quota: [] };
+  const child = spawn(command.file, command.args, {
     windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], cwd: os.homedir(),
   });
   return new Promise(resolve => {
@@ -98,6 +107,10 @@ export async function getCodexAccount(refresh = false): Promise<Snapshot> {
   }
   pending = readAccount().catch((): Snapshot => ({ plan: null, quota: [] })).then(data => {
     cached = { at: Date.now(), data };
+    const { plan, quota } = data;
+    if (plan?.loggedIn && plan.email) {
+      rememberAccount('codex', { email: plan.email, subscriptionType: plan.subscriptionType, quota });
+    }
     return data;
   }).finally(() => { pending = undefined; });
   return pending;
@@ -144,5 +157,5 @@ export function getCodexTokenUsage(now = Date.now()) {
 
 export async function getCodexUsage(refresh = false): Promise<CliUsageView> {
   const [account, tokens] = await Promise.all([getCodexAccount(refresh), getCodexTokenUsage()]);
-  return { ...account, ...tokens };
+  return { ...account, accounts: listEarlierAccounts('codex', account.plan), ...tokens };
 }

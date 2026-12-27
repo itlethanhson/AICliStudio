@@ -37,9 +37,32 @@ export interface CliPlan {
   subscriptionType: string | null;
 }
 
+/** CLIs whose own login the settings panel can manage (Agy has a separate flow). */
+export type AuthCli = 'claude' | 'codex';
+
+export interface CliLoginState {
+  status: 'idle' | 'pending' | 'success' | 'failed';
+  /** Sign-in page, for when the browser did not open by itself. */
+  url: string | null;
+  /** The sign-in page can show a code that must be pasted back. */
+  acceptsCode: boolean;
+  error: string | null;
+}
+
+/** An account that was logged in on this machine, with the last limits seen for it. */
+export interface CliSavedAccount {
+  id: string;
+  email: string;
+  subscriptionType: string | null;
+  lastSeenAt: string;
+  quota: CliQuotaWindow[];
+}
+
 export interface CliUsageView {
   plan: CliPlan | null;
   quota: CliQuotaWindow[];
+  /** Earlier accounts, without the one in `plan`. */
+  accounts: CliSavedAccount[];
   today: CliModelUsage[];
   last7Days: CliModelUsage[];
 }

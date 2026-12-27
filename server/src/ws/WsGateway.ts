@@ -12,8 +12,7 @@ export class WsGateway {
   constructor(
     server: Server,
     private readonly auth: AuthService,
-    private readonly sessions: PtySessionManager,
-    private readonly maxConcurrentWs: number
+    private readonly sessions: PtySessionManager
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -23,12 +22,6 @@ export class WsGateway {
     server.on('upgrade', (req, socket, head) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (url.pathname !== '/ws') {
-        socket.destroy();
-        return;
-      }
-
-      if (this.connections.size >= this.maxConcurrentWs) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
         socket.destroy();
         return;
       }

@@ -17,6 +17,7 @@ export interface WorkspaceTab {
   viewMode: 'terminal' | 'structured';
   structuredCards: StructuredLogCard[];
   agyConversationId: string;
+  claudeConversationId: string;
   tunnelId?: string;
 }
 
@@ -26,6 +27,7 @@ interface PersistedTabSnapshot {
   workspacePath: string;
   sessionId: string | null;
   agyConversationId: string;
+  claudeConversationId?: string;
   viewMode: 'terminal' | 'structured';
   tunnelId?: string;
 }
@@ -61,6 +63,7 @@ export function createEmptyTab(
     viewMode: 'terminal',
     structuredCards: [],
     agyConversationId: '',
+    claudeConversationId: '',
     tunnelId: '',
     ...overrides,
   };
@@ -81,6 +84,7 @@ export function saveTabsState(
         workspacePath: t.workspacePath,
         sessionId: t.session && t.sessionState !== 'exited' ? t.session.sessionId : null,
         agyConversationId: t.agyConversationId,
+        claudeConversationId: t.claudeConversationId || undefined,
         viewMode: t.viewMode,
         tunnelId: t.tunnelId || undefined,
       })),
@@ -126,6 +130,7 @@ export function restoreTabsState(
           session: live ?? null,
           sessionState: live ? live.state : null,
           agyConversationId: item.agyConversationId || '',
+          claudeConversationId: item.claudeConversationId || '',
           viewMode: item.viewMode === 'structured' ? 'structured' : 'terminal',
           // A running session knows which tunnel it really uses
           tunnelId: (live ? live.tunnelId : item.tunnelId) || '',

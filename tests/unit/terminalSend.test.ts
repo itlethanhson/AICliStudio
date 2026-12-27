@@ -226,6 +226,18 @@ it.each(['codex','claude','agy'] as const)('protects %s against stale and duplic
   expect(await sender.quickReply('\x15', undefined, () => '')).toBe('blocked');
 });
 
+it('still blocks a second answer after the same menu moved on resize', async () => {
+  const { sender, frames } = quickFixture('codex');
+  const before = 'old line\n❯ 1. Yes\n  2. No\nesc to cancel', after = before.slice(9);
+  expect(await sender.quickReply('y\r', 'qr-y', () => before, before)).toBe('sent');
+  sender.moveAnswer(before, after);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(await sender.quickReply('y\r', 'qr-y', () => after, after)).toBe('busy');
+  sender.resetAnswer();
+  expect(await sender.quickReply('y\r', 'qr-y', () => after, after)).toBe('sent');
+  expect(frames).toEqual(['1', '1']);
+});
+
 it('reports busy, cancellation and lost control instead of claiming a reply was sent', async () => {
   const { sender, frames } = quickFixture('codex');
   const result = sender.quickReply('y\r', 'qr-y', () => '');

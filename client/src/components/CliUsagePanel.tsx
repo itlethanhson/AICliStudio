@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { CliModelUsage, CliQuotaWindow, CliUsageView } from '@aiclistudio/shared';
+import type { CliModelUsage, CliQuotaWindow, CliSavedAccount, CliUsageView } from '@aiclistudio/shared';
 import { api, ApiError } from '../api';
-import { RefreshIcon } from './Icons';
+import { CliAccountActions } from './CliAccountActions';
+import { RefreshIcon, TrashIcon } from './Icons';
 
 type Provider = 'codex' | 'claude';
 const LABEL = { codex: 'Codex', claude: 'Claude' };
@@ -46,6 +47,62 @@ function QuotaCard({ period, quota, now }: {
       </div>
       {used !== null && <span>{high && <strong>Cảnh báo · </strong>}Đã dùng {Math.round(used)}%</span>}
       {quota && <small>{resetLabel(quota, now)}<br />Cập nhật {formatTime(quota.capturedAt)}</small>}
+    </div>
+  );
+}
+
+function SavedAccounts({ cli, accounts, now, onChanged }: {
+  cli: Provider; accounts: CliSavedAccount[]; now: number; onChanged: () => void;
+}) {
+  const [error, setError] = useState(false);
+  const forget = async (account: CliSavedAccount) => {
+    if (!window.confirm(`Xóa ${account.email} khỏi danh sách? Tài khoản không bị ảnh hưởng.`)) return;
+    try {
+      await api.forgetCliAccount(cli, account.id);
+      setError(false);
+      onChanged();
+    } catch {
+      setError(true);
+    }
+  };
+  return (
+    <div role="group" aria-label={`Tài khoản ${LABEL[cli]} đã dùng`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <span style={{ fontSize: 12, fontWeight: 600 }}>Tài khoản đã dùng</span>
+      {accounts.map(account => (
+        <div key={account.id} className="quota-card cli-window">
+          <div className="cli-window-head" style={{ alignItems: 'center' }}>
+            <strong style={{ overflowWrap: 'anywhere' }}>
+              {[account.email, account.subscriptionType?.toUpperCase()].filter(Boolean).join(' · ')}
+            </strong>
+            <button type="button" className="btn btn-icon-mini" title="Xóa khỏi danh sách"
+              aria-label={`Xóa ${account.email} khỏi danh sách`} onClick={() => void forget(account)}>
+              <TrashIcon size={12} />
+            </button>
+          </div>
+          {WINDOWS.map(period => {
+            const quota = account.quota.find(q => q.key === period);
+            const used = percentage(quota, now);
+            return (
+              <div key={period} className="cli-account-window">
+                <span>{WINDOW_LABELS[period]}</span>
+                {!quota ? <span>Chưa có số liệu</span> : used === null ? (
+                  <span className="is-ready">Đã hồi lúc {formatTime(quota.resetsAt)}</span>
+                ) : (
+                  <span>
+                    <strong className={used >= 85 ? 'is-high' : undefined}>Còn {Math.max(0, 100 - Math.round(used))}%</strong>
+                    {' · '}{resetLabel(quota, now)}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          <small>Đăng nhập gần nhất {formatTime(account.lastSeenAt)}</small>
+        </div>
+      ))}
+      {error && <div role="alert" style={{ fontSize: 12, color: '#fca5a5' }}>Không xóa được tài khoản. Hãy thử lại.</div>}
+      <div className="cli-usage-note">
+        Số liệu đọc lần cuối khi tài khoản còn đăng nhập trên máy này. Dùng ở máy khác có thể làm số liệu thay đổi.
+      </div>
     </div>
   );
 }
@@ -163,6 +220,8 @@ export function CliUsagePanel({ cli }: { cli: Provider }) {
         </div>
       </div>
 
+      <CliAccountActions cli={cli} plan={usage?.plan ?? null} onChanged={() => setRevision(v => v + 1)} />
+
       {error && <div style={{ fontSize: 12, color: '#ef4444' }}>{error}</div>}
 
       {usage && (
@@ -178,6 +237,10 @@ export function CliUsagePanel({ cli }: { cli: Provider }) {
                 ? 'Chưa nhận được hạn mức từ status line của Claude. Dữ liệu có thể xuất hiện sau phản hồi trong phiên Claude mới. Dự án dùng status line riêng có thể không cung cấp số liệu.'
                 : 'Codex chưa trả về hạn mức. Kiểm tra đăng nhập ChatGPT và phiên bản CLI. Tài khoản dùng API key có thể không có số liệu này.'}
             </div>
+          )}
+          {/* A server started before this feature sends no list. */}
+          {usage.accounts?.length > 0 && (
+            <SavedAccounts cli={cli} accounts={usage.accounts} now={now} onChanged={() => setRevision(v => v + 1)} />
           )}
           <TokenTable title="Token hôm nay" rows={usage.today} />
           <TokenTable title="Token 7 ngày qua" rows={usage.last7Days} />
