@@ -408,4 +408,5 @@ Các cấu hình dưới đây lưu trong thư mục user (`%USERPROFILE%`) nên
 - [Nguyên tắc cốt lõi khi xây dựng TUI cho AI CLI (`docs/dieucanthiet.md`)](./docs/dieucanthiet.md) — Luồng dữ liệu, PTY và cơ chế điều phối khi bọc Claude Code, Codex CLI và Antigravity.
 - [Kế hoạch & ghi chú sửa lỗi (`docs/kehoach/`)](./docs/kehoach/) — Các bản kế hoạch tính năng và kế hoạch sửa lỗi đã thực hiện, lưu lại để tra cứu.
 - [Quy chuẩn Thiết kế Giao diện (`UI_DESIGN_SYSTEM.md`)](./UI_DESIGN_SYSTEM.md) — Bảng màu Dark Slate + Emerald, typography và chuẩn SVG/scrollbar.
+- [Lịch sử thay đổi (`docs/HISTORY.md`)](./docs/HISTORY.md) — Các đợt thay đổi và ghi chú kỹ thuật, chỉ tra cứu khi cần.
 - [Ngữ cảnh & Quy tắc cho AI CLI (`AGENTS.md`)](./AGENTS.md) — Tổng hợp kiến trúc, gotchas và tiến độ dùng chung cho Codex, Claude Code và Antigravity.
