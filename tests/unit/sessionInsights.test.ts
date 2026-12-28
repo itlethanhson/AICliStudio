@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getInsightOverview, getLiveContext, getSessionInsight, listInsightSessions } from '../../server/src/services/sessionInsightsService.js';
+import { getInsightOverview, getLiveContext, getSessionInsight, listCodexConversations, listInsightSessions } from '../../server/src/services/sessionInsightsService.js';
 import { redactTranscriptSecrets } from '../../server/src/services/persistentContextService.js';
 import { agyPrompt, codexPrompt, estimateTokens } from '../../server/src/services/sessionTranscripts.js';
 
@@ -179,6 +179,13 @@ describe('Context of a running terminal', () => {
     expect(await getLiveContext(terminal({ cli: 'custom' }))).toEqual({ session: null, context: 0 });
   });
 
+  it('tells a chat that is still empty after /clear from one it cannot find', async () => {
+    chat(CLAUDE_ID, 130_000);
+    note(OTHER_ID, Date.now());
+    expect(await getLiveContext(terminal())).toEqual({ session: null, context: 0, empty: true });
+    expect((await getLiveContext(terminal({ resumed: OTHER_ID }))).empty).toBeUndefined();
+  });
+
   it('reads only the end of a long log and waits for a new count after a compaction', async () => {
     const filler = Array.from({ length: 40 }, () => claudeResult('x', 'z'.repeat(10_000)));
     chat(CLAUDE_ID, 130_000, filler);
@@ -189,6 +196,28 @@ describe('Context of a running terminal', () => {
 });
 
 describe('Codex chats', () => {
+  it('finds the chat of each terminal in one workspace by when Codex was opened', async () => {
+    const now = Date.now();
+    const write = (id: string, openedAt: number, folder = 'sessions') =>
+      writeRows(path.join(root, 'codex', folder, `rollout-${id}.jsonl`), [
+        { type: 'session_meta', payload: { id, cwd: workspace, source: 'cli', timestamp: new Date(openedAt).toISOString() } },
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `Việc ${id}` }] } },
+      ]);
+    const find = async (startedAt: number, extra: object = {}) =>
+      (await getLiveContext({ terminalId: `${startedAt}${JSON.stringify(extra)}`, cli: 'codex', workspace, pid: 1, startedAt, shared: true, ...extra }, true)).session?.id;
+    // Both files are written later, with the first prompt of each chat.
+    write('one', now - 598_000);
+    write('two', now - 298_000);
+    write('old', now - 900_000, 'archived_sessions');
+    expect(await find(now - 600_000)).toBe('one');
+    expect(await find(now - 300_000)).toBe('two');
+    // Two terminals opened together, or one that has not been used yet.
+    expect(await find(now - 300_000, { crowded: true })).toBeUndefined();
+    expect(await find(now - 100_000)).toBeUndefined();
+    // An archived chat cannot be resumed.
+    expect((await listCodexConversations(workspace)).map((item) => item.id).sort()).toEqual(['one', 'two']);
+  });
+
   const usage = (input: number, cached: number, output: number, total: number) => ({
     type: 'event_msg', timestamp: time(total),
     payload: {

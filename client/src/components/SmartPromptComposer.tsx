@@ -47,6 +47,7 @@ const PINNED_PROMPTS_KEY = 'aiclistudio_pinned_prompts';
 const VOICE_LANG_KEY = 'aiclistudio_voice_lang';
 const NOTIFY_SOUND_KEY = 'aiclistudio_notify_sound';
 const QUICK_BAR_CONFIG_KEY = 'aiclistudio_quick_bar_config';
+const PREPARE_EVERY_MS = 20_000;
 
 interface QuickReplyItem {
   id: string;
@@ -510,6 +511,9 @@ export function SmartPromptComposer({
   const sendingRef = useRef(false);
   const disabled = disconnected || sending;
   const [sendNotice, setSendNotice] = useState('');
+  const [checkpointFailed, setCheckpointFailed] = useState(false);
+  // Chosen by the user after a failed checkpoint; lasts until they turn it back on or reload.
+  const [skipCheckpoint, setSkipCheckpoint] = useState(false);
 
   const [showSessionConfig, setShowSessionConfig] = useState(false);
   const configMenuRef = useRef<HTMLDivElement | null>(null);
@@ -644,14 +648,32 @@ export function SmartPromptComposer({
     sendingRef.current = true;
     setSending(true);
     setSendNotice('');
+    setCheckpointFailed(false);
     try {
+      let sent = false;
+      let missed: string | null = null;
+      const reportMissed = () => {
+        setSendNotice(`Đã gửi, nhưng chưa lưu được mốc trước prompt này. ${missed}`);
+        setCheckpointFailed(true);
+      };
       const saveCheckpoint = async () => {
-        const checkpoint = await api.createCheckpoint(sessionId, label.slice(0, 60));
-        setCheckpointStatus(checkpoint.status);
+        if (skipCheckpoint) return;
+        try {
+          const checkpoint = await api.createCheckpoint(sessionId, label.slice(0, 60));
+          setCheckpointStatus(checkpoint.status);
+        } catch (error) {
+          missed = error instanceof Error ? error.message : String(error);
+          if (sent) reportMissed();
+          throw error;
+        }
       };
       const result = await onSendToTerminal(prompt, label.startsWith('/') ? undefined : saveCheckpoint,
         automatic ? () => activity.get().phase === 'done' : undefined);
-      if (result === 'sent') return true;
+      if (result === 'sent') {
+        sent = true;
+        if (missed !== null) reportMissed();
+        return true;
+      }
       setAutoRunQueue(false);
       setSendNotice(result === 'pending-edit'
         ? 'Còn bản dán trước. Hãy xóa nội dung trong TUI trước khi gửi prompt khác.'
@@ -662,6 +684,7 @@ export function SmartPromptComposer({
     } catch (error) {
       setAutoRunQueue(false);
       setSendNotice(`Chưa gửi Enter. Lỗi checkpoint: ${error instanceof Error ? error.message : String(error)}`);
+      setCheckpointFailed(true);
       return false;
     } finally {
       sendingRef.current = false;
@@ -1138,6 +1161,15 @@ export function SmartPromptComposer({
   useEffect(() => {
     api.getCheckpoints(sessionId).then((st) => setCheckpointStatus(st)).catch(() => {});
   }, [sessionId, checkpointRefreshKey]);
+
+  // The first scan of a project can take seconds. Do it while the prompt is being typed, not after Enter.
+  const preparedAtRef = useRef(-Infinity);
+  const isTyping = !disabled && !skipCheckpoint && text.trim() !== '' && !text.startsWith('/');
+  useEffect(() => {
+    if (!isTyping || Date.now() - preparedAtRef.current < PREPARE_EVERY_MS) return;
+    preparedAtRef.current = Date.now();
+    api.prepareCheckpoint(sessionId).catch(() => {});
+  }, [isTyping, sessionId]);
 
   useEffect(() => {
     if (fileQuery === null) {
@@ -3043,6 +3075,33 @@ export function SmartPromptComposer({
           {sending && <span className="badge muted" role="status">Đang chờ gửi Enter…</span>}
           {quickNotice && <span className="badge warn" role="alert">{quickNotice}</span>}
           {sendNotice && <span className="badge warn" role="alert">{sendNotice}</span>}
+          {checkpointFailed && !skipCheckpoint && (
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Các prompt sau không tạo mốc nữa, nên /undo không quay lại được trước những prompt đó"
+              onClick={() => {
+                setSkipCheckpoint(true);
+                setCheckpointFailed(false);
+                setSendNotice('Đã tắt lưu mốc.');
+              }}
+            >
+              Tắt lưu mốc
+            </button>
+          )}
+          {skipCheckpoint && (
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Prompt đang gửi mà không lưu checkpoint. Bấm để bật lại"
+              onClick={() => {
+                setSkipCheckpoint(false);
+                setSendNotice('');
+              }}
+            >
+              Không lưu mốc · Bật lại
+            </button>
+          )}
           {localNotice && (
             <span className="badge ok" style={{ fontSize: 11 }}>
               {localNotice}

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionInfo } from '../../client/src/api.js';
-import { createEmptyTab, restoreTabsState, saveTabsState } from '../../client/src/types/workspaceTabs.js';
+import { chatIdOf, createEmptyTab, restoreTabsState, saveTabsState } from '../../client/src/types/workspaceTabs.js';
 
 const live = (sessionId: string, tunnelId?: string) =>
   ({ sessionId, cli: 'claude', workspaceRoot: 'D:/p', state: 'running', tunnelId }) as SessionInfo;
@@ -22,10 +22,11 @@ describe('workspace tabs tunnel', () => {
     expect(restoreTabsState([], 'codex', '').tabs.map((t) => t.tunnelId)).toEqual(['cn-1', '']);
   });
 
-  it('restores the Claude chat chosen for each tab', () => {
-    const a = createEmptyTab('claude', 'D:/p', { claudeConversationId: 'c1' });
-    saveTabsState([a, createEmptyTab('claude', 'D:/p')], a.id, null);
-    expect(restoreTabsState([], 'codex', '').tabs.map((t) => t.claudeConversationId)).toEqual(['c1', '']);
+  it('restores the chat of each tab for the CLI it belongs to', () => {
+    const a = createEmptyTab('claude', 'D:/p', { claudeConversationId: 'c1', codexConversationId: 'x1' });
+    saveTabsState([a, createEmptyTab('codex', 'D:/p')], a.id, null);
+    const { tabs } = restoreTabsState([], 'codex', '');
+    expect(tabs.map((t) => [chatIdOf(t, 'claude'), chatIdOf(t, 'codex'), chatIdOf(t, 'custom')])).toEqual([['c1', 'x1', ''], ['', '', '']]);
   });
 
   it('trusts the tunnel a running session really uses', () => {

@@ -276,7 +276,8 @@ export function CliQuotaPill({ cli, onClick }: { cli: Provider; onClick: () => v
       setNow(Date.now());
     };
     void load();
-    const timer = window.setInterval(load, cli === 'codex' ? 60_000 : 15_000);
+    // Codex starts a process for each read; Claude only reads a file.
+    const timer = window.setInterval(load, cli === 'codex' ? 180_000 : 15_000);
     const clock = window.setInterval(() => setNow(Date.now()), 15_000);
     window.addEventListener('cli-quota', sync);
     document.addEventListener('visibilitychange', load);

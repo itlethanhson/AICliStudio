@@ -105,7 +105,7 @@ AICliStudio/
 - Khi tải lại hoặc kết nối lại, các tab nền giữ kích thước của phiên trên server để tránh ngắt dòng sớm. Khi mở tab, terminal tự điều chỉnh theo vùng hiển thị.
 - Khi quay lại tab có thêm nội dung, thanh cuộn cập nhật theo lịch sử mới. Trên thanh công cụ mỗi TUI, nhấn **↑ Đầu** để xem dòng đầu tiên còn lưu hoặc **↓ Cuối** để về dòng mới nhất.
 - Phiên Agy mới dùng [chế độ inline](https://antigravity.google/docs/settings/?tab=cli) để cuộn lịch sử bằng chuột trong terminal. Nút **Cuối** đưa về dòng mới nhất. Khi Agy đang dùng màn hình riêng, **Đầu** gửi Ctrl+Home và **Cuối** gửi [Ctrl+End](https://antigravity.google/docs/cli/using/?app=antigravity-ide). Tùy chọn chỉ áp dụng cho phiên do AICliStudio khởi chạy.
-- Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 350 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
+- Thanh nhanh và Chat hiển thị lựa chọn theo menu đang mở. Kiểm tra kỹ mục cấp quyền lâu dài. Nếu chưa nhận diện được lựa chọn, mở Terminal để thao tác trực tiếp. Nút trả lời thông thường của Codex và Claude tách Enter khoảng 200 ms. Chuỗi phím tùy chỉnh gửi nguyên bản.
 - Telegram chỉ duyệt một lần hoặc từ chối bằng nút trong thông báo tương ứng. Để nhắn `y/n`, hãy trả lời đúng tin xin quyền. Bot bỏ qua nút cũ, menu đã đổi và yêu cầu đã xử lý. Bot cũng báo khi AI làm xong một lượt dài, xem hạn mức ba CLI (`/quota`), dừng lượt chạy (`/stop`), lưu checkpoint trước mỗi prompt và bỏ qua tin gửi lúc máy tắt. Xem [hướng dẫn Telegram](docs/TELEGRAM_BRIDGE_GUIDE.md).
 - Chạy CLI trong PTY thực sự (`node-pty` / ConPTY, không giới hạn số phiên song song, tùy RAM và CPU của máy), giữ nguyên màu sắc ANSI, spinner, tương tác TUI và phím tắt.
 - **Multi-Tab & Split View**: Thanh **Tab Bar** cho phép mở nhiều tab (`+ Tab`), chuyển qua lại không mất kết nối nền, và bật **Split View** để làm việc song song 2 khung cạnh nhau.
@@ -118,7 +118,7 @@ AICliStudio/
 - Khi tải lại trang, mỗi tab dùng đường hầm thực tế của phiên đang chạy hoặc lựa chọn đã lưu của tab trống. Nếu đường hầm đã bị xóa, hãy chọn lại hoặc chọn **Mặc định** để dùng IP máy.
 
 ### 3.3. Smart Prompt Composer (Soạn thảo thông minh)
-- Nhấn **Enter** để gửi, **Shift+Enter** để xuống dòng. Với Codex và Claude, Composer chờ khoảng 0,35–1 giây sau khi dán rồi gửi một phím Enter để CLI kịp xử lý nội dung. Không cần nhấn Enter lần hai.
+- Nhấn **Enter** để gửi, **Shift+Enter** để xuống dòng. Claude nhận Enter gần như ngay. Codex cần đọc xong bản dán, nên Composer chờ khoảng 0,3 giây với prompt ngắn và lâu hơn với prompt dài (khoảng 3 giây cho 9.000 ký tự). Không cần nhấn Enter lần hai.
 - Composer giữ nháp, tệp và mục chờ trong tab cho đến khi gửi được cả nội dung và Enter qua cùng WebSocket. Nếu kết nối gián đoạn giữa chừng, **Tự chạy** sẽ tắt. Kiểm tra terminal trước khi gửi lại để tránh lặp lệnh.
 - **Tự chạy** chỉ gửi tiếp sau khi nhận diện CLI đang chạy rồi quay lại ô nhập trống. Nếu tab báo **Chưa rõ**, hãy kiểm tra terminal trước khi bấm **Chạy ngay**. Khi có menu xác nhận, hãy chọn trong menu trước khi gửi prompt.
 - Nháp được lưu theo phiên trong `sessionStorage` của tab trình duyệt. F5 khôi phục nội dung và đường dẫn tệp đính kèm. Hàng đợi và dữ liệu ảnh không được lưu ở đây. Đóng tab CLI sẽ xóa nháp của phiên đó.
@@ -133,7 +133,9 @@ AICliStudio/
 
 ### 3.4. Shadow Git Checkpoints (`/undo` an toàn)
 - Các tab cùng workspace dùng chung kho Shadow Git tại `~/.aiclistudio/checkpoints/<hash>/.git`. Server xử lý lần lượt các thao tác checkpoint, Undo và khôi phục trong từng workspace.
-- Với prompt thông thường, Composer dán ngay vào TUI và lưu checkpoint trong lúc chờ CLI xử lý nội dung. Composer chỉ gửi Enter sau khi cả hai bước hoàn tất. Nếu terminal chưa bật chế độ dán nguyên khối, prompt nhiều dòng sẽ đợi lưu xong mới dán. Các lệnh bắt đầu bằng `/` được xử lý riêng.
+- Với Codex, Claude và Agy, Enter không chờ checkpoint: Composer gửi prompt và lưu checkpoint song song. CLI tùy chỉnh có thể chạy lệnh ngay khi nhận Enter, nên vẫn chờ lưu xong (tối đa 20 giây). Nếu terminal chưa bật chế độ dán nguyên khối, prompt nhiều dòng sẽ đợi lưu xong mới dán. Các lệnh bắt đầu bằng `/` được xử lý riêng.
+- Nếu checkpoint chưa xong sau 3 giây, server bỏ mốc đó để không lưu nhầm file AI vừa sửa, và Composer báo prompt đã gửi nhưng chưa có mốc. `/undo` không quay lại được trước prompt đó. Với dự án rất lớn, hãy mở thư mục con nhỏ hơn hoặc bấm `Tắt lưu mốc` để không quét nữa.
+- Khi bạn bắt đầu gõ, Composer nhờ server quét trước thay đổi trong dự án (tối đa 20 giây một lần) để checkpoint lúc nhấn Enter xong nhanh. Bước này không tạo checkpoint.
 - Nếu lưu lỗi, Composer giữ nháp hoặc mục chờ và tắt **Tự chạy**. Khi vẫn điều khiển cùng phiên và chưa sửa nội dung, bạn có thể gửi lại để thử lưu mà không dán trùng. Nếu mất kết nối hay đã sửa trực tiếp trong TUI, kiểm tra dòng nhập trước khi gửi lại.
 - Trước mỗi lần Undo/khôi phục, bản hiện tại được tự động sao lưu (giữ 20 bản gần nhất) và có thể lấy lại trong `/timeline`.
 
@@ -155,6 +157,8 @@ AICliStudio/
   - **Chọn & Di chuyển Conversation Antigravity (`agy` / `claude` / `codex`)**:
     - Menu **Chat** đồng bộ danh sách conversation từ `agy` CLI + `conversation_summaries.db` + trạng thái ghim (`agyhub_summaries_proto.pb`), phân nhóm **Pinned Conversations** / **Conversations**, hỗ trợ tìm kiếm nhanh và lọc chính xác theo đường dẫn workspace chuẩn hóa (`normalizeWorkspacePath`).
     - Ở tab **Claude**, menu này hiện các phiên Claude Code đã lưu của workspace đang mở (`~/.claude/projects`). Chọn một phiên để mở lại bằng `claude --resume <id>`. Chưa hỗ trợ đổi tên hoặc xóa phiên Claude tại đây.
+    - Ở tab **Codex**, menu này hiện các phiên Codex của workspace, mở lại bằng `codex resume <id>`.
+    - Tab **Claude** và **Codex** tự ghi nhớ phiên đang chạy. Restart, đổi model, đổi quyền, hoặc Start lại sau khi server dừng đều mở tiếp phiên đó. Muốn bắt đầu trống, chọn `Phiên mới` hoặc mở tab mới.
     - Phiên **Agy** mở lại bằng `--conversation <id>`. Nếu gặp `AGY_CONVERSATION_NOT_FOUND`, tự làm mới danh sách và hỏi người dùng chọn phiên mới hoặc hủy an toàn.
     - **Export / Import Conversation (Đơn lẻ & Batch Pinned)**: Trong **Cài đặt -> Tab Agy**, cho phép xuất từng conversation hoặc **`Export Pinned`** toàn bộ hội thoại đã ghim thành file `.aicli-conv.gz` để import sang máy tính khác an toàn.
 
@@ -252,7 +256,7 @@ flowchart TD
 | | `POST /api/cli/claude/login/code` | Gửi mã từ trang đăng nhập Claude (`code`) |
 | | `POST /api/cli/{codex,claude}/logout` | Đăng xuất CLI, trả về tài khoản CLI còn nhận |
 | | `DELETE /api/cli/{codex,claude}/accounts/:id` | Xóa một tài khoản khỏi danh sách đã dùng |
-| | `GET /api/cli/claude/conversations?workspace=` | Danh sách phiên Claude Code đã lưu của workspace |
+| | `GET /api/cli/claude/conversations?workspace=`, `GET /api/cli/codex/conversations?workspace=` | Danh sách phiên Claude Code, Codex đã lưu của workspace |
 | | `GET /api/cli/agy/account`, `/models`, `/conversations` | Lấy tài khoản, model/hạn mức & hội thoại Agy (lọc theo `?workspace=`) |
 | | `POST /api/cli/agy/conversations/:id/prepare-handoff` | Trích xuất Handoff (`.agents/context_handoff.md`) cho Claude/Codex |
 | | `GET /api/cli/agy/conversations/:id/export`, `/export-pinned`, `POST /.../import` | Đóng gói xuất đơn lẻ/batch Pinned (`.aicli-conv.gz`) & import sang máy khác |
@@ -263,7 +267,7 @@ flowchart TD
 | **Filesystem** | `GET /api/fs/git-branch`, `GET /api/fs/dirs` | Lấy nhánh Git hiện tại & duyệt thư mục chọn workspace |
 | **Sessions & PTY** | `GET /api/sessions`, `POST /api/sessions`, `DELETE /api/sessions/:id` | Liệt kê, khởi tạo & tắt phiên CLI |
 | | `GET /api/sessions/:id/files`, `POST /api/sessions/:id/attachments` | Tìm file `@mention` & tải ảnh/file đính kèm (tối đa 10 MB) |
-| **Shadow Git** | `GET /api/sessions/:id/checkpoints`, `POST /.../checkpoints`, `POST /.../undo` | Quản lý checkpoint & hoàn tác `/undo` |
+| **Shadow Git** | `GET /api/sessions/:id/checkpoints`, `POST /.../checkpoints`, `POST /.../checkpoints/prepare`, `POST /.../undo` | Quản lý checkpoint & hoàn tác `/undo` |
 | **Shared Context** | `GET /api/sessions/:id/shared-context`, `POST /.../rules`, `POST /.../handoff`, `POST /.../handoff-from-agy` | Quản lý Shared Rules & tạo Handoff giữa các CLI |
 | **Snippets** | `GET /api/snippets`, `POST /api/snippets`, `DELETE /api/snippets/:id` | Quản lý thư viện prompt snippets |
 | **Memory** | `GET /api/context`, `PUT /api/context/memory`, `PUT /api/context/settings`, `GET/DELETE /api/context/history/:sessionId` | Quản lý bộ nhớ dự án & lịch sử lệnh |

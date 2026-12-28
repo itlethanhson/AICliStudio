@@ -422,7 +422,8 @@ export function TerminalView({
     onRegisterSender?.(async (promptText, saveCheckpoint, guard) => {
       let firstCheck = true;
       const result = await sender.prompt(promptText, saveCheckpoint, () => {
-        if (pendingBytes || disposed) return false;
+        if (disposed) return false;
+        if (pendingBytes) return 'busy';
         const screen = visibleTerminalText(term);
         if (guard && (!guard() || (firstCheck && !activity.canDispatch(screen)))) return false;
         firstCheck = false;
@@ -539,6 +540,7 @@ export function TerminalView({
           if (disposed || ev.currentTarget !== ws) return;
           if (ev.data instanceof ArrayBuffer) {
             const chunk = new Uint8Array(ev.data);
+            sender.output();
             pendingBytes += chunk.byteLength;
 
             if (!clientPaused && pendingBytes >= PROTOCOL_LIMITS.CLIENT_HIGH_WATER_BYTES) {

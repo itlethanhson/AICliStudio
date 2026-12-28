@@ -1,4 +1,4 @@
-import { chooseWorkspace, composer, expect, newTab, sendPrompt, startCli, starts, tabs, test } from './fixtures/test.js';
+import { chooseWorkspace, composer, expect, newTab, sendPrompt, startCli, startCodex, starts, tabs, test } from './fixtures/test.js';
 
 test.describe('composer', () => {
   test('long multi-line Vietnamese prompt arrives intact', async ({ app, studio }) => {
@@ -8,6 +8,40 @@ test.describe('composer', () => {
     await sendPrompt(app, text);
     await expect.poll(() => studio.submits()).toEqual([text]);
     await expect(composer(app)).toHaveValue('');
+  });
+
+  test('a failed checkpoint does not hold Enter and can be turned off', async ({ app, studio }) => {
+    await startCodex(app, studio);
+    let saves = 0;
+    await app.route(/\/api\/sessions\/[^/]+\/checkpoints$/, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      saves++;
+      return route.fulfill({ status: 503, json: { error: 'CHECKPOINT_TOO_LARGE', message: 'Thư mục dự án quá lớn' } });
+    });
+    await sendPrompt(app, 'dự án rất lớn');
+    await expect.poll(() => studio.submits()).toEqual(['dự án rất lớn']);
+    await expect(app.getByText('Đã gửi, nhưng chưa lưu được mốc trước prompt này. Thư mục dự án quá lớn')).toBeVisible();
+    await expect(composer(app)).toHaveValue('');
+
+    await app.getByRole('button', { name: 'Tắt lưu mốc' }).click();
+    await sendPrompt(app, 'tiếp');
+    await expect.poll(() => studio.submits()).toEqual(['dự án rất lớn', 'tiếp']);
+    await expect(app.getByRole('button', { name: /Bật lại/ })).toBeVisible();
+    expect(saves).toBe(1);
+  });
+
+  test('Enter reaches the CLI while a slow checkpoint is still running', async ({ app, studio }) => {
+    await startCodex(app, studio);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await app.route(/\/api\/sessions\/[^/]+\/checkpoints$/, async (route) => {
+      if (route.request().method() === 'POST') await held;
+      return route.continue();
+    });
+    await sendPrompt(app, 'gửi ngay');
+    await expect.poll(() => studio.submits()).toEqual(['gửi ngay']);
+    await expect(composer(app)).toHaveValue('');
+    release();
   });
 
   test('queued prompt waits for the running turn and is sent once', async ({ app, studio }) => {

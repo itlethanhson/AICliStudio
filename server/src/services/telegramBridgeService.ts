@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { TerminalActivity, activityLabel, permissionMenu, type CliId } from '@aiclistudio/shared';
+import { TerminalActivity, activityLabel, enterDelayMs, permissionMenu, type CliId } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { APP_DATA_DIR, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
@@ -1082,10 +1082,10 @@ export class TelegramBridgeService {
         return { result: 'failed' };
       }
       const revision = target.inputRevision;
-      // Codex reads an Enter that follows pasted text too closely as a new line.
-      const slow = target.cli === 'codex' || target.cli === 'claude';
-      const delay = slow ? 350 + Math.min(650, Math.floor(text.length / 80)) : Math.min(120, 20 + Math.ceil(text.length / 80));
-      await new Promise((r) => setTimeout(r, delay));
+      // Codex reads an Enter that follows pasted text too closely as a new line. The page watches for the
+      // redraw; here nobody sees the delay, so wait half as long again instead.
+      const delay = enterDelayMs(target.cli, text.length, target.bracketedPaste);
+      await new Promise((r) => setTimeout(r, target.cli === 'codex' ? delay * 1.5 : delay));
       if (!alive() || !(await settled()) || menuOpen() || target.inputRevision !== revision) return { result: 'uncertain', checkpointError };
       if (!target.writeInput(Buffer.from('\r'))) return { result: 'uncertain', checkpointError };
       this.armReplyWatcher(id);

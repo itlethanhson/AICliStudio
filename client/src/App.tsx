@@ -2,7 +2,7 @@ import { TabActivity } from './components/TabActivity';
 import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, InsightSessionItem, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
-import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type ClaudeConversationItem, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
+import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SavedChatItem, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliQuotaPill } from './components/CliUsagePanel';
@@ -56,6 +56,10 @@ import {
   restoreTabsState,
   saveTabsState,
   type WorkspaceTab,
+  chatIdOf,
+  isChatCli,
+  withChatId,
+  type ChatCli,
 } from './types/workspaceTabs';
 import { appendStructuredChunk, appendUserPromptCard, type StructuredLogCard } from './utils/structuredLogParser';
 
@@ -208,7 +212,7 @@ export function App() {
   const viewMode = activeTab.viewMode;
   const structuredCards = activeTab.structuredCards;
   const agyConversationId = activeTab.agyConversationId;
-  const claudeConversationId = activeTab.claudeConversationId;
+  const activeChatId = chatIdOf(activeTab, selectedCli);
 
   const updateTab = useCallback(
     (tabId: string, updater: Partial<WorkspaceTab> | ((prev: WorkspaceTab) => WorkspaceTab)) => {
@@ -241,8 +245,8 @@ export function App() {
       updateTab(activeTab.id, (prev) =>
         prev.workspacePath === nextPath
           ? prev
-          : // Claude can only resume a chat from the folder it was started in
-            { ...prev, workspacePath: nextPath, claudeConversationId: '' }
+          : // A chat can only be resumed from the folder it was started in
+            { ...prev, workspacePath: nextPath, claudeConversationId: '', codexConversationId: '' }
       ),
     [activeTab.id, updateTab]
   );
@@ -295,6 +299,43 @@ export function App() {
       })),
     [activeTab.id, updateTab]
   );
+
+  /**
+   * Notes which chat a terminal is writing to, so a restart opens it again. Returns that chat, '' for a new one.
+   * `fresh` is for the moment before the terminal is closed: it looks again, but never holds that up for long.
+   */
+  const rememberChat = useCallback(
+    async (tab: WorkspaceTab, fresh = false): Promise<string> => {
+      const live = tab.session;
+      if (!live || !isChatCli(live.cli)) return chatIdOf(tab, live?.cli ?? tab.cli);
+      const cli = live.cli;
+      const found = await Promise.race([
+        api.getLiveContext(live.sessionId, fresh).catch(() => null),
+        new Promise<null>((resolve) => window.setTimeout(resolve, 3000, null)),
+      ]);
+      const id = found?.session?.id ?? (found?.empty ? '' : null);
+      if (id === null) return chatIdOf(tab, cli);
+      updateTab(tab.id, (prev) =>
+        prev.session?.sessionId === live.sessionId && chatIdOf(prev, cli) !== id ? { ...prev, ...withChatId(cli, id) } : prev
+      );
+      return id;
+    },
+    [updateTab]
+  );
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  useEffect(() => {
+    if (!tabsRestored) return;
+    // Every tab, not only the visible one: the server or the machine may stop without warning.
+    const note = () => {
+      for (const tab of tabsRef.current) {
+        if (tab.session && tab.sessionState !== 'exited' && isChatCli(tab.session.cli)) void rememberChat(tab);
+      }
+    };
+    note();
+    const timer = window.setInterval(note, 10_000);
+    return () => window.clearInterval(timer);
+  }, [tabsRestored, rememberChat]);
 
   const [restarting, setRestarting] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
@@ -421,7 +462,7 @@ export function App() {
   const [agyAccount, setAgyAccount] = useState<AgyAccountStatus | null>(null);
   const lastAgyRefreshRef = useRef<number>(0);
   const [agyConversations, setAgyConversations] = useState<AgyConversationItem[]>([]);
-  const [claudeConversations, setClaudeConversations] = useState<Record<string, ClaudeConversationItem[]>>({});
+  const [savedChats, setSavedChats] = useState<Record<string, SavedChatItem[]>>({});
   const [filterConvByWorkspace, setFilterConvByWorkspace] = useState(true);
   const [cliModels, setCliModels] = useState<{ codex: string; claude: string }>({ codex: '', claude: '' });
 
@@ -469,7 +510,7 @@ export function App() {
     let cancelled = false;
     const checkSchedule = async () => {
       try {
-        const res = await api.getGitSchedule(workspacePath);
+        const res = await api.getDueGitSchedule(workspacePath);
         if (cancelled) return;
         if (!res.dueAction) {
           setDueGitSchedule(null);
@@ -795,7 +836,7 @@ export function App() {
       return;
     }
     setBannerMsg(null);
-    const activeConv = skipHandoff ? '' : selectedCli === 'claude' ? claudeConversationId : agyConversationId;
+    const activeConv = skipHandoff ? '' : activeChatId;
 
     setTakenOver(false);
     setStructuredCards([]);
@@ -807,7 +848,7 @@ export function App() {
         model: activeModel || undefined,
         permissionMode,
         reasoningEffort,
-        conversationId: (selectedCli === 'agy' || selectedCli === 'claude') && activeConv ? activeConv : undefined,
+        conversationId: activeConv || undefined,
         tunnelId: activeTab.tunnelId || undefined,
       });
       setSession(res.session);
@@ -1101,6 +1142,7 @@ export function App() {
     setConfirmAction(null);
     if (!session) return;
     try {
+      await rememberChat(activeTab, true);
       await api.killSession(session.sessionId);
       setSession(null);
       setSessionState(null);
@@ -1126,13 +1168,6 @@ export function App() {
     const targetCli = overrideCli ?? selectedCli;
     const targetPerm = overridePermissionMode ?? permissionMode;
     const targetModel = overrideModel !== undefined ? overrideModel : getActiveModelForCli(targetCli);
-    const targetConv = skipHandoff
-      ? ''
-      : overrideConversationId !== undefined
-        ? overrideConversationId
-        : targetCli === 'claude'
-          ? claudeConversationId
-          : agyConversationId;
     if (missingTunnel(activeTab)) {
       setShowTunnelModal(true);
       return;
@@ -1144,6 +1179,11 @@ export function App() {
       setTakenOver(false);
       setStructuredCards([]);
       pendingStructuredByTabRef.current.delete(activeTab.id);
+      const running = session && sessionState !== 'exited' ? await rememberChat(activeTab, true) : null;
+      const targetConv = skipHandoff
+        ? ''
+        : overrideConversationId ??
+          (running !== null && session?.cli === targetCli ? running : chatIdOf(activeTab, targetCli));
       if (session) {
         await api.killSession(session.sessionId).catch(() => {});
         setSession(null);
@@ -1155,9 +1195,10 @@ export function App() {
         model: targetModel || undefined,
         permissionMode: targetPerm,
         reasoningEffort: targetEffort,
-        conversationId: (targetCli === 'agy' || targetCli === 'claude') && targetConv ? targetConv : undefined,
+        conversationId: targetConv || undefined,
         tunnelId: activeTab.tunnelId || undefined,
       });
+      if (isChatCli(targetCli)) updateTab(activeTab.id, withChatId(targetCli, targetConv));
       setSession(res.session);
       setSessionState(res.session.state);
     } catch (err) {
@@ -1176,17 +1217,18 @@ export function App() {
     }
   };
 
-  const handleClaudeConversationChange = (tab: WorkspaceTab, nextConvId: string) => {
+  const handleSavedChatChange = (tab: WorkspaceTab, cli: ChatCli, nextConvId: string) => {
     setActiveTabId(tab.id);
-    updateTab(tab.id, { claudeConversationId: nextConvId });
+    updateTab(tab.id, withChatId(cli, nextConvId));
     if (tab.id === activeTab.id && session && sessionState !== 'exited') {
       void handleRestart(nextConvId);
     }
   };
 
-  const renderClaudeConversationSelect = (tab: WorkspaceTab, label: string) => {
-    const items = claudeConversations[tab.workspacePath] ?? [];
-    const selected = tab.claudeConversationId;
+  const renderSavedChatSelect = (tab: WorkspaceTab, cli: ChatCli, label: string) => {
+    const items = savedChats[`${cli}:${tab.workspacePath}`] ?? [];
+    const selected = chatIdOf(tab, cli);
+    const name = cli === 'claude' ? 'Claude' : 'Codex';
     return (
       <PillSelect
         icon={<FileTextIcon size={12} />}
@@ -1196,22 +1238,22 @@ export function App() {
           { value: '', label: 'Phiên mới' },
           // The list may still be loading right after a page reload
           ...(selected && !items.some((c) => c.id === selected)
-            ? [{ value: selected, label: `[Claude] ${selected.slice(0, 8)}` }]
+            ? [{ value: selected, label: `[${name}] ${selected.slice(0, 8)}` }]
             : []),
           ...items.map((c) => ({
             value: c.id,
-            label: `[Claude] ${c.title}`,
-            group: 'Phiên Claude của workspace',
+            label: `[${name}] ${c.title}`,
+            group: `Phiên ${name} của workspace`,
             description: `${c.size} · ${c.modified}`,
           })),
         ]}
         disabled={restarting}
         variant="ghost"
         searchable
-        searchPlaceholder="Tìm phiên Claude..."
-        title="Chọn phiên Claude đã lưu của workspace này để mở lại"
-        onOpen={() => refreshClaudeConversations(tab.workspacePath)}
-        onChange={(next) => handleClaudeConversationChange(tab, next)}
+        searchPlaceholder={`Tìm phiên ${name}...`}
+        title={`Chọn phiên ${name} đã lưu của workspace này để mở lại`}
+        onOpen={() => refreshSavedChats(cli, tab.workspacePath)}
+        onChange={(next) => handleSavedChatChange(tab, cli, next)}
       />
     );
   };
@@ -1550,7 +1592,8 @@ export function App() {
   const conversationRequest = useRef(0);
   const refreshAgyConversations = useCallback(() => {
     const request = ++conversationRequest.current;
-    if (!tokenReady || !cliStatus?.agy?.available) return () => {};
+    // Listing starts the Agy CLI, which takes seconds, and only Agy tabs show the list.
+    if (!tokenReady || selectedCli !== 'agy' || !cliStatus?.agy?.available) return () => {};
     setAgyConversations([]);
     api
       .listAgyConversations({
@@ -1570,26 +1613,19 @@ export function App() {
     return () => {
       conversationRequest.current++;
     };
-  }, [tokenReady, cliStatus?.agy?.available, workspacePath, filterConvByWorkspace]);
+  }, [tokenReady, selectedCli, cliStatus?.agy?.available, workspacePath, filterConvByWorkspace]);
 
-  const refreshClaudeConversations = useCallback(
-    (workspace: string) => {
+  const refreshSavedChats = useCallback(
+    (cli: ChatCli, workspace: string) => {
       if (!tokenReady || !workspace) return;
       api
-        .listClaudeConversations(workspace)
+        .listSavedChats(cli, workspace)
         .then(({ conversations }) => {
-          setClaudeConversations((prev) => ({ ...prev, [workspace]: conversations }));
-          // Forget chats that were deleted, otherwise `claude --resume` exits with an error
+          setSavedChats((prev) => ({ ...prev, [`${cli}:${workspace}`]: conversations }));
+          // Forget chats that were deleted, otherwise the CLI exits with an error when asked to resume them
           const ids = new Set(conversations.map((c) => c.id));
-          setTabs((prev) =>
-            prev.some((t) => t.workspacePath === workspace && t.claudeConversationId && !ids.has(t.claudeConversationId))
-              ? prev.map((t) =>
-                  t.workspacePath === workspace && t.claudeConversationId && !ids.has(t.claudeConversationId)
-                    ? { ...t, claudeConversationId: '' }
-                    : t
-                )
-              : prev
-          );
+          const gone = (t: WorkspaceTab) => t.workspacePath === workspace && chatIdOf(t, cli) !== '' && !ids.has(chatIdOf(t, cli));
+          setTabs((prev) => (prev.some(gone) ? prev.map((t) => (gone(t) ? { ...t, ...withChatId(cli, '') } : t)) : prev));
         })
         .catch(() => {});
     },
@@ -1597,8 +1633,8 @@ export function App() {
   );
 
   useEffect(() => {
-    if (selectedCli === 'claude') refreshClaudeConversations(workspacePath);
-  }, [selectedCli, workspacePath, sessionState, refreshClaudeConversations]);
+    if (isChatCli(selectedCli)) refreshSavedChats(selectedCli, workspacePath);
+  }, [selectedCli, workspacePath, sessionState, activeChatId, refreshSavedChats]);
 
   useEffect(() => {
     refreshTrashedConvs();
@@ -1897,13 +1933,13 @@ export function App() {
         <div className="topbar-right">
           {isSessionActive && (
             <>
-              {selectedCli === 'claude' && (
+              {isChatCli(selectedCli) && (
                 <>
-                  {renderClaudeConversationSelect(activeTab, 'Chat')}
+                  {renderSavedChatSelect(activeTab, selectedCli, 'Chat')}
                   <span className="divider-v" />
                 </>
               )}
-              {selectedCli !== 'claude' && cliStatus?.agy?.available && (
+              {!isChatCli(selectedCli) && cliStatus?.agy?.available && (
                 <>
                   <PillSelect
                     icon={<FileTextIcon size={12} />}
@@ -1982,7 +2018,7 @@ export function App() {
                 style={{ height: 30, padding: '0 10px', fontSize: 12 }}
                 onClick={() => void handleRestart()}
                 disabled={restarting || !activeCliInfo?.available}
-                title="Khởi động lại phiên PTY mới (nạp lại Env & cấu hình)"
+                title="Khởi động lại CLI và mở tiếp phiên chat đang làm (nạp lại Env & cấu hình)"
               >
                 <RefreshIcon size={12} />
                 <span>{restarting ? 'Restarting...' : 'Restart'}</span>
@@ -2467,7 +2503,7 @@ export function App() {
                         <div className="launch-config-grid">
                           <div className="launch-config-item full">
                             <div className="launch-conv-row">
-                              {tab.cli === 'claude' ? renderClaudeConversationSelect(tab, 'Phiên chat') : (
+                              {isChatCli(tab.cli) ? renderSavedChatSelect(tab, tab.cli, 'Phiên chat') : (
                               <>
                               <PillSelect
                                 icon={<FileTextIcon size={12} />}

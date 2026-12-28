@@ -2,14 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { APP_DATA_DIR } from '../../server/src/config/config.js';
 import { WorkspaceGuard } from '../../server/src/security/workspaceGuard.js';
 import {
+  checkpointLimits,
   createCheckpoint,
   getCheckpointCommitDiff,
   getCheckpointStatus,
   listCheckpointTimeline,
+  prepareCheckpoint,
   restoreCheckpointByHash,
   undoCheckpoint,
 } from '../../server/src/services/shadowGitService.js';
@@ -126,6 +128,105 @@ describe('ShadowGitService (/undo)', () => {
     expect(fs.existsSync(path.join(realWs, '.gitignore'))).toBe(false);
     expect(fs.readFileSync(path.join(realWs, '.env'), 'utf8')).toBe('SECRET=1\n');
   });
+});
+
+it('prepares ahead of time without saving a checkpoint or missing later edits', async () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'studio-prepare-')));
+  const guard = new WorkspaceGuard([root]);
+  const read = (name: string) => fs.readFileSync(path.join(root, name), 'utf8');
+  try {
+    fs.writeFileSync(path.join(root, 'a.txt'), 'one');
+    await prepareCheckpoint(root, guard);
+    expect(await getCheckpointStatus(root, guard)).toEqual({ count: 0, dirty: true, latestLabel: null, latestAt: null });
+
+    const label = 'Sửa\tgiỏ hàng';
+    expect((await createCheckpoint(root, guard, label)).status).toMatchObject({ count: 1, dirty: false, latestLabel: label });
+    const saved = await getCheckpointStatus(root, guard);
+    expect(saved).toMatchObject({ count: 1, dirty: false, latestLabel: label });
+    expect(Number.isNaN(Date.parse(saved.latestAt!))).toBe(false);
+    expect((await createCheckpoint(root, guard, 'nothing new')).created).toBe(false);
+
+    // Edited, prepared, then edited again before Enter: the checkpoint holds the last version.
+    fs.writeFileSync(path.join(root, 'a.txt'), 'two');
+    fs.writeFileSync(path.join(root, 'new.txt'), 'new');
+    await prepareCheckpoint(root, guard);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'three');
+    expect((await createCheckpoint(root, guard, 'second')).status.count).toBe(2);
+
+    // Undo works the same when files were only prepared.
+    fs.writeFileSync(path.join(root, 'a.txt'), 'four');
+    fs.writeFileSync(path.join(root, 'extra.txt'), 'extra');
+    fs.rmSync(path.join(root, 'new.txt'));
+    await prepareCheckpoint(root, guard);
+    expect((await undoCheckpoint(root, guard)).mode).toBe('working-tree');
+    expect([read('a.txt'), read('new.txt'), fs.existsSync(path.join(root, 'extra.txt'))]).toEqual(['three', 'new', false]);
+  } finally {
+    const hash = crypto.createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 16);
+    fs.rmSync(path.join(APP_DATA_DIR, 'checkpoints', hash), { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+describe('slow scans and leftover locks', () => {
+  const limits = { ...checkpointLimits };
+  let root: string;
+  let guard: WorkspaceGuard;
+  let shadow: string;
+  let lock: string;
+
+  beforeEach(async () => {
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'studio-lock-')));
+    guard = new WorkspaceGuard([root]);
+    const hash = crypto.createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 16);
+    shadow = path.join(APP_DATA_DIR, 'checkpoints', hash);
+    lock = path.join(shadow, '.git', 'index.lock');
+    fs.writeFileSync(path.join(root, 'a.txt'), 'one');
+    await createCheckpoint(root, guard, 'first');
+  });
+
+  afterEach(() => {
+    Object.assign(checkpointLimits, limits);
+    fs.rmSync(shadow, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // Random data, so Git needs clearly longer than the limits below.
+  const writeBig = () => fs.writeFileSync(path.join(root, 'big.bin'), crypto.randomBytes(96 * 1024 * 1024));
+
+  it('removes a lock left by a crash long ago but respects a recent one', async () => {
+    fs.writeFileSync(path.join(root, 'a.txt'), 'two');
+    fs.writeFileSync(lock, '');
+    await expect(createCheckpoint(root, guard, 'locked')).rejects.toThrow('index.lock');
+    expect(fs.existsSync(lock)).toBe(true);
+
+    const old = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(lock, old, old);
+    expect((await createCheckpoint(root, guard, 'second')).status.count).toBe(2);
+  });
+
+  it('stops Git for real when a scan runs out of time, and does not scan again on the next prompt', async () => {
+    writeBig();
+    checkpointLimits.indexMs = 300;
+    await expect(createCheckpoint(root, guard, 'slow')).rejects.toMatchObject({ code: 'CHECKPOINT_TOO_LARGE' });
+    expect(fs.existsSync(lock)).toBe(false);
+    const index = fs.statSync(path.join(shadow, '.git', 'index')).mtimeMs;
+
+    checkpointLimits.indexMs = limits.indexMs;
+    await expect(createCheckpoint(root, guard, 'again')).rejects.toMatchObject({ code: 'CHECKPOINT_TOO_LARGE' });
+    // A Git that survived the kill would finish by now and replace the index.
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    expect(fs.statSync(path.join(shadow, '.git', 'index')).mtimeMs).toBe(index);
+    expect((await getCheckpointStatus(root, guard)).count).toBe(1);
+  }, 30_000);
+
+  it('stops waiting without saving a late checkpoint, then succeeds once the scan is done', async () => {
+    writeBig();
+    await expect(createCheckpoint(root, guard, 'late', 300)).rejects.toMatchObject({ code: 'CHECKPOINT_PENDING' });
+    // Queued behind the scan, so this also waits for it.
+    expect((await getCheckpointStatus(root, guard)).count).toBe(1);
+
+    expect((await createCheckpoint(root, guard, 'retry')).status).toMatchObject({ count: 2, latestLabel: 'retry' });
+  }, 30_000);
 });
 
 it('serializes simultaneous checkpoints from two tabs in a new workspace', async () => {

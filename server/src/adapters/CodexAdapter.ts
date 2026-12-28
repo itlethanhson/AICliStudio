@@ -6,7 +6,7 @@ import type { PermissionMode, ReasoningEffort } from '@aiclistudio/shared';
 import type { AppConfig } from '../config/config.js';
 import { buildWhitelistedPtyEnv } from './envBuilder.js';
 import type { PtyCliAdapter } from './PtyCliAdapter.js';
-import type { CliAvailability, PtyLaunchConfig } from './types.js';
+import type { CliAvailability, PtyLaunchConfig, ResumeTarget } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -88,6 +88,7 @@ export class CodexAdapter implements PtyCliAdapter {
   buildPtyLaunchConfig(options: {
     cwd: string;
     model?: string;
+    resume?: ResumeTarget;
     permissionMode?: PermissionMode;
     reasoningEffort?: ReasoningEffort;
   }): PtyLaunchConfig {
@@ -96,7 +97,7 @@ export class CodexAdapter implements PtyCliAdapter {
       throw new Error('Codex CLI is not installed');
     }
 
-    const cliArgs: string[] = ['--no-alt-screen'];
+    const cliArgs: string[] = options.resume ? ['resume', '--no-alt-screen'] : ['--no-alt-screen'];
     if (options.model) {
       cliArgs.push('--model', options.model);
     }
@@ -106,6 +107,7 @@ export class CodexAdapter implements PtyCliAdapter {
     if (options.reasoningEffort && options.reasoningEffort !== 'default') {
       cliArgs.push('-c', `model_reasoning_effort="${options.reasoningEffort}"`);
     }
+    if (options.resume) cliArgs.push(options.resume.kind === 'id' ? options.resume.id : '--last');
 
     const env = buildWhitelistedPtyEnv(this.config);
     if (resolved.mode === 'node-js') {

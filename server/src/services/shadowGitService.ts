@@ -63,14 +63,101 @@ function getShadowPaths(workspaceRealRoot: string): { baseDir: string; gitDir: s
   return { baseDir, gitDir };
 }
 
+export class CheckpointError extends Error {
+  constructor(readonly code: 'CHECKPOINT_PENDING' | 'CHECKPOINT_TOO_LARGE', message: string) {
+    super(message);
+    this.name = 'CheckpointError';
+  }
+}
+
+/** Limits are an object so tests can shorten them. */
+export const checkpointLimits = {
+  /** How long a prompt waits before the user is told. The scan goes on without it. */
+  waitMs: 20_000,
+  /** The same when Enter was already sent: a later scan could contain the AI's own edits. */
+  sentWaitMs: 3_000,
+  /** How long one command that writes the index may run. */
+  indexMs: 5 * 60_000,
+  /** After a long scan failed, do not start another one for this long. */
+  retryAfterMs: 30 * 60_000,
+};
+/** Far longer than any index command may run, so no live process can own a lock this old. */
+const STALE_LOCK_MS = 30 * 60_000;
+const INDEX_COMMANDS = new Set(['add', 'reset', 'read-tree']);
+
+let gitProgram: Promise<string> | null = null;
+
+/**
+ * On Windows `git` on PATH is a launcher. Killing it leaves the real Git running, still holding index.lock,
+ * so start the real one directly.
+ */
+function resolveGit(): Promise<string> {
+  gitProgram ??= (async () => {
+    if (process.platform !== 'win32') return 'git';
+    try {
+      const { stdout } = await execFileAsync('git', ['--exec-path'], { timeout: 10_000, windowsHide: true });
+      const real = path.join(stdout.trim(), 'git.exe');
+      return fs.existsSync(real) ? real : 'git';
+    } catch {
+      return 'git';
+    }
+  })();
+  return gitProgram;
+}
+
+/** Windows lets a lock be deleted while Git is using it, so only remove one that cannot have an owner. */
+function removeLock(gitDir: string, isDead: (createdMs: number) => boolean): void {
+  const lock = path.join(gitDir, 'index.lock');
+  try {
+    if (isDead(fs.statSync(lock).mtimeMs)) fs.unlinkSync(lock);
+  } catch {
+    // No lock, or it cannot be removed: Git reports that itself
+  }
+}
+
 async function runShadowGit(gitDir: string, workTree: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['--git-dir', gitDir, '--work-tree', workTree, ...args], {
-    cwd: workTree,
-    timeout: 15_000,
-    maxBuffer: 4 * 1024 * 1024,
-    windowsHide: true,
-  });
-  return stdout;
+  const git = await resolveGit();
+  const writesIndex = INDEX_COMMANDS.has(args[0]);
+  if (writesIndex) removeLock(gitDir, (created) => Date.now() - created > STALE_LOCK_MS);
+  const lockedBefore = writesIndex && fs.existsSync(path.join(gitDir, 'index.lock'));
+  try {
+    const { stdout } = await execFileAsync(git, ['--no-optional-locks', '--git-dir', gitDir, '--work-tree', workTree, ...args], {
+      cwd: workTree,
+      timeout: writesIndex ? checkpointLimits.indexMs : 15_000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return stdout;
+  } catch (err) {
+    // A killed Git cannot clean up. The lock is ours because it was not there before and the process is gone.
+    if (writesIndex && !lockedBefore && git !== 'git' && (err as { killed?: boolean }).killed) removeLock(gitDir, () => true);
+    throw err;
+  }
+}
+
+const failedScans = new Map<string, { until: number; error: unknown }>();
+
+/** Stages every change. A long scan that failed is remembered, so the reason is shown at once instead of scanning again. */
+async function stageAll(gitDir: string, workTree: string): Promise<void> {
+  const failed = failedScans.get(gitDir);
+  if (failed && failed.until > Date.now()) throw failed.error;
+  failedScans.delete(gitDir);
+  const startedAt = Date.now();
+  try {
+    await runShadowGit(gitDir, workTree, ['add', '-A']);
+  } catch (err) {
+    const error = (err as { killed?: boolean }).killed
+      ? new CheckpointError(
+          'CHECKPOINT_TOO_LARGE',
+          'Thư mục dự án quá lớn nên không lưu được checkpoint. Hãy mở thư mục con cần làm việc, hoặc thêm file nặng vào .gitignore rồi khởi động lại server.'
+        )
+      : err;
+    // Nobody was waiting any more, or it would take as long again.
+    if (error !== err || Date.now() - startedAt >= checkpointLimits.waitMs) {
+      failedScans.set(gitDir, { until: Date.now() + checkpointLimits.retryAfterMs, error });
+    }
+    throw error;
+  }
 }
 
 async function ensureShadowRepo(workspaceRoot: string, guard: WorkspaceGuard): Promise<{ gitDir: string; workTree: string }> {
@@ -130,53 +217,101 @@ function serialized<Args extends unknown[], Result>(
   };
 }
 
-async function getCheckpointStatusUnlocked(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointStatus> {
-  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
-
-  // Porcelain v2 distinguishes an unborn branch from a failed Git command.
-  const output = await runShadowGit(gitDir, workTree, ['status', '--porcelain=v2', '--branch', '-z']);
-  const records = output.split('\0');
-  const dirty = records.some(record => record.length > 0 && !record.startsWith('# '));
-  if (records.includes('# branch.oid (initial)')) {
-    return { count: 0, dirty, latestLabel: null, latestAt: null };
-  }
-
-  const [countText, logLine] = await Promise.all([
-    runShadowGit(gitDir, workTree, ['rev-list', '--count', 'HEAD']),
-    runShadowGit(gitDir, workTree, ['log', '-1', '--format=%s%x09%cI']),
-  ]);
-  const count = Number.parseInt(countText, 10);
-  const [latestLabel, latestAt] = logLine.trim().split('\t');
-  return { count, dirty, latestLabel, latestAt };
+interface ShadowHead {
+  hash: string;
+  tree: string;
+  count: number;
+  latestLabel: string;
+  latestAt: string;
 }
 
+/** The newest checkpoint, or null before the first one. Does not look at the working tree. */
+async function readShadowHead(gitDir: string, workTree: string): Promise<ShadowHead | null> {
+  // Unlike `log HEAD`, for-each-ref succeeds with no output on an unborn branch, so a failed command stays an error.
+  const [refs, countText] = await Promise.all([
+    runShadowGit(gitDir, workTree, [
+      'for-each-ref',
+      '--format=%(HEAD)%09%(objectname)%09%(tree)%09%(committerdate:iso-strict)%09%(contents:subject)',
+      'refs/heads',
+    ]),
+    runShadowGit(gitDir, workTree, ['rev-list', '--count', '--branches']),
+  ]);
+  const line = refs.split(/\r?\n/).find((ref) => ref.startsWith('*'));
+  if (!line) return null;
+  const [, hash, tree, latestAt, ...label] = line.split('\t');
+  return { hash, tree, count: Number.parseInt(countText, 10), latestLabel: label.join('\t'), latestAt };
+}
+
+function toStatus(head: ShadowHead | null, dirty: boolean): CheckpointStatus {
+  return {
+    count: head?.count ?? 0,
+    dirty,
+    latestLabel: head?.latestLabel ?? null,
+    latestAt: head?.latestAt ?? null,
+  };
+}
+
+async function getCheckpointStatusUnlocked(workspaceRoot: string, guard: WorkspaceGuard): Promise<CheckpointStatus> {
+  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
+  const [changes, head] = await Promise.all([
+    runShadowGit(gitDir, workTree, ['status', '--porcelain', '-z']),
+    readShadowHead(gitDir, workTree),
+  ]);
+  return toStatus(head, changes.length > 0);
+}
+
+function pendingError(): CheckpointError {
+  return new CheckpointError(
+    'CHECKPOINT_PENDING',
+    'Dự án có nhiều file nên đang quét ở nền. Các prompt sau vài phút nữa sẽ có mốc.'
+  );
+}
+
+/** `git commit` used to do this; `commit-tree` does not. */
+const GC_EVERY = 50;
+
+/**
+ * It must finish before the AI edits a file, so it scans the working tree once and starts as few processes as possible
+ * (each one costs about 40 ms on Windows).
+ */
 async function createCheckpointUnlocked(
   workspaceRoot: string,
   guard: WorkspaceGuard,
-  label?: string
+  label?: string,
+  wait?: { over: boolean }
 ): Promise<CheckpointCreateResult> {
+  // Nobody waits for this one any more; an earlier scan is already filling the index.
+  if (wait?.over) throw pendingError();
   const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
-  const current = await getCheckpointStatusUnlocked(workTree, guard);
+  // Staging does not move the branch, so the current checkpoint can be read meanwhile.
+  const [head] = await Promise.all([
+    readShadowHead(gitDir, workTree),
+    stageAll(gitDir, workTree),
+  ]);
+  // The prompt may have been sent without a checkpoint by now, so these files may already hold the AI's edits.
+  if (wait?.over) throw pendingError();
+  const tree = (await runShadowGit(gitDir, workTree, ['write-tree'])).trim();
+  if (head?.tree === tree) return { created: false, status: toStatus(head, false) };
 
-  if (current.count > 0 && !current.dirty) {
-    return { created: false, status: current };
-  }
-
-  await runShadowGit(gitDir, workTree, ['add', '-A']);
   const safeLabel = (label?.trim() || 'Checkpoint').replace(/[\r\n]+/g, ' ').slice(0, 80);
+  const parent = head ? ['-p', head.hash] : [];
+  const hash = (await runShadowGit(gitDir, workTree, ['commit-tree', tree, ...parent, '-m', safeLabel])).trim();
+  // The old value makes Git refuse if something else moved the branch; zeros mean it must not exist yet.
+  await runShadowGit(gitDir, workTree, ['update-ref', '-m', 'checkpoint', 'HEAD', hash, head?.hash ?? '0'.repeat(hash.length)]);
 
-  if (current.count === 0) {
-    await runShadowGit(gitDir, workTree, ['commit', '--allow-empty', '-m', safeLabel]);
-  } else {
-    const diffCheck = await runShadowGit(gitDir, workTree, ['status', '--porcelain']);
-    if (!diffCheck.trim()) {
-      return { created: false, status: current };
-    }
-    await runShadowGit(gitDir, workTree, ['commit', '-m', safeLabel]);
+  const count = (head?.count ?? 0) + 1;
+  if (count % GC_EVERY === 0) {
+    // Best effort, and not awaited: Git allows other commands on the repository while it packs.
+    execFile('git', ['--git-dir', gitDir, 'gc', '--auto', '--quiet'], { windowsHide: true, timeout: 10 * 60_000 }, () => {});
   }
+  const saved = { hash, tree, count, latestLabel: safeLabel, latestAt: new Date().toISOString() };
+  return { created: true, status: toStatus(saved, false) };
+}
 
-  const nextStatus = await getCheckpointStatusUnlocked(workTree, guard);
-  return { created: true, status: nextStatus };
+/** Reads changed files into the index while the user is still typing, so the checkpoint before Enter is quick. */
+async function prepareCheckpointUnlocked(workspaceRoot: string, guard: WorkspaceGuard): Promise<void> {
+  const { gitDir, workTree } = await ensureShadowRepo(workspaceRoot, guard);
+  await stageAll(gitDir, workTree);
 }
 
 const BACKUP_REF_PREFIX = 'refs/aicli-backup/';
@@ -189,7 +324,7 @@ const MAX_BACKUP_REFS = 20;
  * not in the backup (e.g. a `.env` that is only ignored by the newer .gitignore).
  */
 async function backupWorkingTree(gitDir: string, workTree: string, label: string): Promise<string> {
-  await runShadowGit(gitDir, workTree, ['add', '-A']);
+  await stageAll(gitDir, workTree);
   const [treeText, revisions] = await Promise.all([
     runShadowGit(gitDir, workTree, ['write-tree']),
     runShadowGit(gitDir, workTree, ['rev-parse', 'HEAD', 'HEAD^{tree}']),
@@ -377,7 +512,30 @@ async function backupBeforeOverwriteUnlocked(root: string, guard: WorkspaceGuard
 
 export const backupBeforeOverwrite = serialized(backupBeforeOverwriteUnlocked);
 export const getCheckpointStatus = serialized(getCheckpointStatusUnlocked);
-export const createCheckpoint = serialized(createCheckpointUnlocked);
+const createCheckpointQueued = serialized(createCheckpointUnlocked);
+
+/** Gives up waiting after `waitMs`. The scan continues, so a later attempt is quick, but saves no checkpoint. */
+export async function createCheckpoint(
+  workspaceRoot: string,
+  guard: WorkspaceGuard,
+  label?: string,
+  waitMs = checkpointLimits.waitMs
+): Promise<CheckpointCreateResult> {
+  const wait = { over: false };
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      wait.over = true;
+      reject(pendingError());
+    }, waitMs);
+  });
+  try {
+    return await Promise.race([createCheckpointQueued(workspaceRoot, guard, label, wait), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export const prepareCheckpoint = serialized(prepareCheckpointUnlocked);
 export const undoCheckpoint = serialized(undoCheckpointUnlocked);
 export const listCheckpointTimeline = serialized(listCheckpointTimelineUnlocked);
 export const getCheckpointCommitDiff = serialized(getCheckpointCommitDiffUnlocked);

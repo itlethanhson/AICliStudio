@@ -4,9 +4,9 @@ import { createTerminalSender } from '../../client/src/terminal/terminalSend.js'
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-function fixture() {
+function fixture(cli = 'agy') {
   const socket = { readyState: 1, send: vi.fn() };
-  const sender = createTerminalSender(text => sender.input(text), 'agy');
+  const sender = createTerminalSender(text => sender.input(text), cli);
   return { sender, socket };
 }
 
@@ -65,8 +65,8 @@ it('never submits a truncated paste when a later frame fails', async () => {
   expect(socket.send).toHaveBeenCalledTimes(2);
 });
 
-it('pastes immediately and waits only for the slower checkpoint before Enter', async () => {
-  const { sender, socket } = fixture();
+it('waits for a slower checkpoint before Enter in a plain shell', async () => {
+  const { sender, socket } = fixture('my-shell');
   sender.setController(socket);
   let finish!: () => void;
   const result = sender.prompt('first', () => new Promise<void>(resolve => { finish = resolve; }));
@@ -80,7 +80,7 @@ it('pastes immediately and waits only for the slower checkpoint before Enter', a
 });
 
 it('never sends Enter after takeover even when a pending checkpoint finishes', async () => {
-  const { sender, socket } = fixture();
+  const { sender, socket } = fixture('my-shell');
   sender.setController(socket);
   let finish!: () => void;
   const result = sender.prompt('first', () => new Promise<void>(resolve => { finish = resolve; }));
@@ -94,7 +94,7 @@ it('never sends Enter after takeover even when a pending checkpoint finishes', a
 });
 
 it('retries a failed checkpoint without pasting a second copy', async () => {
-  const { sender, socket } = fixture();
+  const { sender, socket } = fixture('my-shell');
   sender.setController(socket);
   await expect(sender.prompt('first', async () => { throw new Error('checkpoint'); })).rejects.toThrow('checkpoint');
   vi.runAllTimers();
@@ -120,7 +120,8 @@ it('starts the paste timer immediately for bracketed multiline prompts and guard
   const result = sender.prompt('line\nnext', () => new Promise(resolve => setTimeout(resolve, 250)));
   expect(socket.send).toHaveBeenCalledOnce();
   expect(sender.input('\r')).toBe(false);
-  await vi.advanceTimersByTimeAsync(349);
+  sender.output();
+  await vi.advanceTimersByTimeAsync(202);
   expect(socket.send).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(1);
   expect(await result).toBe('sent');
@@ -132,7 +133,7 @@ it.each(['codex', 'claude'])('keeps Enter outside the %s paste burst', async cli
   const sender = createTerminalSender(text => sender.input('\x1b[200~' + text + '\x1b[201~'), cli);
   sender.setController({ readyState: 1, send: data => frames.push(new TextDecoder().decode(data as Uint8Array)) });
   const result = sender.prompt('Dòng 1\rDòng 2');
-  vi.advanceTimersByTime(300);
+  vi.advanceTimersByTime(150);
   expect(frames).toEqual(['\x1b[200~Dòng 1\rDòng 2\x1b[201~']);
   vi.runAllTimers();
   expect(await result).toBe('sent');
@@ -154,9 +155,9 @@ it('cancels Codex Enter if control changes during the post-paste wait', async ()
 it('cancels the automatic Enter on a terminal interrupt, but not on focus reports', async () => {
   const { sender, socket } = fixture();
   sender.setController(socket);
-  const result = sender.prompt('first', () => new Promise(resolve => setTimeout(resolve, 500)));
+  const result = sender.prompt('first');
   sender.input('\x1b[I');
-  await vi.advanceTimersByTimeAsync(200);
+  await vi.advanceTimersByTimeAsync(10);
   expect(await sender.prompt('second')).toBe('blocked');
   sender.input('\x03');
   expect(await result).toBe('uncertain');
@@ -271,4 +272,71 @@ it('guards prompt paste and the final Enter when a menu appears', async () => {
   await vi.runAllTimersAsync();
   expect(await result).toBe('uncertain');
   expect(frames).toHaveLength(1);
+});
+
+it.each(['codex', 'claude', 'agy'])('does not hold Enter for the checkpoint on %s', async cli => {
+  const socket = { readyState: 1, send: vi.fn() };
+  const sender = createTerminalSender(text => sender.input(text), cli, () => true);
+  sender.setController(socket);
+  let finish!: () => void;
+  const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const result = sender.prompt('first', save);
+  sender.output();
+  await vi.advanceTimersByTimeAsync(cli === 'claude' ? 40 : 250);
+  expect(await result).toBe('sent');
+  expect(save).toHaveBeenCalledOnce();
+  finish();
+  // A failure is left to the caller and does not block the next prompt.
+  const next = sender.prompt('second', async () => { throw new Error('checkpoint'); });
+  sender.output();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(await next).toBe('sent');
+  expect(socket.send).toHaveBeenCalledTimes(4);
+});
+
+it('gives Codex time to read a long paste, then waits for its redraw', async () => {
+  const socket = { readyState: 1, send: vi.fn() };
+  const sender = createTerminalSender(text => sender.input(text), 'codex', () => true);
+  sender.setController(socket);
+  const result = sender.prompt('x'.repeat(2000));
+  sender.output(); // A spinner of a busy Codex is not the redraw.
+  await vi.advanceTimersByTimeAsync(799);
+  expect(socket.send).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await result).toBe('sent');
+
+  const slow = sender.prompt('short');
+  await vi.advanceTimersByTimeAsync(1000);
+  sender.output();
+  await vi.advanceTimersByTimeAsync(149);
+  expect(socket.send).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await slow).toBe('sent');
+
+  const silent = sender.prompt('short');
+  await vi.runAllTimersAsync();
+  expect(await silent).toBe('sent');
+});
+
+it('waits for a screen that is still being drawn instead of giving up', async () => {
+  const { sender, socket } = fixture('claude');
+  sender.setController(socket);
+  let state: boolean | 'busy' = 'busy';
+  const result = sender.prompt('first', undefined, () => state);
+  expect(socket.send).not.toHaveBeenCalled();
+  expect(await sender.prompt('second')).toBe('blocked');
+  state = true;
+  await vi.advanceTimersByTimeAsync(15);
+  expect(socket.send).toHaveBeenCalledOnce();
+  state = 'busy';
+  await vi.advanceTimersByTimeAsync(230);
+  expect(socket.send).toHaveBeenCalledOnce();
+  state = true;
+  await vi.advanceTimersByTimeAsync(15);
+  expect(await result).toBe('sent');
+  state = 'busy';
+  const stuck = sender.prompt('third', undefined, () => state);
+  await vi.runAllTimersAsync();
+  expect(await stuck).toBe('blocked');
+  expect(socket.send).toHaveBeenCalledTimes(2);
 });

@@ -380,23 +380,26 @@ export interface CodexSessionFile {
   id: string;
   title: string;
   cwd: string;
+  /** When Codex was opened, which is earlier than the file: that waits for the first prompt. */
+  startedAt: number;
   file: string;
   mtimeMs: number;
   size: number;
 }
 
-const codexHeads = new Map<string, Pick<CodexSessionFile, 'id' | 'title' | 'cwd'> | null>();
+type CodexHead = Pick<CodexSessionFile, 'id' | 'title' | 'cwd' | 'startedAt'>;
+const codexHeads = new Map<string, CodexHead | null>();
 const TITLE_ROWS = 60;
 
-async function readCodexHead(file: string): Promise<Pick<CodexSessionFile, 'id' | 'title' | 'cwd'> | null> {
-  let head: { id: string; title: string; cwd: string } | null = null;
+async function readCodexHead(file: string): Promise<CodexHead | null> {
+  let head: CodexHead | null = null;
   let rows = 0;
   for await (const row of readRows(file)) {
     const item = row.payload;
     if (row.type === 'session_meta' && !head) {
       // Helper agents have their own file but are not chats the user opened.
       if (item?.source && typeof item.source === 'object') return null;
-      head = { id: String(item?.id ?? ''), title: '', cwd: String(item?.cwd ?? '') };
+      head = { id: String(item?.id ?? ''), title: '', cwd: String(item?.cwd ?? ''), startedAt: Date.parse(item?.timestamp) || 0 };
     } else if (head && row.type === 'response_item' && item?.type === 'message' && item.role === 'user') {
       head.title = codexPrompt(textParts(item.content)).replace(/\s+/g, ' ').trim().slice(0, 80);
       if (head.title) break;

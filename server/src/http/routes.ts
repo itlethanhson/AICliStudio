@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { BUILTIN_CLIS, isValidResize, normalizeWorkspacePath, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isAiCli, isValidResize, normalizeWorkspacePath, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
@@ -16,7 +16,7 @@ import { forgetAccount } from '../services/cliAccountHistory.js';
 import { cancelCliLogin, getCliLogin, logoutCli, startCliLogin, submitCliLoginCode } from '../services/cliAuthService.js';
 import { getCodexAccount, getCodexUsage } from '../services/codexUsageService.js';
 import { listClaudeConversations } from '../services/claudeConversationService.js';
-import { getInsightOverview, getLiveContext, getSessionInsight, listInsightSessions } from '../services/sessionInsightsService.js';
+import { getInsightOverview, CODEX_OPEN_MS, getLiveContext, listCodexConversations, getSessionInsight, listInsightSessions } from '../services/sessionInsightsService.js';
 import { getClaudeQuota, getClaudeUsage, getLatestClaudeModels } from '../services/claudeUsageService.js';
 import { consumePreviewTicket, fetchPreviewHtml, issuePreviewTicket } from '../services/previewProxyService.js';
 import {
@@ -155,7 +155,10 @@ import {
   setHistoryEnabled,
 } from '../services/persistentContextService.js';
 import {
+  CheckpointError,
+  checkpointLimits,
   createCheckpoint,
+  prepareCheckpoint,
   getCheckpointCommitDiff,
   getCheckpointStatus,
   listCheckpointTimeline,
@@ -432,7 +435,10 @@ export function createApiRouter(deps: {
     } catch (err) { next(err); }
   });
 
-  router.get('/cli/claude/conversations', async (req, res, next) => {
+  const savedChats = { claude: listClaudeConversations, codex: listCodexConversations };
+  router.get('/cli/:cli/conversations', async (req, res, next) => {
+    const { cli } = req.params;
+    if (cli !== 'claude' && cli !== 'codex') return next();
     const validation = deps.guard.validateWorkspaceRoot(
       typeof req.query.workspace === 'string' ? req.query.workspace.trim() : ''
     );
@@ -441,7 +447,7 @@ export function createApiRouter(deps: {
       return;
     }
     try {
-      res.json({ conversations: await listClaudeConversations(validation.realPath) });
+      res.json({ conversations: await savedChats[cli](validation.realPath) });
     } catch (error) {
       next(error);
     }
@@ -1103,7 +1109,7 @@ export function createApiRouter(deps: {
       res.status(400).json({ error: 'INVALID_CONVERSATION_ID' });
       return;
     }
-    const resume = (cli === 'agy' || cli === 'claude') && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
+    const resume = (cli === 'agy' || cli === 'claude' || cli === 'codex') && trimmedConv ? { kind: 'id' as const, id: trimmedConv } : undefined;
     const tunnelId = typeof body.tunnelId === 'string' && body.tunnelId.trim() ? body.tunnelId.trim() : undefined;
 
     let activeTunnel: ActiveSessionTunnel | null = null;
@@ -1181,22 +1187,27 @@ export function createApiRouter(deps: {
       return;
     }
     const root = normalizeWorkspacePath(session.workspaceRoot);
-    const shared = deps.sessions.listSessions().some(
+    const others = deps.sessions.listSessions().filter(
       (other) =>
         other.sessionId !== session.sessionId &&
         other.cli === session.cli &&
-        other.state !== 'exited' &&
         normalizeWorkspacePath(other.workspaceRoot) === root
     );
+    const origin = session.origin();
+    const openedTogether = (id: string) => {
+      const other = deps.sessions.getSession(id)?.origin();
+      return Boolean(other && Math.abs(other.startedAt - origin.startedAt) < CODEX_OPEN_MS);
+    };
     try {
       res.json(
         await getLiveContext({
           terminalId: session.sessionId,
           cli: session.cli,
           workspace: session.workspaceRoot,
-          shared,
-          ...session.origin(),
-        })
+          shared: others.some((other) => other.state !== 'exited'),
+          crowded: others.some((other) => openedTogether(other.sessionId)),
+          ...origin,
+        }, req.query.fresh === '1')
       );
     } catch (error) {
       next(error);
@@ -1270,8 +1281,31 @@ export function createApiRouter(deps: {
     }
     try {
       const { label } = (req.body ?? {}) as { label?: string };
-      const result = await createCheckpoint(session.workspaceRoot, deps.guard, label);
+      const result = await createCheckpoint(
+        session.workspaceRoot,
+        deps.guard,
+        label,
+        isAiCli(session.cli) ? checkpointLimits.sentWaitMs : checkpointLimits.waitMs
+      );
       res.json(result);
+    } catch (err) {
+      if (err instanceof CheckpointError) {
+        res.status(503).json({ error: err.code, message: err.message });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  router.post('/sessions/:id/checkpoints/prepare', async (req, res) => {
+    const session = deps.sessions.getSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: 'SESSION_NOT_FOUND' });
+      return;
+    }
+    try {
+      await prepareCheckpoint(session.workspaceRoot, deps.guard);
+      res.status(204).end();
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -1846,7 +1880,7 @@ export function createApiRouter(deps: {
       return;
     }
     try {
-      res.json(await getGitScheduleStatus(v.realPath));
+      res.json(await getGitScheduleStatus(v.realPath, { dueOnly: req.query.dueOnly === '1' }));
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }

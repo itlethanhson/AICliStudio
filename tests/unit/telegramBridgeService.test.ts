@@ -381,7 +381,7 @@ describe('telegramBridgeService', () => {
       await f.key('/use same1234-b');
       await f.key('line 1\nline 2\x1b[201~');
       expect(f.writes).toEqual(['same1234-b:\x1b[200~line 1\rline 2[201~\x1b[201~', 'same1234-b:\r']);
-      expect(at[1] - at[0]).toBeGreaterThanOrEqual(340);
+      expect(at[1] - at[0]).toBeGreaterThanOrEqual(290);
       expect(vi.mocked(createCheckpoint).mock.calls[0][2]).toContain('Telegram: line 1');
       await f.key('/compact@my_bot');
       expect(f.writes.slice(2)).toEqual(['same1234-b:\x1b[200~/compact\x1b[201~', 'same1234-b:\r']);

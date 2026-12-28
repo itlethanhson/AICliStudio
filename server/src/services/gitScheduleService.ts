@@ -252,9 +252,13 @@ export function computeDueAction(
 
 export async function getGitScheduleStatus(
   workspacePath: string,
-  options?: { filePath?: string; now?: Date }
+  options?: { filePath?: string; now?: Date; dueOnly?: boolean }
 ): Promise<GitScheduleStatusView> {
   const config = getWorkspaceGitSchedule(workspacePath, options?.filePath);
+  // The page asks every 30 seconds. Do not start Git when the clock already says nothing is due.
+  if (options?.dueOnly && !computeDueAction(config, true, options.now ?? new Date())) {
+    return { config, gitConnected: false, branch: null, remoteUrl: null, changedFiles: [], dueAction: null };
+  }
   const conn = await inspectGitWorkspaceConnection(workspacePath);
   const dueAction = computeDueAction(config, conn.gitConnected, options?.now ?? new Date());
   return {

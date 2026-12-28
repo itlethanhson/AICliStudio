@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, '../../..');
@@ -84,7 +84,7 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
   if (!fs.existsSync(entry) || !fs.existsSync(path.join(repoRoot, 'client', 'dist', 'index.html'))) {
     throw new Error('Run `npm run build` before `npm run test:e2e`.');
   }
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-e2e-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'aicli-e2e-')));
   const home = path.join(root, 'home');
   const dataDir = path.join(home, '.aiclistudio');
   const workspaces = { a: path.join(root, 'ws-a'), b: path.join(root, 'ws-b') };
@@ -116,8 +116,36 @@ export async function startStudio(options: StudioOptions = {}): Promise<Studio> 
     enabled: true,
   }], null, 2));
 
+  // A stand-in for Codex at the place the server looks for it. Like the real one it opens a chat at
+  // start, but only writes its log with the first prompt, and appends to the same log after `resume`.
+  const appData = path.join(home, 'AppData', 'Roaming');
+  const codexDir = path.join(appData, 'npm', 'node_modules', '@openai', 'codex');
+  fs.mkdirSync(path.join(codexDir, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(codexDir, 'package.json'), JSON.stringify({ version: '0.172.0', type: 'module' }));
+  fs.writeFileSync(path.join(codexDir, 'bin', 'codex.js'), `
+    import crypto from 'node:crypto';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    process.env.FAKE_CLI_LOG = ${JSON.stringify(logFile)};
+    const args = process.argv.slice(2);
+    // The server also calls it in the background, e.g. to read the usage limits.
+    if (!process.stdin.isTTY) process.exit(1);
+    const id = args[0] === 'resume' ? args.at(-1) : crypto.randomUUID();
+    const dir = ${JSON.stringify(path.join(home, '.codex', 'sessions'))};
+    const file = path.join(dir, 'rollout-' + id + '.jsonl');
+    const meta = { type: 'session_meta', payload: { id, cwd: process.cwd(), source: 'cli', timestamp: new Date().toISOString() } };
+    process.stdin.on('data', (data) => {
+      if (String(data) !== '\\r') return;
+      fs.mkdirSync(dir, { recursive: true });
+      const row = { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Yêu cầu thử' }] } };
+      fs.appendFileSync(file, (fs.existsSync(file) ? '' : JSON.stringify(meta) + '\\n') + JSON.stringify(row) + '\\n');
+    });
+    await import(${JSON.stringify(pathToFileURL(path.join(here, 'fake-cli.mjs')).href)});
+  `);
+
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    APPDATA: appData,
     USERPROFILE: home,
     HOME: home,
     AICLI_PORT: String(port),

@@ -51,6 +51,15 @@ export async function startCli(page: Page, studio: Studio, expectedStarts?: numb
   await expect(page.locator('.tab-activity, .workspace-tab').filter({ hasText: 'Sẵn sàng' }).first()).toBeVisible({ timeout: 15_000 });
 }
 
+/** Starts the stand-in for Codex, which the app treats as an AI CLI; the default fake CLI counts as a plain shell. */
+export async function startCodex(page: Page, studio: Studio): Promise<void> {
+  await studio.api('PUT', '/config/preferences', { cli: 'codex' });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.getByRole('button', { name: 'Start Codex' }).last().click();
+  await expect(tabs(page).first().locator('.tab-activity')).toHaveText(/Sẵn sàng/, { timeout: 15_000 });
+}
+
 export function composer(page: Page): Locator {
   return page.locator('textarea.composer-textarea:visible').last();
 }

@@ -12,8 +12,8 @@ import {
   type LiveContext,
   type SessionInsight,
 } from '@aiclistudio/shared';
-import { findProjectDir, listClaudeConversations } from './claudeConversationService.js';
-import { listAgyConversations } from './cliSettingsService.js';
+import { findProjectDir, listClaudeConversations, type ClaudeConversationItem } from './claudeConversationService.js';
+import { formatBytesShort, formatDateMinute, listAgyConversations } from './cliSettingsService.js';
 import { getAntigravityBaseDir } from './conversationPortabilityService.js';
 import { redactTranscriptSecrets } from './persistentContextService.js';
 import { buildFindings, buildHandoffText, buildPlanText, LEVEL_ORDER } from './sessionAdvice.js';
@@ -27,7 +27,7 @@ import {
   type TranscriptTool,
 } from './sessionTranscripts.js';
 
-type SessionFile = InsightSessionItem & { file: string };
+type SessionFile = InsightSessionItem & { file: string; startedAt?: number };
 
 const OVERVIEW_SESSIONS = 10;
 const CACHE_LIMIT = 60;
@@ -82,8 +82,9 @@ async function listCodexFiles(workspace: string): Promise<SessionFile[]> {
   const target = normalizeWorkspacePath(workspace);
   return (await listCodexSessionFiles())
     .filter((item) => normalizeWorkspacePath(item.cwd) === target)
-    .map(({ id, title, file, mtimeMs, size }) => ({
+    .map(({ id, title, file, startedAt, mtimeMs, size }) => ({
       cli: 'codex',
+      startedAt,
       id,
       title: title || id.slice(0, 8),
       file,
@@ -107,11 +108,23 @@ async function listFiles(workspace: string, clis = Object.keys(LISTERS) as Insig
     .sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
-const publicItem = ({ file: _file, ...item }: SessionFile): InsightSessionItem => item;
+const publicItem = ({ file: _file, startedAt: _startedAt, ...item }: SessionFile): InsightSessionItem => item;
 
 /** Saved chats of one workspace that have a readable log, newest first. */
 export async function listInsightSessions(workspace: string): Promise<InsightSessionItem[]> {
   return (await listFiles(workspace)).map(publicItem);
+}
+
+/** Saved Codex chats of one workspace that `codex resume` can open, newest first. */
+export async function listCodexConversations(workspace: string): Promise<ClaudeConversationItem[]> {
+  return (await listFiles(workspace, ['codex']))
+    .filter((item) => !/[\\/]archived_sessions[\\/]/.test(item.file))
+    .map(({ id, title, sizeBytes, modified }) => ({
+      id,
+      title,
+      size: formatBytesShort(sizeBytes),
+      modified: formatDateMinute(new Date(modified)),
+    }));
 }
 
 /** The id is only ever looked up in the workspace list, never used to build a path. */
@@ -130,9 +143,15 @@ export interface LiveTerminal {
   resumed?: string;
   /** Another terminal runs the same CLI in the same workspace. */
   shared: boolean;
+  /** One of those was opened at almost the same moment. */
+  crowded?: boolean;
 }
 
 const LOCATE_MS = 60_000;
+/** A chat that is not there yet appears with the first prompt. */
+const RETRY_MS = 8_000;
+/** Codex notes when it was opened, normally two seconds after its terminal. */
+export const CODEX_OPEN_MS = 20_000;
 const located = new Map<string, { at: number; id: string | undefined; item: SessionFile | null }>();
 
 /** Claude Code notes the open chat of each process, and updates it after /clear or /resume. */
@@ -151,6 +170,12 @@ async function claudeChatOf(terminal: LiveTerminal): Promise<string | undefined>
 async function locateChat(terminal: LiveTerminal, cli: InsightCli, id: string | undefined): Promise<SessionFile | null> {
   const files = await listFiles(terminal.workspace, [cli]);
   if (id) return files.find((item) => item.id === id) ?? null;
+  if (terminal.shared && !terminal.crowded && !terminal.resumed) {
+    const opened = files.filter(
+      ({ startedAt = 0 }) => startedAt >= terminal.startedAt && startedAt < terminal.startedAt + CODEX_OPEN_MS
+    );
+    if (opened.length === 1) return opened[0];
+  }
   // Without that note only the times are left, which cannot tell two terminals apart.
   for (const item of files) {
     if (item.id === terminal.resumed) return item;
@@ -163,18 +188,19 @@ async function locateChat(terminal: LiveTerminal, cli: InsightCli, id: string | 
 }
 
 /** Context size of the chat a terminal is running. Asked often, so it only reads the end of one log. */
-export async function getLiveContext(terminal: LiveTerminal): Promise<LiveContext> {
+export async function getLiveContext(terminal: LiveTerminal, fresh = false): Promise<LiveContext> {
   if (!Object.hasOwn(LISTERS, terminal.cli)) return { session: null, context: 0 };
   const cli = terminal.cli as InsightCli;
   const id = cli === 'claude' ? await claudeChatOf(terminal) : undefined;
   let known = located.get(terminal.terminalId);
-  if (!known || known.id !== id || Date.now() - known.at > LOCATE_MS) {
+  if (fresh || !known || known.id !== id || Date.now() - known.at > (known.item ? LOCATE_MS : RETRY_MS)) {
     known = { at: Date.now(), id, item: await locateChat(terminal, cli, id) };
     located.delete(terminal.terminalId);
     located.set(terminal.terminalId, known);
     if (located.size > CACHE_LIMIT) located.delete(located.keys().next().value!);
   }
-  if (!known.item) return { session: null, context: 0 };
+  // After /clear Claude names a chat that has no messages yet.
+  if (!known.item) return { session: null, context: 0, ...(id && id !== terminal.resumed ? { empty: true } : {}) };
   try {
     return { session: publicItem(known.item), context: await readLastContext(cli, known.item.file) };
   } catch {

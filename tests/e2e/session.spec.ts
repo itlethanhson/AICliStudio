@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, starts, tabs, test,
+  activeSessionCount, chooseTunnel, chooseWorkspace, expect, newTab, sendPrompt, startCli, startCodex, starts, tabs, test,
 } from './fixtures/test.js';
 import type { Studio } from './fixtures/studio.js';
 
@@ -181,3 +181,45 @@ function lastSize(studio: Studio, pid: number) {
   const e = studio.readLog().filter((x) => x.pid === pid && (x.event === 'start' || x.event === 'resize')).at(-1);
   return e ? { cols: e.cols, rows: e.rows } : null;
 }
+
+test('Codex opens the same chat again after a restart and after its terminal is gone', async ({ app, studio }) => {
+  const start = app.getByRole('button', { name: 'Start Codex' }).last();
+  const ready = () => expect(tabs(app).first().locator('.tab-activity')).toHaveText(/Sẵn sàng/, { timeout: 15_000 });
+  const launches = () => starts(studio).map((e) => (e.argv?.[0] === 'resume' ? e.argv.at(-1) : 'new'));
+  const chats = () => {
+    const dir = path.join(studio.home, '.codex', 'sessions');
+    return fs.existsSync(dir) ? fs.readdirSync(dir).map((name) => name.slice('rollout-'.length, -'.jsonl'.length)) : [];
+  };
+
+  await startCodex(app, studio);
+  await sendPrompt(app, 'nhớ giúp tôi việc này');
+  await expect.poll(() => studio.submits()).toEqual(['nhớ giúp tôi việc này']);
+  await expect.poll(chats).toHaveLength(1);
+  const [chat] = chats();
+  // At once, before the page had time to note the chat by itself.
+  await app.getByTitle(/^Khởi động lại CLI/).click();
+  await expect.poll(launches).toEqual(['new', chat]);
+  await ready();
+
+  // The terminal ends without the page knowing, as when the server stops.
+  await app.goto('about:blank');
+  const { sessions } = await studio.api<{ sessions: Array<{ sessionId: string }> }>('GET', '/sessions');
+  for (const { sessionId } of sessions) await studio.api('DELETE', `/sessions/${sessionId}`);
+  await expect.poll(() => activeSessionCount(studio)).toBe(0);
+  await app.goto(studio.url);
+  await start.click();
+  await expect.poll(launches).toEqual(['new', chat, chat]);
+  await ready();
+  expect(chats()).toEqual([chat]);
+
+  await app.getByTitle('Chọn phiên Codex đã lưu của workspace này để mở lại').first().click();
+  await app.getByRole('menuitemradio', { name: 'Phiên mới' }).click();
+  await expect.poll(launches).toEqual(['new', chat, chat, 'new']);
+});
+
+test('a chat is noted while it runs, without any restart', async ({ app, studio }) => {
+  await startCodex(app, studio);
+  await sendPrompt(app, 'việc đang làm dở');
+  await expect.poll(() => app.evaluate(() => localStorage.getItem('aicli_workspace_tabs_v1')), { timeout: 30_000 })
+    .toMatch(/"codexConversationId":"[0-9a-f-]{36}"/);
+});

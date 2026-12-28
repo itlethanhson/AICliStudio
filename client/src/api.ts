@@ -443,7 +443,7 @@ export interface AgyConversationItem {
   workspacePaths?: string[];
 }
 
-export interface ClaudeConversationItem {
+export interface SavedChatItem {
   id: string;
   title: string;
   size: string;
@@ -604,6 +604,9 @@ export const api = {
         body: JSON.stringify({ label }),
       }
     ),
+  /** Called while typing; the real checkpoint is still saved before Enter. */
+  prepareCheckpoint: (sessionId: string) =>
+    apiFetch<void>(`/api/sessions/${encodeURIComponent(sessionId)}/checkpoints/prepare`, { method: 'POST' }),
   undoCheckpoint: (sessionId: string) =>
     apiFetch<CheckpointUndoResult>(`/api/sessions/${encodeURIComponent(sessionId)}/undo`, {
       method: 'POST',
@@ -729,7 +732,9 @@ export const api = {
     }),
   listAgyModels: (forceRefresh = false) =>
     apiFetch<{ models: AgyModelItem[] }>(`/api/cli/agy/models${forceRefresh ? '?refresh=1' : ''}`),
-  getLiveContext: (sessionId: string) => apiFetch<LiveContext>(`/api/sessions/${encodeURIComponent(sessionId)}/context`),
+  /** `fresh` looks for the chat again instead of using the answer of the last minute. */
+  getLiveContext: (sessionId: string, fresh = false) =>
+    apiFetch<LiveContext>(`/api/sessions/${encodeURIComponent(sessionId)}/context${fresh ? '?fresh=1' : ''}`),
   listInsightSessions: (workspace: string) =>
     apiFetch<{ sessions: InsightSessionItem[] }>(`/api/insights/sessions?workspace=${encodeURIComponent(workspace)}`),
   getInsightOverview: (workspace: string) =>
@@ -738,9 +743,9 @@ export const api = {
     apiFetch<SessionInsight>(
       `/api/insights/sessions/${cli}/${encodeURIComponent(id)}?workspace=${encodeURIComponent(workspace)}`
     ),
-  listClaudeConversations: (workspace: string) =>
-    apiFetch<{ conversations: ClaudeConversationItem[] }>(
-      `/api/cli/claude/conversations?workspace=${encodeURIComponent(workspace)}`
+  listSavedChats: (cli: 'claude' | 'codex', workspace: string) =>
+    apiFetch<{ conversations: SavedChatItem[] }>(
+      `/api/cli/${cli}/conversations?workspace=${encodeURIComponent(workspace)}`
     ),
   listAgyConversations: (options?: { workspace?: string; includeAll?: boolean }) => {
     const params = new URLSearchParams();
@@ -1213,6 +1218,9 @@ export const api = {
     }),
   getGitSchedule: (workspace: string) =>
     apiFetch<GitScheduleStatusView>(`/api/git/schedule?workspace=${encodeURIComponent(workspace)}`),
+  /** For polling: only `config` and `dueAction` are reliable while nothing is due. */
+  getDueGitSchedule: (workspace: string) =>
+    apiFetch<GitScheduleStatusView>(`/api/git/schedule?workspace=${encodeURIComponent(workspace)}&dueOnly=1`),
   saveGitSchedule: (payload: {
     workspace: string;
     enabled?: boolean;

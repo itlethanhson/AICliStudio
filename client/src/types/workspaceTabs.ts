@@ -18,8 +18,23 @@ export interface WorkspaceTab {
   structuredCards: StructuredLogCard[];
   agyConversationId: string;
   claudeConversationId: string;
+  codexConversationId: string;
   tunnelId?: string;
 }
+
+export type ChatCli = 'claude' | 'codex';
+
+export const isChatCli = (cli: CliId): cli is ChatCli => cli === 'claude' || cli === 'codex';
+
+/** The chat this tab opens again when its CLI is started or restarted. */
+export function chatIdOf(tab: WorkspaceTab, cli: CliId): string {
+  if (cli === 'claude') return tab.claudeConversationId;
+  if (cli === 'codex') return tab.codexConversationId;
+  return cli === 'agy' ? tab.agyConversationId : '';
+}
+
+export const withChatId = (cli: ChatCli, id: string): Partial<WorkspaceTab> =>
+  cli === 'claude' ? { claudeConversationId: id } : { codexConversationId: id };
 
 interface PersistedTabSnapshot {
   id: string;
@@ -28,6 +43,7 @@ interface PersistedTabSnapshot {
   sessionId: string | null;
   agyConversationId: string;
   claudeConversationId?: string;
+  codexConversationId?: string;
   viewMode: 'terminal' | 'structured';
   tunnelId?: string;
 }
@@ -64,6 +80,7 @@ export function createEmptyTab(
     structuredCards: [],
     agyConversationId: '',
     claudeConversationId: '',
+    codexConversationId: '',
     tunnelId: '',
     ...overrides,
   };
@@ -85,6 +102,7 @@ export function saveTabsState(
         sessionId: t.session && t.sessionState !== 'exited' ? t.session.sessionId : null,
         agyConversationId: t.agyConversationId,
         claudeConversationId: t.claudeConversationId || undefined,
+        codexConversationId: t.codexConversationId || undefined,
         viewMode: t.viewMode,
         tunnelId: t.tunnelId || undefined,
       })),
@@ -131,6 +149,7 @@ export function restoreTabsState(
           sessionState: live ? live.state : null,
           agyConversationId: item.agyConversationId || '',
           claudeConversationId: item.claudeConversationId || '',
+          codexConversationId: item.codexConversationId || '',
           viewMode: item.viewMode === 'structured' ? 'structured' : 'terminal',
           // A running session knows which tunnel it really uses
           tunnelId: (live ? live.tunnelId : item.tunnelId) || '',

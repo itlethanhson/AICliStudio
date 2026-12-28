@@ -22,6 +22,8 @@ export interface LiveContext {
   session: InsightSessionItem | null;
   /** What the last call had to read; 0 right after a compaction or before the first call. */
   context: number;
+  /** The CLI is known to be in a new chat without messages, e.g. after /clear. */
+  empty?: boolean;
 }
 
 /** Above this, most coding steps are paying for old chat rather than for the task at hand. */

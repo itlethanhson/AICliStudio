@@ -2,6 +2,23 @@
 
 > **Cập nhật:** 2026-12-28
 
+### Enter gửi ngay, prompt dài vào Codex · 28/12/2026
+- File: `shared/src/enterDelay.ts` (mới), `terminalSend.ts`, `TerminalView.tsx`, `SmartPromptComposer.tsx`, `shadowGitService.ts` (`sentWaitMs`), `routes.ts`, `telegramBridgeService.ts`, `gitScheduleService.ts` (`dueOnly`), `App.tsx`, `CliUsagePanel.tsx`.
+- Đã chạy `terminalSend.ts` với Codex 0.180.0 và Claude thật, API giả cục bộ: 40/40 prompt từ 60 tới 9.000 ký tự được gửi. Từ Enter tới request: Claude khoảng 0,08 giây, Codex 0,3 giây (prompt ngắn) tới 3 giây (9.000 ký tự). Chưa thử trong app với tài khoản thật, chưa thử Agy thật và Telegram với Codex thật.
+- Khi nâng Codex, đo lại `enterDelay.ts`. Khi thử Codex với `CODEX_HOME` tạm, nó để lại tiến trình nền `app-server` phải tự dừng.
+
+### Mở tiếp phiên chat Claude và Codex · 28/12/2026
+- File: `App.tsx` (`rememberChat`, `renderSavedChatSelect`, `refreshSavedChats`), `workspaceTabs.ts` (`chatIdOf`, `withChatId`), `CodexAdapter.ts`, `sessionInsightsService.ts` (`locateChat`, `listCodexConversations`), `sessionTranscripts.ts` (`startedAt`), `routes.ts`.
+- Test: `codexAdapter.test.ts`, `sessionInsights.test.ts`, `workspaceTabs.test.ts`, `session.spec.ts` (Codex giả). Đã đối chiếu phần nhận diện với phiên Claude và Codex thật. Chưa bấm Restart với Codex, Claude thật trong app.
+
+### Checkpoint kẹt `index.lock` ở dự án lớn · 28/12/2026
+- File: `shadowGitService.ts` (`resolveGit`, `removeLock`, `stageAll`, `createCheckpoint`, `checkpointLimits`), `routes.ts` (503 kèm `CHECKPOINT_PENDING`/`CHECKPOINT_TOO_LARGE`), `SmartPromptComposer.tsx` (`skipCheckpoint`).
+- Test: `shadowGit.test.ts` nhóm `slow scans and leftover locks`. Chưa thử nút `Tắt lưu mốc` trên trình duyệt với Codex thật.
+
+### Gửi prompt nhanh hơn · 28/12/2026
+- File: `shadowGitService.ts` (`readShadowHead`, `createCheckpointUnlocked`, `prepareCheckpoint`), `routes.ts` (`/checkpoints/prepare`), `api.ts`, `SmartPromptComposer.tsx`. Telegram dùng chung nên cũng nhanh hơn.
+- Test: `shadowGit.test.ts` (quét trước không tạo mốc, sửa sau khi quét vẫn được lưu, undo vẫn đúng). Không chạy hai nửa `npm test` cùng lúc: test Git dễ quá 5 giây.
+
 ### Báo ngữ cảnh phiên đang chạy · 28/12/2026
 - File: `client/src/components/LiveContextPill.tsx` (mới), `SessionInsightsModal.tsx` (`initialSession`, `reveal`), `App.tsx`, `api.ts`, `routes.ts` (`/api/sessions/:id/context`), `PtySessionManager.ts` (`origin()`), `sessionInsightsService.ts` (`getLiveContext`), `sessionTranscripts.ts` (`readLastContext`, `written`), `sessionAdvice.ts`.
 - Test: `sessionInsights.test.ts`, `insights.spec.ts` (API ngữ cảnh được giả lập vì CLI giả không ghi log). Đã đối chiếu với log và PID thật của Claude, log thật của Agy. Chưa mở Claude, Codex hay Agy thật từ trong app để xem nhãn.

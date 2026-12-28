@@ -31,19 +31,19 @@
 - **Render Performance:** Output terminal không được cập nhật React state khi tab không hiển thị Structured (chỉ đệm trong `pendingStructuredByTabRef`); `updateTab()` phải giữ nguyên reference khi không đổi.
 - **UI & Verification:** Tuân thủ `UI_DESIGN_SYSTEM.md` (Dark Slate `#090d12`/`#10151c`/`#18202a`, `--accent: #10b981`, Danger `#ef4444`, 100% inline SVG, `outline: none`, `appearance: none` checkbox xanh lá `#047857`, `.modal-backdrop` + `.modal-card` sticky header). Giữ `TerminalView` mounted trong DOM. Mọi thay đổi cần chạy `npm run build` và `npm test`.
 - **Ràng buộc theo khu vực** (lý do và chi tiết: tìm tên file trong `docs/HISTORY.md`):
-  - **Gửi prompt:** `terminalSend.ts` và Telegram `submitPrompt()` paste, chờ rồi gửi đúng một `\r`; kiểm tra lại controller, menu và `inputRevision` trước khi gửi. `ptyInputWriter.ts` giữ 60 ms sau một `\x1b` đơn lẻ. Không dùng thời gian im lặng để kết luận AI đã xong; dùng `TerminalActivity`. `externalDraftInjection` chỉ chèn một lần.
+  - **Gửi prompt:** `terminalSend.ts` và Telegram `submitPrompt()` paste, chờ theo `enterDelayMs()` rồi gửi đúng một `\r`; trên web, Enter không chờ checkpoint trừ CLI tùy chỉnh; kiểm tra lại controller, menu và `inputRevision` trước khi gửi. `ptyInputWriter.ts` giữ 60 ms sau một `\x1b` đơn lẻ. Không dùng thời gian im lặng để kết luận AI đã xong; dùng `TerminalActivity`. `externalDraftInjection` chỉ chèn một lần.
   - **Phiên & PTY:** Chỉ WS điều khiển hiện tại được input/resize/kill. Đóng PTY đang chạy bằng `proc.kill()`; `taskkill` chỉ cho PID mồ côi đã khớp thời điểm tạo. Khi nâng node-pty, kiểm tra lại `_conoutSocketWorker`. Khi tab ẩn nhận `ready`, dùng `cols/rows` của server và không gửi resize ngược.
   - **Khởi động `App.tsx`:** Chỉ hiện giao diện sau `tabsRestored`; không đưa `getCliStatus` vào `Promise.all` khôi phục tab.
   - **Telegram:** Mọi nút mang `sid8` hoặc `workspaceKey`, không dùng vị trí hay tab đang ghim; `callback_data` tối đa 64 byte; không chạy tin tồn. So sánh menu bằng `menuIdentity()`.
   - **Git:** `gitExecService.ts` chạy với `GIT_EDITOR=':'`. Sau `pull`/`merge`/`rebase` phải gọi `describeConflict()` vì mã thoát 0 vẫn có thể còn conflict. Lệnh bỏ thay đổi phải qua `backupBeforeOverwrite()`. Bên trong hàng đợi Shadow Git dùng `getCheckpointStatusUnlocked`.
   - **Tài khoản & hạn mức:** Không đọc hay lưu token OAuth, không đăng xuất trước khi đổi tài khoản, không suy ra phần trăm hạn mức từ token cục bộ. Hủy đăng nhập Codex phải gửi `account/login/cancel` rồi đóng stdin.
-  - **Phiên chat Claude:** `--resume` chỉ tìm trong thư mục gốc của phiên, nên xóa `claudeConversationId` khi đổi workspace. Đổi cả model và effort thì truyền effort qua `handleModelChange()` để chỉ khởi động lại một lần.
+  - **Phiên chat Claude:** `--resume` chỉ tìm trong thư mục gốc của phiên, nên xóa `claudeConversationId` khi đổi workspace (`codexConversationId` cũng vậy). Mọi chỗ tắt terminal để mở lại phải gọi `rememberChat()` trước, nếu không sẽ mất ngữ cảnh. Đổi cả model và effort thì truyền effort qua `handleModelChange()` để chỉ khởi động lại một lần.
   - **Log phiên:** Văn bản trích từ log phải qua `redactTranscriptSecrets()`; ID phiên chỉ tra trong danh sách của workspace.
   - **Test:** Không chạm cấu hình hay HOME thật: đặt `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `AICLI_DATA_DIR`, `AICLI_AGY_BASE_DIR` tạm và `AICLI_NO_BROWSER=1`; mock `shadowGitService` khi test Telegram.
 - **Auto-Update Docs After Features:** Sau khi hoàn tất một tính năng (build/test đã chạy), cập nhật `README.md`, `docs/HISTORY.md` (thêm mục mới ở đầu) và `.agents/context_handoff.md`. Chỉ thêm vào `AGENTS.md` khi có quy tắc mới mà mọi phiên cần biết, viết một dòng ngắn.
 
 ## 3. Current Status & Recent Work
-- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **49/49 files / 255/255 tests PASS (3 workers)**).
+- **Status:** Hoàn thành Milestones 1–5 + Prompt Predict v2 + Terminal ConPTY Sync (`npm run build` PASS; `npm test` **50/50 files / 268/268 tests PASS**).
 - **Lịch sử & ghi chú kỹ thuật:** `docs/HISTORY.md`. Chỉ tìm phần liên quan tới file sắp sửa, không đọc cả file.
 - **Key files:** `client/src/terminal/{TerminalView,terminalSettings}.ts*`, `client/src/App.tsx`, `server/src/services/{promptPredictService,telegramBridgeService,modelProfileService,cliSettingsService,tunnelService}.ts`, `server/src/http/routes.ts`, `client/src/components/{SmartPromptComposer,PillSelect,CliSettingsModal,GitManagerModal}.tsx`, `client/src/index.css`, `PLAN.md`.
 

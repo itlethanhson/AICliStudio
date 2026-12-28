@@ -8,6 +8,7 @@ import {
   createDefaultWorkspaceSchedule,
   dismissGitScheduleSlot,
   executeGitScheduleAction,
+  getGitScheduleStatus,
   getWorkspaceGitSchedule,
   saveWorkspaceGitSchedule,
 } from '../../server/src/services/gitScheduleService.js';
@@ -57,6 +58,18 @@ describe('gitScheduleService', () => {
     // Saturday 11:30 -> push due
     const satNoon = new Date(2026, 11, 12, 11, 30, 0); // 2026-12-12 is Saturday
     expect(computeDueAction(getWorkspaceGitSchedule(ws, scheduleFile), true, satNoon)?.kind).toBe('push');
+  });
+
+  it('does not start Git for a poll while nothing is due', async () => {
+    const ws = path.join(tmpDir, 'proj');
+    fs.mkdirSync(ws);
+    execFileSync('git', ['init', ws], { windowsHide: true, stdio: 'ignore' });
+    fs.writeFileSync(path.join(ws, 'a.txt'), 'x');
+    saveWorkspaceGitSchedule(ws, { enabled: true, mode: 'confirm' }, scheduleFile);
+    const at = (hour: number) => ({ filePath: scheduleFile, now: new Date(2026, 11, 7, hour, 15) });
+    expect((await getGitScheduleStatus(ws, at(7))).changedFiles).toHaveLength(1);
+    expect(await getGitScheduleStatus(ws, { ...at(7), dueOnly: true })).toMatchObject({ changedFiles: [], dueAction: null });
+    expect((await getGitScheduleStatus(ws, { ...at(9), dueOnly: true })).changedFiles).toHaveLength(1);
   });
 
   it('executes scheduled push and pull against a local bare origin remote', async () => {

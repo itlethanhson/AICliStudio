@@ -1,11 +1,19 @@
-import { permissionMenu, type PermissionMenu, PROTOCOL_LIMITS, type CliId } from '@aiclistudio/shared';
+import { CODEX_ENTER_GAP_MS, enterDelayMs, isAiCli, permissionMenu, type PermissionMenu, PROTOCOL_LIMITS, type CliId } from '@aiclistudio/shared';
 
 export type TerminalSendResult = 'sent' | 'blocked' | 'uncertain' | 'pending-edit';
-export type PromptSender = (text: string, saveCheckpoint?: () => Promise<void>, guard?: () => boolean) => Promise<TerminalSendResult>;
+/** 'busy' means the screen cannot be read yet because output is still being drawn. */
+export type GuardResult = boolean | 'busy';
+export type PromptSender = (text: string, saveCheckpoint?: () => Promise<void>, guard?: () => GuardResult) => Promise<TerminalSendResult>;
 export type QuickResult = TerminalSendResult | 'busy' | 'stale';
 export type QuickSender = (raw: string, id?: string, expected?: string | null) => Promise<QuickResult>;
 export type ActiveMenu = PermissionMenu & { screen: string };
 type Socket = Pick<WebSocket, 'readyState' | 'send'>;
+
+const BUSY_RETRY_MS = 15;
+const BUSY_LIMIT_MS = 600;
+/** Codex redraws after every paste. If that is never seen, send Enter anyway after this long. */
+const ECHO_LIMIT_MS = 2000;
+const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 
 export function createTerminalSender(
   paste: (text: string) => void,
@@ -19,6 +27,7 @@ export function createTerminalSender(
   let pasteFailed = false;
   let preparing = false;
   let retryText: string | null = null;
+  let onOutput: (() => void) | null = null;
 
   function setController(socket: Socket | null) {
     if (socket !== controller) {
@@ -61,11 +70,14 @@ export function createTerminalSender(
   }
 
   async function submit(text: string, saveCheckpoint?: () => Promise<void>, deliver = paste,
-    beforeEnter?: () => boolean): Promise<TerminalSendResult> {
+    beforeEnter?: () => GuardResult): Promise<TerminalSendResult> {
     const socket = controller;
     if (!socket || socket.readyState !== WebSocket.OPEN || cancelEnter || preparing) return 'blocked';
     if (retryText !== null && (retryText !== text || !saveCheckpoint)) return 'pending-edit';
 
+    // An AI CLI needs seconds before it edits a file, so Enter does not wait for the checkpoint there.
+    // A plain shell runs the command at once, so it does.
+    const waitForSave = !isAiCli(cli);
     // Without bracketed paste a newline can execute a command by itself.
     const mustSaveFirst = /[\x03\x04\x1b]/.test(text) || (/[\r\n]/.test(text) && !isBracketed());
     if (saveCheckpoint && mustSaveFirst) {
@@ -78,8 +90,28 @@ export function createTerminalSender(
       if (socket !== controller || socket.readyState !== WebSocket.OPEN) return 'blocked';
     }
 
-    if (beforeEnter && !beforeEnter()) return 'blocked';
-    if (retryText === null) {
+    let ready = beforeEnter?.() ?? true;
+    if (ready === 'busy') {
+      preparing = true;
+      try {
+        for (let waited = 0; ready === 'busy' && waited < BUSY_LIMIT_MS; waited += BUSY_RETRY_MS) {
+          await sleep(BUSY_RETRY_MS);
+          ready = beforeEnter!();
+        }
+      } finally {
+        preparing = false;
+      }
+      if (socket !== controller || socket.readyState !== WebSocket.OPEN) return 'blocked';
+    }
+    if (ready !== true) return 'blocked';
+    let echoAt = 0;
+    let echoed: (() => void) | undefined;
+    onOutput = () => {
+      echoAt ||= Date.now();
+      echoed?.();
+    };
+    const alreadyPasted = retryText !== null;
+    if (!alreadyPasted) {
       const before = sentBytes;
       pasteFailed = false;
       try {
@@ -91,13 +123,24 @@ export function createTerminalSender(
       if (sentBytes === before) return 'blocked';
     }
 
-    // On ConPTY an Enter immediately after paste can become a pasted newline.
-    // Overlap this quiet period with Shadow Git, never submit twice.
-    const delay = cli === 'codex' || cli === 'claude'
-      ? 350 + Math.min(650, Math.floor(text.length / 80))
-      : Math.min(120, 20 + Math.ceil(text.length / 80));
+    // An Enter too close to the paste can become a pasted newline. Never submit twice.
+    const delay = enterDelayMs(cli, text.length, isBracketed());
+    const minimumAt = Date.now() + delay;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const quiet = new Promise<void>(resolve => { timer = setTimeout(resolve, delay); });
+    const quiet = new Promise<void>(resolve => {
+      const after = (ms: number) => {
+        clearTimeout(timer);
+        timer = setTimeout(resolve, Math.max(0, ms));
+      };
+      if (cli !== 'codex' || deliver !== paste || alreadyPasted) return after(delay);
+      // The minimum also covers a Codex that is busy, whose output is not a sign that it read the paste.
+      echoed = () => {
+        echoed = undefined;
+        after(Math.max(minimumAt, Date.now() + CODEX_ENTER_GAP_MS) - Date.now());
+      };
+      if (echoAt) echoed();
+      else after(delay + ECHO_LIMIT_MS);
+    });
     let interrupted = false;
     const cancelled = new Promise<void>(resolve => {
       cancelEnter = () => {
@@ -108,9 +151,18 @@ export function createTerminalSender(
     });
     try {
       const checkpoint = mustSaveFirst ? undefined : saveCheckpoint?.();
-      await Promise.race([cancelled, Promise.all([quiet, checkpoint])]);
-      if (interrupted || socket !== controller || socket.readyState !== WebSocket.OPEN) return 'uncertain';
-      if (beforeEnter && !beforeEnter()) return 'uncertain';
+      // The caller reports a checkpoint that fails after Enter.
+      if (!waitForSave) checkpoint?.catch(() => {});
+      await Promise.race([cancelled, Promise.all([quiet, waitForSave ? checkpoint : undefined])]);
+      const lost = () => interrupted || socket !== controller || socket.readyState !== WebSocket.OPEN;
+      if (lost()) return 'uncertain';
+      let ready = beforeEnter?.() ?? true;
+      for (let waited = 0; ready === 'busy' && waited < BUSY_LIMIT_MS; waited += BUSY_RETRY_MS) {
+        await sleep(BUSY_RETRY_MS);
+        if (lost()) return 'uncertain';
+        ready = beforeEnter!();
+      }
+      if (ready !== true) return 'uncertain';
       retryText = null;
       return write('\r') ? 'sent' : 'uncertain';
     } catch (err) {
@@ -120,6 +172,7 @@ export function createTerminalSender(
     } finally {
       clearTimeout(timer);
       cancelEnter = null;
+      onOutput = null;
     }
   }
 
@@ -169,5 +222,8 @@ export function createTerminalSender(
     if (answered === before) answered = after;
   }
 
-  return { setController, input, prompt, quickReply, resetAnswer, moveAnswer };
+  /** Call for every chunk the CLI prints. */
+  function output() { onOutput?.(); }
+
+  return { setController, output, input, prompt, quickReply, resetAnswer, moveAnswer };
 }
