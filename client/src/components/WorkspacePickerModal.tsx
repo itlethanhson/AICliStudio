@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, ApiError } from '../api';
 import { ChevronRightIcon, FolderIcon, FolderUpIcon, HardDriveIcon, SearchIcon } from './Icons';
 
 interface WorkspacePickerModalProps {
@@ -7,6 +7,39 @@ interface WorkspacePickerModalProps {
   recentWorkspaces: string[];
   onSelect: (path: string) => void;
   onClose: () => void;
+}
+
+function workspaceError(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : undefined;
+  switch (code) {
+    case 'DENYLISTED_DIRECTORY':
+      return 'Thư mục hệ thống hoặc thư mục được bảo vệ. Hãy chọn một thư mục dự án.';
+    case 'DRIVE_ROOT_DENIED':
+      return 'Không thể dùng thư mục gốc của ổ đĩa. Hãy chọn một thư mục con.';
+    case 'OUTSIDE_ALLOWED_ROOTS':
+      return 'Thư mục nằm ngoài phạm vi workspace được phép. Hãy chọn thư mục trong phạm vi đã cấu hình.';
+    case 'PATH_NOT_FOUND':
+      return 'Không tìm thấy đường dẫn này. Hãy kiểm tra lại tên thư mục.';
+    case 'NOT_A_DIRECTORY':
+      return 'Đường dẫn trỏ tới một tệp. Hãy chọn thư mục.';
+    case 'EMPTY_PATH':
+    case 'INVALID_PATH':
+    case 'NULL_BYTE':
+    case 'UNC_PATH_BLOCKED':
+    case 'ALTERNATE_DATA_STREAM_BLOCKED':
+    case 'RESERVED_DEVICE_NAME':
+    case 'TRAILING_DOT_OR_SPACE':
+      return 'Đường dẫn này không hợp lệ hoặc dùng cú pháp Windows không được hỗ trợ.';
+    case 'READ_DIR_FAILED':
+    case 'REALPATH_FAILED':
+    case 'STAT_FAILED':
+      return 'Không đọc được thư mục. Hãy kiểm tra quyền truy cập hoặc chọn thư mục khác.';
+    default:
+      if (code?.startsWith('EACCES:') || code?.startsWith('EPERM:')) {
+        return 'Không có quyền đọc thư mục này.';
+      }
+      return 'Không kiểm tra được thư mục. Hãy thử lại hoặc chọn thư mục khác.';
+  }
 }
 
 function buildBreadcrumbs(dirPath: string): { label: string; fullPath: string }[] {
@@ -41,12 +74,31 @@ export function WorkspacePickerModal({
   const [activeIndex, setActiveIndex] = useState<number>(-1);
   const [err, setErr] = useState<string | null>(null);
 
+  const [pending, setPending] = useState<'browse' | 'validate' | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const browse = async (target?: string) => {
+  function startRequest(kind: 'browse' | 'validate') {
+    requestRef.current?.abort();
+    const request = new AbortController();
+    requestRef.current = request;
     setErr(null);
+    setPending(kind);
+    return request;
+  }
+
+  function finishRequest(request: AbortController) {
+    if (requestRef.current !== request) return;
+    requestRef.current = null;
+    setPending(null);
+  }
+
+  const browse = async (target?: string) => {
+    const request = startRequest('browse');
     try {
-      const res = await api.listDirs(target);
+      const res = await api.listDirs(target, request.signal);
+      if (request.signal.aborted) return;
       setCurrentDir(res.current);
       setParentDir(res.parent);
       setDrives(res.drives ?? []);
@@ -55,7 +107,24 @@ export function WorkspacePickerModal({
       setSearchQuery('');
       setActiveIndex(-1);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      if (!request.signal.aborted) setErr(workspaceError(e));
+    } finally {
+      finishRequest(request);
+    }
+  };
+
+  const selectWorkspace = async () => {
+    const candidate = inputPath.trim();
+    if (!candidate || requestRef.current) return;
+    const request = startRequest('validate');
+    try {
+      // The IDE tree and session creation use the same workspace guard.
+      await api.listIdeTree(candidate, '', request.signal);
+      if (!request.signal.aborted) onSelect(candidate);
+    } catch (error) {
+      if (!request.signal.aborted) setErr(workspaceError(error));
+    } finally {
+      finishRequest(request);
     }
   };
 
@@ -65,7 +134,11 @@ export function WorkspacePickerModal({
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const filteredDirs = useMemo(
@@ -133,7 +206,15 @@ export function WorkspacePickerModal({
             className="input"
             aria-label="Đường dẫn thư mục"
             value={inputPath}
-            onChange={(e) => setInputPath(e.target.value)}
+            aria-invalid={err ? true : undefined}
+            aria-describedby={err ? 'workspace-picker-error' : undefined}
+            onChange={(e) => {
+              requestRef.current?.abort();
+              requestRef.current = null;
+              setPending(null);
+              setErr(null);
+              setInputPath(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -210,7 +291,7 @@ export function WorkspacePickerModal({
           />
         </div>
 
-        {err && <div style={{ fontSize: 12, color: '#fca5a5' }}>Lỗi: {err}</div>}
+        {err && <div id="workspace-picker-error" className="banner error" role="alert">{err}</div>}
 
         <div className="dir-list">
           {navigableItems.length === 0 ? (
@@ -239,8 +320,8 @@ export function WorkspacePickerModal({
           <button className="btn" onClick={onClose}>
             Hủy
           </button>
-          <button className="btn btn-primary" disabled={!inputPath.trim()} onClick={() => onSelect(inputPath.trim())}>
-            Chọn Workspace này
+          <button className="btn btn-primary" disabled={!inputPath.trim() || pending !== null} onClick={() => void selectWorkspace()}>
+            {pending === 'validate' ? 'Đang kiểm tra…' : 'Chọn Workspace này'}
           </button>
         </div>
       </div>

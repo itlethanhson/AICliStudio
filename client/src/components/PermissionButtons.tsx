@@ -1,9 +1,15 @@
+import { AlertIcon } from './Icons';
 import type { ActiveMenu, QuickSender } from '../terminal/terminalSend';
 
 export function PermissionButtons({ menu, send, disabled }: {
   menu: ActiveMenu; send: QuickSender; disabled?: boolean;
 }) {
-  if (menu.kind === 'unknown') return <span>Chưa rõ lựa chọn. Hãy kiểm tra trong TUI.</span>;
+  if (menu.kind === 'unknown') {
+    const hint = 'Chưa rõ lựa chọn. Hãy kiểm tra trong TUI.';
+    return <span role="img" aria-label={hint} title={hint} className="permission-hint">
+      <AlertIcon size={16} />
+    </span>;
+  }
   const options = menu.kind === 'yn'
     ? [{ key: 'y', label: 'Đồng ý' }, { key: 'n', label: 'Từ chối' }]
     : menu.choices;

@@ -524,8 +524,15 @@ export const api = {
     apiFetch<CliStatusResponse>(`/api/cli/status${forceRefresh ? '?refresh=1' : ''}`),
   getGitBranch: (workspacePath: string) =>
     apiFetch<{ branch: string | null }>(`/api/fs/git-branch?path=${encodeURIComponent(workspacePath)}`),
-  listDirs: (dirPath?: string) =>
-    apiFetch<DirListResponse>(`/api/fs/dirs${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
+  openElevatedShell: (cli: CliId, workspacePath: string) =>
+    apiFetch<{ status: 'opened' | 'cancelled'; elevated: boolean }>('/api/shells/elevated', {
+      method: 'POST',
+      body: JSON.stringify({ cli, workspacePath }),
+    }),
+  prepareSystemWorkspace: () =>
+    apiFetch<{ workspacePath: string }>('/api/workspaces/system', { method: 'POST' }),
+  listDirs: (dirPath?: string, signal?: AbortSignal) =>
+    apiFetch<DirListResponse>(`/api/fs/dirs${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`, { signal }),
   listSessions: () => apiFetch<{ sessions: SessionInfo[] }>('/api/sessions'),
   createSession: (
     cli: CliId,
@@ -927,9 +934,9 @@ export const api = {
       `/api/context/history?workspace=${encodeURIComponent(workspace)}`,
       { method: 'DELETE' }
     ),
-  listIdeTree: (workspace: string, dir = '') =>
+  listIdeTree: (workspace: string, dir = '', signal?: AbortSignal) =>
     apiFetch<{ entries: WorkspaceTreeEntry[] }>(
-      `/api/ide/tree?workspace=${encodeURIComponent(workspace)}&dir=${encodeURIComponent(dir)}`
+      `/api/ide/tree?workspace=${encodeURIComponent(workspace)}&dir=${encodeURIComponent(dir)}`, { signal }
     ),
   readIdeFile: (workspace: string, filePath: string) =>
     apiFetch<{ relativePath: string; content: string; language: string }>(

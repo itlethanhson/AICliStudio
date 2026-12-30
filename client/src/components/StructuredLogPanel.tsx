@@ -1,7 +1,7 @@
 import { PermissionButtons } from './PermissionButtons';
 import type { QuickSender, ActiveMenu } from '../terminal/terminalSend';
 import type { TerminalActivity } from '@aiclistudio/shared';
-import { useSyncExternalStore, useEffect, useMemo, useRef, useState } from 'react';
+import { useSyncExternalStore, useMemo, useState } from 'react';
 import type { StructuredEventKind, StructuredLogCard } from '../utils/structuredLogParser';
 import {
   AlertIcon,
@@ -13,7 +13,10 @@ import {
   UserIcon,
 } from './Icons';
 
+import { useStructuredChatList } from './useStructuredChatList';
+
 interface StructuredLogPanelProps {
+  visible: boolean;
   cards: StructuredLogCard[];
   cliName: string;
   activity: TerminalActivity;
@@ -65,7 +68,14 @@ function splitCodeFences(rawText: string): MessageSegment[] {
   return segments;
 }
 
-export function StructuredLogPanel({
+export function StructuredLogPanel(props: StructuredLogPanelProps) {
+  const [hasOpened, setHasOpened] = useState(props.visible);
+  if (props.visible && !hasOpened) setHasOpened(true);
+  return hasOpened ? <StructuredLogContent {...props} /> : null;
+}
+
+function StructuredLogContent({
+  visible,
   cards,
   cliName,
   activity,
@@ -100,8 +110,6 @@ export function StructuredLogPanel({
     }
   };
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-
   const visibleCards = useMemo(() => {
     const q = query.trim().toLowerCase();
     return cards.filter((card) => {
@@ -118,11 +126,7 @@ export function StructuredLogPanel({
     });
   }, [cards, filter, query]);
 
-  useEffect(() => {
-    if (autoScroll) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }
-  }, [visibleCards.length, isStreaming, autoScroll]);
+  const chatList = useStructuredChatList(visibleCards, visible, autoScroll, isStreaming, fontSize);
 
   const counts = useMemo(() => {
     let chat = 0;
@@ -164,7 +168,7 @@ export function StructuredLogPanel({
   };
 
   return (
-    <div className="structured-panel">
+    <div className="structured-panel" hidden={!visible}>
       <div className="structured-toolbar">
         <div className="structured-filters">
           <button
@@ -243,7 +247,10 @@ export function StructuredLogPanel({
             <input
               type="checkbox"
               checked={autoScroll}
-              onChange={(e) => setAutoScroll(e.target.checked)}
+              onChange={(e) => {
+                if (e.target.checked) chatList.followEnd();
+                setAutoScroll(e.target.checked);
+              }}
             />
             <span>Auto-scroll</span>
           </label>
@@ -280,7 +287,7 @@ export function StructuredLogPanel({
         </div>
       )}
 
-      <div className="structured-list">
+      <div className="structured-list" ref={chatList.listRef} onScroll={chatList.onScroll}>
         {visibleCards.length === 0 ? (
           <div className="structured-empty">
             <TerminalIcon size={24} />
@@ -290,8 +297,15 @@ export function StructuredLogPanel({
                 : 'Không có mục nào khớp với bộ lọc hiện tại.'}
             </div>
           </div>
-        ) : (
-          visibleCards.map((card) => {
+        ) : null}
+        <div
+          className="structured-rows"
+          ref={chatList.rowsRef}
+          style={{ height: chatList.totalHeight }}
+          hidden={visibleCards.length === 0}
+        >
+          {chatList.indices.map((index) => {
+            const card = visibleCards[index];
             const isCollapsible = card.kind === 'command' || card.kind === 'file';
             const defaultCollapsed = isCollapsible && card.lines.length > 6;
             const isCollapsed = collapsedIds[card.id] ?? defaultCollapsed;
@@ -299,7 +313,16 @@ export function StructuredLogPanel({
             const segments = card.kind === 'info' ? splitCodeFences(bodyText) : null;
 
             return (
-              <article key={card.id} className={`structured-card structured-card-${card.kind}`}>
+              <article
+                key={card.id}
+                data-card-id={card.id}
+                className={`structured-card structured-card-${card.kind}`}
+                style={{ top: chatList.offsets[index] }}
+                onFocus={() => chatList.setFocusedId(card.id)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) chatList.setFocusedId(null);
+                }}
+              >
                 <header
                   className="structured-card-header"
                   style={isCollapsible ? { cursor: 'pointer' } : undefined}
@@ -373,8 +396,8 @@ export function StructuredLogPanel({
                 )}
               </article>
             );
-          })
-        )}
+          })}
+        </div>
 
         {isStreaming && (
           <div className="chat-streaming-indicator">
@@ -382,7 +405,7 @@ export function StructuredLogPanel({
             <span>{cliName} đang xử lý...</span>
           </div>
         )}
-        <div ref={bottomRef} />
+
       </div>
     </div>
   );

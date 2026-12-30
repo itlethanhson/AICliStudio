@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { BUILTIN_CLIS } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isShellCli } from '@aiclistudio/shared';
 import { APP_DATA_DIR } from '../config/config.js';
 
 export const CUSTOM_CLIS_FILE = path.join(APP_DATA_DIR, 'custom_clis.json');
@@ -34,7 +34,7 @@ export function validateCustomCliId(rawId: string): string {
   if (!VALID_CUSTOM_CLI_ID_RE.test(clean)) {
     throw new Error('INVALID_CLI_ID: Mã CLI chỉ gồm chữ thường, số, "-" hoặc "_" (2–32 ký tự).');
   }
-  if ((BUILTIN_CLIS as readonly string[]).includes(clean)) {
+  if ((BUILTIN_CLIS as readonly string[]).includes(clean) || isShellCli(clean)) {
     throw new Error(`RESERVED_CLI_ID: Không thể ghi đè CLI mặc định "${clean}".`);
   }
   return clean;

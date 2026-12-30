@@ -8,6 +8,8 @@ import { AgyAdapter } from './adapters/AgyAdapter.js';
 import { ClaudeAdapter } from './adapters/ClaudeAdapter.js';
 import { CodexAdapter } from './adapters/CodexAdapter.js';
 import { CustomCliAdapter } from './adapters/CustomCliAdapter.js';
+import { SHELL_LABELS, isShellCli } from '@aiclistudio/shared';
+import { ShellAdapter } from './adapters/ShellAdapter.js';
 import { loadConfig } from './config/config.js';
 import { listCustomClis } from './services/customCliService.js';
 import { createApiRouter } from './http/routes.js';
@@ -45,8 +47,11 @@ async function startServer(): Promise<void> {
   sessions.registerAdapter(new CodexAdapter(config));
   sessions.registerAdapter(new ClaudeAdapter(config));
   sessions.registerAdapter(new AgyAdapter(config));
+  for (const id of Object.keys(SHELL_LABELS)) {
+    if (isShellCli(id)) sessions.registerAdapter(new ShellAdapter(id));
+  }
   for (const customDef of listCustomClis()) {
-    if (customDef.enabled) {
+    if (customDef.enabled && !isShellCli(customDef.id)) {
       sessions.registerAdapter(new CustomCliAdapter(customDef, config));
     }
   }

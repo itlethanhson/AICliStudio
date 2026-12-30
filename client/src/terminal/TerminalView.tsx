@@ -1,4 +1,4 @@
-import { unreadRows, type TerminalActivity } from '@aiclistudio/shared';
+import { isShellCli, unreadRows, type TerminalActivity } from '@aiclistudio/shared';
 import { scrollEdgeKey, syncVisibleScrollArea, wheelAction } from './terminalScroll';
 import { fitSafeDimensions } from './terminalDimensions';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -228,6 +228,11 @@ export function TerminalView({
       if (ev.type === 'keydown') {
         const mod = ev.ctrlKey || ev.metaKey;
         const keyLower = ev.key.toLowerCase();
+        if (isShellCli(cli) && ev.altKey && !mod && !ev.shiftKey && keyLower === 'm') {
+          // The app owns Alt+M. Do not pass it to the native shell as command input.
+          ev.preventDefault();
+          return false;
+        }
 
         if (mod && !ev.altKey && keyLower === 'c') {
           if (term.hasSelection() || ev.shiftKey) {
@@ -359,7 +364,7 @@ export function TerminalView({
     viewport?.addEventListener('scroll', handleViewport);
 
     const termDataDisp = term.onData((data) => {
-      if (sendBinaryInput(data) && data === '\r' && !permissionMenu(visibleTerminalText(term))) activity.start();
+      if (sendBinaryInput(data) && !isShellCli(cli) && data === '\r' && !permissionMenu(visibleTerminalText(term))) activity.start();
     });
 
     const termSelDisp = term.onSelectionChange(() => {
@@ -438,7 +443,7 @@ export function TerminalView({
     let menuTimer: number | undefined;
     function updateMenu() {
       menuTimer = undefined;
-      if (disposed || pendingBytes) return;
+      if (disposed || pendingBytes || isShellCli(cli)) return;
       const screen = visibleTerminalText(term);
       const menu = permissionMenu(screen);
       activity.observe(screen, !!menu);

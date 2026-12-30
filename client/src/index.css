@@ -181,7 +181,7 @@ input[type="color"]::-moz-color-swatch {
 /* 3-Zone Topbar */
 .topbar {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 6px 14px;
@@ -1174,6 +1174,74 @@ input[type="color"]::-moz-color-swatch {
   color: #d97706;
 }
 
+/* Keep the summary compact and let it wrap without clipping the details menu. */
+.statusbar {
+  min-height: 29px;
+  height: auto;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 3px 12px;
+  padding-block: 2px;
+}
+
+.statusbar-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.statusbar-summary .statusbar-model {
+  max-width: min(220px, 60vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-details {
+  margin-inline-start: auto;
+}
+
+.session-details .pill-trigger {
+  height: 24px;
+  font-size: 11px;
+}
+
+.session-details .popover-menu {
+  width: min(365px, calc(100vw - 28px));
+  min-width: 0;
+  max-height: min(420px, 65vh);
+}
+
+.session-details-content {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.session-details-content dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0 0 6px;
+}
+
+.session-details-content dd {
+  margin: 0;
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.footer-session-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.footer-ai-state {
+  color: var(--text-main);
+}
+
 .banner-stack {
   padding: 10px 12px 0 12px;
   display: flex;
@@ -1477,10 +1545,31 @@ input[type="color"]::-moz-color-swatch {
 .composer-quick-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
   padding: 0 4px;
+}
+
+/* A permission menu must not resize the PTY and trigger another menu redraw.
+   Reserve room for the horizontal scrollbar even when all actions fit. */
+.composer-quick-bar > .composer-quick-group {
+  flex: 1 1 0%;
+  flex-wrap: nowrap;
+  height: 32px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+}
+
+.composer-quick-bar > .composer-quick-group::-webkit-scrollbar {
+  height: 6px;
+}
+
+.composer-quick-bar > .composer-quick-group > * {
+  flex: none;
+}
+
+.composer-quick-bar > .composer-quick-status {
+  white-space: nowrap;
 }
 
 .composer-quick-group {
@@ -1510,6 +1599,13 @@ input[type="color"]::-moz-color-swatch {
   cursor: pointer;
   white-space: nowrap;
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.permission-hint {
+  display: inline-flex;
+  align-items: center;
+  cursor: help;
+  color: var(--text-main);
 }
 
 .permission-choice {
@@ -3380,6 +3476,35 @@ body.is-resizing-col .monaco-editor {
 }
 
 /* --- Terminal / Structured View Slot --- */
+.terminal-column {
+  container-type: inline-size;
+}
+
+.session-views {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.session-views-dual {
+  flex-direction: row-reverse;
+  gap: 8px;
+}
+
+.session-views-dual > .terminal-slot-visible,
+.session-views-dual > .structured-panel {
+  min-width: 0;
+  min-height: 0;
+}
+
+@container (max-width: 820px) {
+  .session-views-dual {
+    flex-direction: column-reverse;
+  }
+}
+
 .terminal-slot-visible {
   flex: 1 1 0;
   /* Let the column scroll when even the minimum PTY rows cannot fit. */
@@ -3589,6 +3714,10 @@ body.is-resizing-col .monaco-editor {
   cursor: pointer;
 }
 
+.structured-panel[hidden] {
+  display: none;
+}
+
 .structured-list {
   flex: 1 1 0;
   min-height: 0;
@@ -3597,6 +3726,20 @@ body.is-resizing-col .monaco-editor {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.structured-list {
+  overflow-anchor: none;
+}
+
+.structured-rows {
+  position: relative;
+  flex: none;
+}
+
+.structured-rows > .structured-card {
+  position: absolute;
+  inset-inline: 0;
 }
 
 .structured-empty {
@@ -3884,6 +4027,37 @@ body.is-resizing-col .monaco-editor {
   flex-shrink: 0;
 }
 
+.layout-save, .layout-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.layout-save .input, .layout-name {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.layout-list {
+  max-height: min(42vh, 420px);
+  overflow-y: auto;
+}
+
+.layout-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.layout-name {
+  overflow-wrap: anywhere;
+}
+
+.layout-name small {
+  display: block;
+  color: var(--text-muted);
+}
+
 .tabbar-tabs {
   display: flex;
   align-items: center;
@@ -4052,7 +4226,109 @@ body.is-resizing-col .monaco-editor {
 .tab-activity.running, .tab-activity.done { color: var(--accent); }
 .tab-activity.permission, .tab-activity.unknown { color: #fbbf24; }
 .tab-activity.error, .tab-activity.offline { color: #fca5a5; }
-.tabbar-item:has(.tab-activity) { max-width: 290px; }
+.topbar-left .workspace-trigger {
+  width: auto;
+  max-width: min(220px, 38vw);
+}
+
+.topbar-right {
+  flex-wrap: wrap;
+}
+
+.topbar-more .popover-menu,
+.tabbar-overflow .popover-menu {
+  left: auto;
+  right: 0;
+  min-width: min(240px, 85vw);
+}
+
+.tabbar-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.tabbar-overflow {
+  width: 64px;
+  flex: 0 0 64px;
+}
+
+.tabbar-overflow .pill-trigger {
+  width: 100%;
+  padding-inline: 5px;
+}
+
+.tabbar-overflow .pill-label {
+  white-space: nowrap;
+}
+
+.tabbar-tabs {
+  overflow: hidden;
+}
+
+.tabbar-item {
+  box-sizing: border-box;
+  position: relative;
+  flex: 0 1 150px;
+  min-width: 0;
+  max-width: 150px;
+}
+
+.tabbar-item .status-dot,
+.tabbar-close,
+.tabbar-split-badge {
+  flex-shrink: 0;
+}
+
+.tabbar-item .tab-activity:not(.tab-activity-quiet) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 55px;
+}
+
+.tab-activity-quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tabbar-close {
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tabbar-item:is(.active, :hover, :focus-within) .tabbar-close {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .tabbar-close {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 560px) {
+  .topbar-right > .divider-v, .topbar-left > .divider-v {
+    display: none;
+  }
+
+  .tabbar {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+
+  .tabbar > button {
+    flex-shrink: 0;
+  }
+}
+
 .terminal-unread:not([hidden]) {
   display: inline-flex;
   align-items: center;

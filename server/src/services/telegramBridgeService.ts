@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { TerminalActivity, activityLabel, enterDelayMs, permissionMenu, type CliId } from '@aiclistudio/shared';
+import { TerminalActivity, activityLabel, enterDelayMs, isShellCli, permissionMenu, type CliId } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
 import { APP_DATA_DIR, loadConfig } from '../config/config.js';
 import { logger } from '../logger/logger.js';
@@ -374,6 +374,7 @@ export class TelegramBridgeService {
 
   private attachSessionHooks(): void {
     this.unsubData = this.sessions.onSessionData((info) => {
+      if (isShellCli(info.cli)) return;
       if (!this.running) return;
       if (this.config.notifyOnPermission) this.schedulePermission(info);
       this.scheduleTurnCheck(info);
@@ -381,6 +382,7 @@ export class TelegramBridgeService {
     });
 
     this.unsubExit = this.sessions.onSessionExit((info, exitCode) => {
+      if (isShellCli(info.cli)) return;
       this.clearIdleReplyTimer(info.sessionId);
       this.awaitingReplySessions.delete(info.sessionId);
       this.forgetTurn(info.sessionId);
@@ -477,7 +479,7 @@ export class TelegramBridgeService {
   private resolveSessionByPrefix(prefix: string) {
     const clean = prefix.trim().toLowerCase();
     if (!clean) return null;
-    const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
+    const active = this.sessions.listSessions().filter((s) => !isShellCli(s.cli) && (s.state === 'running' || s.state === 'detached'));
     const exact = active.find((s) => s.sessionId.toLowerCase() === clean);
     if (exact) return this.sessions.getSession(exact.sessionId) ?? null;
     const matches = active.filter((s) => s.sessionId.toLowerCase().startsWith(clean));
@@ -879,7 +881,7 @@ export class TelegramBridgeService {
   }
 
   private async sendTabsMenu(messageId?: number): Promise<void> {
-    const active = this.sessions.listSessions().filter((s) => s.state === 'running' || s.state === 'detached');
+    const active = this.sessions.listSessions().filter((s) => !isShellCli(s.cli) && (s.state === 'running' || s.state === 'detached'));
     const currentTarget = this.resolveTargetSession();
     // Telegram rejects messages over 4096 characters or 100 inline buttons (3 per session here).
     const shown = active.slice(0, MAX_TABS_IN_MENU);
@@ -1021,12 +1023,12 @@ export class TelegramBridgeService {
   private resolveTargetSession(preferredSessionId?: string) {
     let id = preferredSessionId ?? this.selectedSessionId;
     if (!id) {
-      const active = this.sessions.listSessions().filter(s => s.state === 'running' || s.state === 'detached');
+      const active = this.sessions.listSessions().filter(s => !isShellCli(s.cli) && (s.state === 'running' || s.state === 'detached'));
       if (active.length !== 1) return null;
       id = active[0].sessionId;
     }
     const target = this.sessions.getSession(id);
-    return target && (target.state === 'running' || target.state === 'detached') ? target : null;
+    return target && !isShellCli(target.cli) && (target.state === 'running' || target.state === 'detached') ? target : null;
   }
 
   /** Esc interrupts Claude and Codex. Ctrl+C would also quit them when nothing is running. */
@@ -1196,7 +1198,7 @@ export class TelegramBridgeService {
   private async refreshPermission(info: PtySessionInfo): Promise<void> {
     const id = info.sessionId;
     const session = this.sessions.getSession(id);
-    if (!this.running || !session || !['running', 'detached'].includes(session.state)) return;
+    if (!this.running || !session || isShellCli(session.cli) || !['running', 'detached'].includes(session.state)) return;
     const screen = session.visibleScreen();
     if (screen === null) return this.schedulePermission(info);
     const current = this.requests.get(id);

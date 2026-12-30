@@ -4,6 +4,17 @@ export const BUILTIN_CLIS: readonly BuiltinCliId[] = ['codex', 'claude', 'agy'];
 
 export type CliId = string;
 
+export const SHELL_LABELS = {
+  'shell-powershell': 'Windows PowerShell',
+  'shell-cmd': 'Command Prompt',
+} as const;
+
+export type ShellCliId = keyof typeof SHELL_LABELS;
+
+export function isShellCli(id: CliId): id is ShellCliId {
+  return Object.prototype.hasOwnProperty.call(SHELL_LABELS, id);
+}
+
 export type PermissionMode = 'default' | 'full-access';
 
 export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh';

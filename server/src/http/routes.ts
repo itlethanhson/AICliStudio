@@ -3,9 +3,11 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import express, { type Router } from 'express';
-import { BUILTIN_CLIS, isAiCli, isValidResize, normalizeWorkspacePath, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
+import { BUILTIN_CLIS, isAiCli, isShellCli, isValidResize, normalizeWorkspacePath, type AuthCli, type CliId, type PermissionMode, type ReasoningEffort } from '@aiclistudio/shared';
 import { resolveClaudeEntry } from '../adapters/ClaudeAdapter.js';
+import { openElevatedShell } from '../services/elevatedShellService.js';
 import { CustomCliAdapter } from '../adapters/CustomCliAdapter.js';
+import os from 'node:os';
 import { loadConfig, saveCliPreferences, saveRecentWorkspace } from '../config/config.js';
 import { logger } from '../logger/logger.js';
 import type { PtySessionManager } from '../pty/PtySessionManager.js';
@@ -1031,6 +1033,45 @@ export function createApiRouter(deps: {
     }
   });
 
+  router.post('/workspaces/system', (_req, res) => {
+    const home = os.homedir();
+    const workspace = path.join(home, 'AICliStudio-System');
+    try {
+      if (!fs.existsSync(workspace)) {
+        const parent = deps.guard.validateWorkspaceRoot(home);
+        if (!parent.ok) {
+          res.status(403).json({
+            error: parent.reason,
+            message: 'Thư mục Hệ thống nằm ngoài phạm vi workspace được phép. Kiểm tra cấu hình allowedRoots.',
+          });
+          return;
+        }
+        fs.mkdirSync(workspace, { recursive: true });
+      }
+      if (fs.lstatSync(workspace).isSymbolicLink()) {
+        res.status(403).json({
+          error: 'SYSTEM_WORKSPACE_LINK',
+          message: 'Thư mục Hệ thống đang là liên kết. Cần dùng một thư mục riêng trong hồ sơ Windows.',
+        });
+        return;
+      }
+      const result = deps.guard.validateWorkspaceRoot(workspace);
+      if (!result.ok) {
+        res.status(403).json({
+          error: result.reason,
+          message: 'Không thể dùng thư mục Hệ thống. Kiểm tra thư mục và phạm vi workspace được phép.',
+        });
+        return;
+      }
+      res.json({ workspacePath: result.realPath });
+    } catch {
+      res.status(500).json({
+        error: 'SYSTEM_WORKSPACE_UNAVAILABLE',
+        message: 'Không tạo hoặc không đọc được thư mục AICliStudio-System trong hồ sơ Windows.',
+      });
+    }
+  });
+
   // Directory-only browser for workspace selection
   router.get('/fs/dirs', (req, res) => {
     let rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
@@ -1070,6 +1111,45 @@ export function createApiRouter(deps: {
       });
     } catch {
       res.status(403).json({ error: 'READ_DIR_FAILED' });
+    }
+  });
+
+  let elevationPending = false;
+  router.post('/shells/elevated', async (req, res) => {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') ||
+        !deps.auth.isValidOrigin(req.headers.origin, true)) {
+      res.status(403).json({ error: 'LOCAL_BROWSER_REQUIRED', message: 'Hãy mở AICliStudio trên trình duyệt của chính máy Windows này.' });
+      return;
+    }
+    const { cli, workspacePath } = req.body ?? {};
+    if (typeof cli !== 'string' || !isShellCli(cli)) {
+      res.status(400).json({ error: 'SHELL_REQUIRED', message: 'Chọn Windows PowerShell hoặc Command Prompt để mở với quyền Administrator.' });
+      return;
+    }
+    const workspace = deps.guard.validateWorkspaceRoot(typeof workspacePath === 'string' ? workspacePath : '');
+    if (!workspace.ok) {
+      res.status(403).json({ error: workspace.reason, message: 'Workspace này không được phép. Hãy chọn một thư mục hợp lệ.' });
+      return;
+    }
+    if (elevationPending) {
+      res.status(409).json({ error: 'UAC_PENDING', message: 'Windows đang chờ xử lý một yêu cầu UAC.' });
+      return;
+    }
+    elevationPending = true;
+    try {
+      const result = await openElevatedShell(cli, workspace.realPath);
+      if (result === 'opened') {
+        res.json({ status: 'opened', elevated: true });
+      } else if (result === 'cancelled') {
+        res.json({ status: 'cancelled', elevated: false });
+      } else {
+        const message = result === 'unavailable' ? 'Không tìm thấy shell Windows cần thiết.'
+          : result === 'not-elevated' ? 'Windows chưa cấp token Administrator cho phiên này.'
+          : 'Không mở được shell Administrator. Hãy kiểm tra quyền Windows và thử lại.';
+        res.status(500).json({ error: 'ELEVATION_FAILED', message });
+      }
+    } finally {
+      elevationPending = false;
     }
   });
 
@@ -1134,7 +1214,10 @@ export function createApiRouter(deps: {
         onTunnelCleanup: releaseTunnel,
       });
       try {
-        saveRecentWorkspace(validation.realPath);
+        const systemPath = path.join(os.homedir(), 'AICliStudio-System');
+        if (normalizeWorkspacePath(validation.realPath) !== normalizeWorkspacePath(systemPath)) {
+          saveRecentWorkspace(validation.realPath);
+        }
         saveCliPreferences({
           defaultCli: cli,
           defaultPermissionMode: permissionMode,

@@ -1,9 +1,11 @@
-import { TabActivity } from './components/TabActivity';
+import { isShellCli, SHELL_LABELS } from '@aiclistudio/shared';
+import { FooterSessionStatus, TabActivity } from './components/TabActivity';
 import type { PromptSender, ActiveMenu, QuickSender } from './terminal/terminalSend';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CliId, InsightSessionItem, PermissionMode, ReasoningEffort, SessionState } from '@aiclistudio/shared';
 import { ApiError, api, initSessionToken, type AgyAccountStatus, type AgyConversationItem, type AgyModelItem, type CheckpointStatus, type CliStatusResponse, type GitScheduleStatusView, type GitSyncStatus, type SavedChatItem, type SessionInfo, type TelegramBridgeStatus, type TrashedConversationItem, type TunnelProfileView } from './api';
 import { CommandPaletteModal, type PaletteCommand } from './components/CommandPaletteModal';
+import { WorkspaceLayoutsModal } from './components/WorkspaceLayoutsModal';
 import { ConfirmModal } from './components/ConfirmModal';
 import { CliQuotaPill } from './components/CliUsagePanel';
 import { LiveContextPill } from './components/LiveContextPill';
@@ -53,6 +55,8 @@ import {
 } from './terminal/terminalSettings';
 import {
   createEmptyTab,
+  applyWorkspaceLayout,
+  captureWorkspaceLayout,
   restoreTabsState,
   saveTabsState,
   type WorkspaceTab,
@@ -140,6 +144,7 @@ function formatBytesClient(bytes: number): string {
 }
 
 const CLI_LABELS: Record<string, string> = {
+  ...SHELL_LABELS,
   codex: 'Codex',
   claude: 'Claude',
   agy: 'Agy',
@@ -196,6 +201,17 @@ export function App() {
     tick: 0,
   });
   const [tabsRestored, setTabsRestored] = useState(false);
+  const tabTrackRef = useRef<HTMLDivElement>(null);
+  const [tabTrackWidth, setTabTrackWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const track = tabTrackRef.current;
+    if (!track) return;
+    const measure = () => setTabTrackWidth(track.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(track);
+    measure();
+    return () => observer.disconnect();
+  }, [tabsRestored]);
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -210,6 +226,7 @@ export function App() {
   const reconnectKey = activeTab.reconnectKey;
   const takenOver = activeTab.takenOver;
   const viewMode = activeTab.viewMode;
+  const shellActive = isShellCli(activeTab.session?.cli ?? activeTab.cli);
   const structuredCards = activeTab.structuredCards;
   const agyConversationId = activeTab.agyConversationId;
   const activeChatId = chatIdOf(activeTab, selectedCli);
@@ -237,16 +254,22 @@ export function App() {
   );
 
   const setSelectedCli = useCallback(
-    (cli: CliId) => updateTab(activeTab.id, { cli }),
+    (cli: CliId) => updateTab(activeTab.id, isShellCli(cli) ? { cli, viewMode: 'terminal' } : { cli }),
     [activeTab.id, updateTab]
   );
+  const [administratorTab, setAdministratorTab] = useState<string | null>(null);
+  const [elevationPendingTab, setElevationPendingTab] = useState<string | null>(null);
+  const [elevationResults, setElevationResults] = useState<Record<string, { message: string; verified?: boolean; error?: boolean }>>({});
+  const [preparingSystemTabs, setPreparingSystemTabs] = useState<ReadonlySet<string>>(new Set());
+  const [systemWorkspaceErrors, setSystemWorkspaceErrors] = useState<Record<string, string>>({});
+
   const setWorkspacePath = useCallback(
     (nextPath: string) =>
       updateTab(activeTab.id, (prev) =>
         prev.workspacePath === nextPath
           ? prev
           : // A chat can only be resumed from the folder it was started in
-            { ...prev, workspacePath: nextPath, claudeConversationId: '', codexConversationId: '' }
+            { ...prev, projectBeforeSystem: undefined, workspacePath: nextPath, agyConversationId: '', claudeConversationId: '', codexConversationId: '' }
       ),
     [activeTab.id, updateTab]
   );
@@ -276,10 +299,12 @@ export function App() {
     [activeTab.id, updateTab]
   );
   const setViewMode = useCallback(
-    (updater: 'terminal' | 'structured' | ((m: 'terminal' | 'structured') => 'terminal' | 'structured')) =>
+    (updater: WorkspaceTab['viewMode'] | ((mode: WorkspaceTab['viewMode']) => WorkspaceTab['viewMode'])) =>
       updateTab(activeTab.id, (prev) => ({
         ...prev,
-        viewMode: typeof updater === 'function' ? updater(prev.viewMode) : updater,
+        viewMode: isShellCli(prev.session?.cli ?? prev.cli)
+          ? 'terminal'
+          : typeof updater === 'function' ? updater(prev.viewMode) : updater,
       })),
     [activeTab.id, updateTab]
   );
@@ -352,6 +377,7 @@ export function App() {
   const [cliSettingsTab, setCliSettingsTab] = useState<'claude' | 'codex' | 'agy' | 'custom' | 'skills' | 'mcp' | `custom:${string}`>('claude');
   const [showSharedContext, setShowSharedContext] = useState(false);
   const [showTimeline, setShowTimeline] = useState(false);
+  const [showLayouts, setShowLayouts] = useState(false);
   const [showGitManager, setShowGitManager] = useState(false);
   const [showCodePane, setShowCodePane] = useState(false);
   const [ideWidthPct, setIdeWidthPct] = useState<number>(loadIdeWidthPct);
@@ -425,7 +451,7 @@ export function App() {
   const visibleStructuredTabsRef = useRef<Set<string>>(new Set());
   visibleStructuredTabsRef.current = new Set(
     tabs
-      .filter((t) => t.viewMode === 'structured' && (t.id === activeTab.id || t.id === splitTabId))
+      .filter(t => t.viewMode !== 'terminal' && !isShellCli(t.session?.cli ?? t.cli) && (t.id === activeTab.id || t.id === splitTabId))
       .map((t) => t.id)
   );
   const viewModeRef = useRef(viewMode);
@@ -623,11 +649,93 @@ export function App() {
     saveTabsState(tabs, activeTabId, splitTabId);
   }, [tabsRestored, tabs, activeTabId, splitTabId]);
 
+  const changeWorkspaceKind = async (tab: WorkspaceTab, kind: 'project' | 'system') => {
+    setSystemWorkspaceErrors(previous => ({ ...previous, [tab.id]: '' }));
+    if (kind === 'project') {
+      const project = tab.projectBeforeSystem;
+      if (!project) return;
+      updateTab(tab.id, previous => ({
+        ...previous,
+        ...project,
+        projectBeforeSystem: undefined,
+      }));
+      return;
+    }
+
+    setPreparingSystemTabs(previous => new Set(previous).add(tab.id));
+    try {
+      const { workspacePath: systemPath } = await api.prepareSystemWorkspace();
+      updateTab(tab.id, previous => {
+        if (previous.session || previous.workspacePath !== tab.workspacePath) return previous;
+        return {
+          ...previous,
+          projectBeforeSystem: {
+            cli: previous.cli,
+            workspacePath: previous.workspacePath,
+            agyConversationId: previous.agyConversationId,
+            claudeConversationId: previous.claudeConversationId,
+            codexConversationId: previous.codexConversationId,
+            tunnelId: previous.tunnelId,
+          },
+          workspacePath: systemPath,
+          cli: cliStatus?.['shell-powershell']?.available ? 'shell-powershell' : previous.cli,
+          viewMode: 'terminal',
+          agyConversationId: '',
+          claudeConversationId: '',
+          codexConversationId: '',
+          tunnelId: '',
+        };
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      setSystemWorkspaceErrors(previous => ({
+        ...previous,
+        [tab.id]: message === 'HTTP_404'
+          ? 'Máy chủ cần được khởi động lại để hỗ trợ workspace Hệ thống.'
+          : message || 'Không chuẩn bị được workspace Hệ thống.',
+      }));
+    } finally {
+      setPreparingSystemTabs(previous => {
+        const next = new Set(previous);
+        next.delete(tab.id);
+        return next;
+      });
+    }
+  };
+
+  const launchAdministrator = async (tab: WorkspaceTab) => {
+    if (!isShellCli(tab.cli) || !tab.workspacePath || elevationPendingTab) return;
+    setElevationPendingTab(tab.id);
+    setElevationResults(previous => ({ ...previous, [tab.id]: { message: 'Đang chờ xác nhận UAC của Windows…' } }));
+    try {
+      const result = await api.openElevatedShell(tab.cli, tab.workspacePath);
+      const verified = result.status === 'opened' && result.elevated;
+      setElevationResults(previous => ({
+        ...previous,
+        [tab.id]: { verified, message: verified
+          ? 'Đã xác nhận quyền Administrator và mở shell trong cửa sổ Windows. Bạn có thể đóng shell từ cửa sổ đó.'
+          : 'Yêu cầu UAC đã hủy.' },
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      setElevationResults(previous => ({
+        ...previous,
+        [tab.id]: { error: true, message: message === 'HTTP_404'
+          ? 'Máy chủ cần được khởi động lại để hỗ trợ mở shell Administrator.'
+          : message || 'Không mở được shell Administrator.' },
+      }));
+    } finally {
+      setElevationPendingTab(null);
+      setAdministratorTab(previous => previous === tab.id ? null : previous);
+    }
+  };
+
   const handleNewTab = useCallback(() => {
-    const newTab = createEmptyTab(activeTab.cli, activeTab.workspacePath);
+    const project = activeTab.projectBeforeSystem ?? activeTab;
+    const newTab = createEmptyTab(project.cli, project.workspacePath);
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.id);
-  }, [activeTab.cli, activeTab.workspacePath]);
+  }, [activeTab.cli, activeTab.workspacePath, activeTab.projectBeforeSystem]);
 
   const handleCloseTab = useCallback(
     async (tabId: string) => {
@@ -798,7 +906,7 @@ export function App() {
     return {
       value: id,
       label: getCliLabel(id),
-      group: isBuiltin ? 'CLI mặc định' : 'Custom CLI',
+      group: isShellCli(id) ? 'Terminal thuần' : isBuiltin ? 'CLI mặc định' : 'Custom CLI',
       description: st ? (st.available ? st.version || 'Sẵn sàng' : `Chưa cài đặt (${st.error ?? 'Missing'})`) : 'Đang kiểm tra...',
     };
   });
@@ -830,7 +938,18 @@ export function App() {
   };
 
   const handleStart = async (skipHandoff = false) => {
+    if (administratorTab === activeTab.id && isShellCli(activeTab.cli)) {
+      await launchAdministrator(activeTab);
+      return;
+    }
     if (missingTunnel(activeTab)) return;
+    if (elevationResults[activeTab.id]) {
+      setElevationResults(previous => {
+        const next = { ...previous };
+        delete next[activeTab.id];
+        return next;
+      });
+    }
     if (!workspacePath) {
       setShowPicker(true);
       return;
@@ -1515,7 +1634,7 @@ export function App() {
   );
 
   useEffect(() => {
-    if (viewMode === 'structured') {
+    if (visibleStructuredTabsRef.current.has(activeTab.id)) {
       flushStructuredChunksForTab(activeTab.id);
       updateTab(activeTab.id, (prev) => {
         if (prev.structuredCards.length > 0) return prev;
@@ -1674,9 +1793,19 @@ export function App() {
         id: 'view-toggle-structured',
         category: 'View',
         label: viewMode === 'structured' ? 'Chuyển về Raw Terminal Mode' : 'Chuyển sang Structured Mode',
+        disabled: shellActive,
         keywords: 'structured log cards terminal view mode',
         icon: <TerminalIcon size={13} />,
         run: () => setViewMode((m) => (m === 'terminal' ? 'structured' : 'terminal')),
+      },
+      {
+        id: 'view-toggle-side-by-side',
+        category: 'View',
+        label: viewMode === 'side-by-side' ? 'Đóng Chat và Terminal song song' : 'Xem Chat và Terminal song song',
+        keywords: 'song song chat terminal',
+        icon: <TerminalIcon size={13} />,
+        disabled: !session || shellActive,
+        run: () => setViewMode(mode => mode === 'side-by-side' ? 'terminal' : 'side-by-side'),
       },
       {
         id: 'view-toggle-code',
@@ -1835,6 +1964,7 @@ export function App() {
     ],
     [
       viewMode,
+      shellActive,
       showCodePane,
       workspacePath,
       isSessionActiveForPalette,
@@ -1889,6 +2019,22 @@ export function App() {
   const isSessionActive = Boolean(session && sessionState !== 'exited');
   const cliDisplayName = getCliLabel(selectedCli);
 
+  const tabCapacity = tabTrackWidth === null ? tabs.length :
+    Math.max(1, Math.floor((tabTrackWidth + 4 - (tabs.length * 154 - 4 > tabTrackWidth ? 68 : 0)) / 154));
+  const visibleTabIds = new Set([activeTab.id]);
+  if (splitTabId && tabCapacity > 1) visibleTabIds.add(splitTabId);
+  for (const tab of tabs) {
+    if (visibleTabIds.size >= tabCapacity) break;
+    visibleTabIds.add(tab.id);
+  }
+  const shownTabs = tabs.filter(tab => visibleTabIds.has(tab.id));
+  const hiddenTabs = tabs.filter(tab => !visibleTabIds.has(tab.id));
+
+  function selectWorkspaceTab(id: string) {
+    if (id === splitTabId) setSplitTabId(activeTab.id);
+    setActiveTabId(id);
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -1910,7 +2056,7 @@ export function App() {
           >
             <FolderIcon size={14} />
             <span className="workspace-trigger-path">
-              {workspacePath || 'Chọn thư mục Workspace...'}
+              {activeTab.projectBeforeSystem ? 'Hệ thống' : currentWorkspaceName || workspacePath || 'Chọn workspace'}
             </span>
           </button>
         </div>
@@ -1922,10 +2068,10 @@ export function App() {
               {activeCliInfo.available ? activeCliInfo.version || `${cliDisplayName} Ready` : `${cliDisplayName} Missing`}
             </span>
           )}
-          {sessionState && (
-            <span className={`badge ${sessionState === 'running' ? 'muted' : sessionState === 'detached' ? 'warn' : ''}`}>
-              <span className={`status-dot ${sessionState === 'running' ? 'pulse green' : ''}`} />
-              {sessionState}
+          {sessionState && sessionState !== 'running' && (
+            <span className={`badge ${sessionState === 'detached' ? 'warn' : 'muted'}`}>
+              <span className="status-dot" />
+              {sessionState === 'detached' ? 'Mất kết nối' : sessionState === 'exited' ? 'Đã thoát' : sessionState === 'closing' ? 'Đang đóng' : 'Đang kết nối'}
             </span>
           )}
         </div>
@@ -1936,10 +2082,11 @@ export function App() {
               {isChatCli(selectedCli) && (
                 <>
                   {renderSavedChatSelect(activeTab, selectedCli, 'Chat')}
-                  <span className="divider-v" />
+
+
                 </>
               )}
-              {!isChatCli(selectedCli) && cliStatus?.agy?.available && (
+              {selectedCli === 'agy' && cliStatus?.agy?.available && (
                 <>
                   <PillSelect
                     icon={<FileTextIcon size={12} />}
@@ -2001,141 +2148,84 @@ export function App() {
                     }
                     onChange={handleAgyConversationChange}
                   />
-                  <span className="divider-v" />
+
+
                 </>
               )}
             </>
           )}
 
-          {isSessionActive && (
-            <>
-              <button className="btn btn-icon-mini" style={{ height: 30, padding: '0 10px', fontSize: 12 }} onClick={() => setReconnectKey((k) => k + 1)} title="Kết nối lại WebSocket & nạp lại buffer">
-                <RefreshIcon size={12} />
-                <span>Reconnect</span>
-              </button>
-              <button
-                className="btn btn-icon-mini"
-                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                onClick={() => void handleRestart()}
-                disabled={restarting || !activeCliInfo?.available}
-                title="Khởi động lại CLI và mở tiếp phiên chat đang làm (nạp lại Env & cấu hình)"
-              >
-                <RefreshIcon size={12} />
-                <span>{restarting ? 'Restarting...' : 'Restart'}</span>
-              </button>
-              <button className="btn btn-subtle-gray btn-icon-mini" style={{ height: 30, padding: '0 10px', fontSize: 12 }} onClick={() => setConfirmAction('kill')}>
-                <SquareIcon size={11} />
-                <span>Kill</span>
-              </button>
-
-              <button
-                className={`btn btn-icon-mini ${showCodePane && codeDrawerTabRequest.tab === 'browser' ? 'btn-primary' : ''}`}
-                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                disabled={!workspacePath}
-                onClick={() => {
-                  setCodeDrawerTabRequest((prev) => ({ tab: 'browser', tick: prev.tick + 1 }));
-                  setShowCodePane(true);
-                  if (ideTreeOnly) setIdeTreeOnly(false);
-                }}
-                title="Mở Browser Preview & Design Mode (Inspect phần tử gửi vào Prompt)"
-              >
-                <EyeIcon size={13} />
-                <span>Design</span>
-              </button>
-
-              <button
-                className={`btn btn-icon-mini ${showCodePane ? 'btn-primary' : ''}`}
-                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                disabled={!workspacePath}
-                onClick={() => setShowCodePane((v) => !v)}
-                title="Mở File Explorer, Monaco Editor & Git Diff"
-              >
-                <FileTextIcon size={13} />
-                <span>Code</span>
-              </button>
-
-              <button
-                className={`btn btn-icon-mini ${viewMode === 'structured' ? 'btn-primary' : ''}`}
-                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-                disabled={!session}
-                onClick={() => setViewMode((m) => (m === 'terminal' ? 'structured' : 'terminal'))}
-                title="Chuyển đổi qua lại giữa Terminal thô và Chat UI (Alt+M)"
-              >
-                {viewMode === 'structured' ? <TerminalIcon size={13} /> : <ZapIcon size={13} />}
-                <span>{viewMode === 'structured' ? 'Terminal' : 'Chat'}</span>
-              </button>
-
-              <button
-                className="btn btn-icon-mini"
-                style={{ height: 30, padding: '0 9px', fontSize: 11.5 }}
-                onClick={() => setPaletteOpen(true)}
-                title="Mở Command Palette (Ctrl+K)"
-              >
-                <SearchIcon size={12} />
-                <span>Ctrl+K</span>
-              </button>
-            </>
+          {isSessionActive && (takenOver || !activeTab.controllerReady) && (
+            <button className="btn btn-icon-mini" onClick={() => setReconnectKey(k => k + 1)}>
+              <RefreshIcon size={13} /> Kết nối lại
+            </button>
           )}
-
-          <button
-            className="btn btn-icon-mini"
-            style={{ height: 30, padding: '0 10px', fontSize: 12 }}
-            disabled={!workspacePath}
-            onClick={() => setShowGitManager(true)}
-            title="Git Manager: Cấu hình Email/Tài khoản, Quản lý Nhánh & Dự án Git"
-          >
-            <span>Git</span>
+          {isSessionActive && !shellActive && (
+            <PillSelect<WorkspaceTab['viewMode']>
+              icon={<TerminalIcon size={13} />} label="Hiển thị" value={viewMode}
+              options={[
+                { value: 'terminal', label: 'Terminal' },
+                { value: 'structured', label: 'Chat' },
+                { value: 'side-by-side', label: 'Song song' },
+              ]}
+              title="Chế độ hiển thị phiên" onChange={setViewMode}
+            />
+          )}
+          <button className={`btn btn-icon-mini ${showCodePane ? 'btn-primary' : ''}`}
+            disabled={!workspacePath} onClick={() => setShowCodePane(open => !open)}>
+            <FileTextIcon size={13} /> Code
           </button>
-
-          <button
-            className="btn btn-icon-mini"
-            style={{ height: 30, width: 32, padding: 0 }}
-            onClick={() => setShowAppearance(true)}
-            title="Tùy chỉnh Font chữ & Màu sắc"
-            aria-label="Tùy chỉnh Font chữ & Màu sắc"
-          >
-            <PaletteIcon size={14} />
+          <button className="btn btn-icon-mini" disabled={!workspacePath} onClick={() => setShowGitManager(true)}>Git</button>
+          <button className="btn btn-icon-mini" onClick={() => setPaletteOpen(true)}
+            title="Tìm lệnh (Ctrl+K)" aria-label="Tìm lệnh (Ctrl+K)">
+            <SearchIcon size={14} />
           </button>
+          <div className="topbar-more">
+            <PillSelect
+              icon={<SettingsIcon size={14} />} label="Thao tác" value=""
+              options={[
+                ...(isSessionActive ? [
+                  { value: 'reconnect', label: 'Kết nối lại', icon: <RefreshIcon size={13} /> },
+                  ...(!restarting && activeCliInfo?.available ? [{ value: 'restart', label: 'Khởi động lại CLI' }] : []),
+                  { value: 'kill', label: 'Dừng phiên CLI', icon: <SquareIcon size={13} /> },
+                ] : []),
+                ...(workspacePath ? [{ value: 'design', label: 'Design', icon: <EyeIcon size={13} /> }] : []),
+                { value: 'appearance', label: 'Giao diện', icon: <PaletteIcon size={13} /> },
+                { value: 'settings', label: 'Cài đặt CLI', icon: <SettingsIcon size={13} /> },
+                { value: 'shutdown', label: 'Tắt máy chủ', icon: <PowerIcon size={13} /> },
+              ]}
+              onChange={action => {
+                switch (action) {
+                  case 'reconnect': setReconnectKey(k => k + 1); break;
+                  case 'restart': void handleRestart(); break;
+                  case 'kill': setConfirmAction('kill'); break;
+                  case 'design':
+                    setCodeDrawerTabRequest(prev => ({ tab: 'browser', tick: prev.tick + 1 }));
+                    setShowCodePane(true);
+                    setIdeTreeOnly(false);
+                    break;
+                  case 'appearance': setShowAppearance(true); break;
+                  case 'settings':
+                    setCliSettingsTab(selectedCli === 'agy' || isChatCli(selectedCli) ? selectedCli : `custom:${selectedCli}`);
+                    setShowCliSettings(true);
+                    break;
+                  case 'shutdown': setConfirmAction('shutdown'); break;
+                }
+              }}
+            />
+          </div>
 
-          <button
-            className="btn btn-icon-mini"
-            style={{ height: 30, width: 32, padding: 0 }}
-            onClick={() => {
-              setCliSettingsTab(
-                selectedCli === 'agy'
-                  ? 'agy'
-                  : selectedCli === 'codex'
-                    ? 'codex'
-                    : selectedCli === 'claude'
-                      ? 'claude'
-                      : `custom:${selectedCli}`
-              );
-              setShowCliSettings(true);
-            }}
-            title="Setting API & Tài khoản CLI (Claude, Codex, Agy)"
-            aria-label="Setting API & Tài khoản CLI"
-          >
-            <SettingsIcon size={14} />
-          </button>
-
-          <button
-            className="btn btn-danger btn-icon-mini"
-            style={{ height: 30, width: 32, padding: 0 }}
-            onClick={() => setConfirmAction('shutdown')}
-            title="Tắt server AICliStudio"
-            aria-label="Tắt server AICliStudio"
-          >
-            <PowerIcon size={13} />
-          </button>
         </div>
       </header>
 
       <div className="tabbar" role="tablist" aria-label="Workspace Tabs">
+        <div className="tabbar-track" ref={tabTrackRef}>
         <div className="tabbar-tabs">
-          {tabs.map((tab) => {
+          {shownTabs.map((tab) => {
             const isActive = tab.id === activeTab.id;
             const isSplit = tab.id === splitTabId;
             const wsLabel = tab.workspacePath.split(/[\\/]/).filter(Boolean).pop() || 'Chưa chọn';
+            const workspaceLabel = tab.projectBeforeSystem ? 'Hệ thống' : wsLabel;
             const dotClass =
               tab.sessionState === 'running'
                 ? 'green'
@@ -2173,17 +2263,22 @@ export function App() {
                   setDragOverTabId(null);
                 }}
                 className={`tabbar-item ${isActive ? 'active' : ''} ${isSplit ? 'split' : ''} ${draggingTabId === tab.id ? 'dragging' : ''} ${dragOverTabId === tab.id && draggingTabId !== tab.id ? 'drag-over' : ''}`}
-                onClick={() => {
-                  if (splitTabId === tab.id) {
-                    setSplitTabId(activeTab.id);
-                  }
-                  setActiveTabId(tab.id);
+                onClick={() => selectWorkspaceTab(tab.id)}
+                tabIndex={isActive ? 0 : -1}
+                onKeyDown={event => {
+                  if (event.target !== event.currentTarget || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+                  event.preventDefault();
+                  const index = tabs.findIndex(item => item.id === tab.id);
+                  const step = event.key === 'ArrowRight' ? 1 : tabs.length - 1;
+                  selectWorkspaceTab(tabs[(index + step) % tabs.length].id);
+                  requestAnimationFrame(() => document.querySelector<HTMLElement>('.tabbar-item.active')?.focus());
                 }}
                 title={`${getCliLabel(tab.cli)} · ${tab.workspacePath || 'Chưa chọn Workspace'} (Kéo để sắp xếp vị trí tab)`}
               >
                 <span className={`status-dot ${dotClass}`} />
                 <span className="tabbar-item-title">
-                  {getCliLabel(tab.cli)} · {wsLabel}
+                  {getCliLabel(tab.cli)} · {workspaceLabel}
+                  {elevationResults[tab.id]?.verified && <span className="badge warn" title="Đã mở cửa sổ Administrator từ tab này">ADMIN</span>}
                 </span>
                 {tab.session && <TabActivity activity={tab.activity} offline={
                   tab.takenOver ? 'Chỉ xem' : tab.sessionState === 'exited' ? 'Đã thoát' :
@@ -2199,11 +2294,26 @@ export function App() {
                     void handleCloseTab(tab.id);
                   }}
                 >
-                  ×
+                  <XIcon size={12} />
                 </button>
               </div>
             );
           })}
+        </div>
+        {hiddenTabs.length > 0 && (
+          <div className="tabbar-overflow">
+            <PillSelect
+              icon={null} label={`+${hiddenTabs.length} tab`} value=""
+              options={hiddenTabs.map(tab => ({
+                value: tab.id,
+                label: getCliLabel(tab.cli) + ' · ' + (tab.workspacePath.split(/[\\/]/).filter(Boolean).pop() || 'Chưa chọn'),
+                description: tab.workspacePath,
+              }))}
+              title="Chuyển đến tab khác" searchable onChange={selectWorkspaceTab}
+            />
+          </div>
+        )}
+        </div>
           <button
             type="button"
             className="tabbar-add"
@@ -2212,7 +2322,6 @@ export function App() {
           >
             + Tab
           </button>
-        </div>
 
         <button
           type="button"
@@ -2223,6 +2332,8 @@ export function App() {
         >
           <span>{splitTabId ? 'Đóng Split' : 'Split View'}</span>
         </button>
+        <button type="button" className="btn btn-icon-mini" disabled={!tabsRestored}
+          onClick={() => setShowLayouts(true)}>Bố cục</button>
       </div>
 
       {/* Đã khóa hiển thị banner-stack trên TUI theo yêu cầu
@@ -2264,6 +2375,10 @@ export function App() {
               const isSecondary = splitTabId === tab.id && splitTabId !== activeTab.id;
               const isVisible = isPrimary || isSecondary;
               const tabCliName = getCliLabel(tab.cli);
+              const isShell = isShellCli(tab.session?.cli ?? tab.cli);
+              const showChat = !isShell && tab.viewMode !== 'terminal';
+              const showTerminal = isShell || tab.viewMode !== 'structured';
+              const sideBySide = showChat && showTerminal;
               const tabCliInfo = cliStatus?.[tab.cli] ?? null;
               const tabActive = Boolean(tab.session && tab.sessionState !== 'exited' && tab.sessionState !== 'closing');
               const canSend = tabActive && tab.controllerReady && !tab.takenOver;
@@ -2311,62 +2426,64 @@ export function App() {
                           )}
                         </div>
                       )}
-                      <div className={tab.viewMode === 'structured' ? 'terminal-slot-hidden' : 'terminal-slot-visible'}>
-                        <TerminalView
-                          layout={!isVisible || tab.viewMode === 'structured' ? 'hidden' : splitTabId && splitTabId !== activeTab.id ? 'split' : 'full'}
-                          activity={tab.activity}
-                          onMenuChange={next => setMenus(prev => {
-                            if (next) return { ...prev, [tab.id]: next };
-                            if (!prev[tab.id]) return prev;
-                            const copy = { ...prev };
-                            delete copy[tab.id];
-                            return copy;
-                          })}
-                          cli={tab.session.cli}
-                          sessionId={tab.session.sessionId}
-                          reconnectKey={tab.reconnectKey}
-                          appearance={appearance}
-                          onStateChange={(st) => updateTab(tab.id, {
-                            sessionState: st,
-                            controllerReady: st === 'running',
-                            takenOver: false,
-                          })}
-                          onDimensionsChange={(cols, rows) =>
-                            updateTab(tab.id, (prev) =>
-                              prev.dims?.cols === cols && prev.dims?.rows === rows
-                                ? prev
-                                : { ...prev, dims: { cols, rows } }
-                            )
-                          }
-                          onRegisterSender={(fn) => {
-                            if (fn) terminalSendersByTabRef.current.set(tab.id, fn);
-                            else terminalSendersByTabRef.current.delete(tab.id);
-                          }}
-                          onRegisterRawSender={(fn) => {
-                            if (fn) terminalRawSendersByTabRef.current.set(tab.id, fn);
-                            else terminalRawSendersByTabRef.current.delete(tab.id);
-                          }}
-                          onRegisterBufferReader={(fn) => {
-                            if (fn) terminalReadersByTabRef.current.set(tab.id, fn);
-                            else terminalReadersByTabRef.current.delete(tab.id);
-                          }}
-                          onOutputChunk={(chunk) => handleOutputChunkForTab(tab.id, chunk)}
-                          onOpenCommandPalette={() => setPaletteOpen(true)}
-                          onExit={(code) => {
-                            updateTab(tab.id, { sessionState: 'exited', controllerReady: false });
-                            setBannerMsg(`Phiên ${tabCliName} đã thoát (exit code: ${code ?? 'null'}).`);
-                            if (tab.cli === 'agy' && tab.agyConversationId && code !== 0 && code !== null) {
-                              refreshAgyConversations();
-                              setActiveTabId(tab.id);
-                              setConfirmAction('stale-agy-direct');
+                      <div className={`session-views${sideBySide ? ' session-views-dual' : ''}`}>
+                        <div className={showTerminal ? 'terminal-slot-visible' : 'terminal-slot-hidden'}>
+                          <TerminalView
+                            layout={!isVisible || !showTerminal ? 'hidden' : sideBySide || splitTabId ? 'split' : 'full'}
+                            activity={tab.activity}
+                            onMenuChange={next => setMenus(prev => {
+                              if (next) return { ...prev, [tab.id]: next };
+                              if (!prev[tab.id]) return prev;
+                              const copy = { ...prev };
+                              delete copy[tab.id];
+                              return copy;
+                            })}
+                            cli={tab.session.cli}
+                            sessionId={tab.session.sessionId}
+                            reconnectKey={tab.reconnectKey}
+                            appearance={appearance}
+                            onStateChange={(st) => updateTab(tab.id, {
+                              sessionState: st,
+                              controllerReady: st === 'running',
+                              takenOver: false,
+                            })}
+                            onDimensionsChange={(cols, rows) =>
+                              updateTab(tab.id, (prev) =>
+                                prev.dims?.cols === cols && prev.dims?.rows === rows
+                                  ? prev
+                                  : { ...prev, dims: { cols, rows } }
+                              )
                             }
-                          }}
-                          onTakenOver={() => updateTab(tab.id, { takenOver: true, controllerReady: false })}
-                          onError={(msg) => setBannerMsg(msg)}
-                        />
-                      </div>
-                      {tab.viewMode === 'structured' && (
+                            onRegisterSender={(fn) => {
+                              if (fn) terminalSendersByTabRef.current.set(tab.id, fn);
+                              else terminalSendersByTabRef.current.delete(tab.id);
+                            }}
+                            onRegisterRawSender={(fn) => {
+                              if (fn) terminalRawSendersByTabRef.current.set(tab.id, fn);
+                              else terminalRawSendersByTabRef.current.delete(tab.id);
+                            }}
+                            onRegisterBufferReader={(fn) => {
+                              if (fn) terminalReadersByTabRef.current.set(tab.id, fn);
+                              else terminalReadersByTabRef.current.delete(tab.id);
+                            }}
+                            onOutputChunk={isShell ? undefined : (chunk) => handleOutputChunkForTab(tab.id, chunk)}
+                            onOpenCommandPalette={() => setPaletteOpen(true)}
+                            onExit={(code) => {
+                              updateTab(tab.id, { sessionState: 'exited', controllerReady: false });
+                              setBannerMsg(`Phiên ${tabCliName} đã thoát (exit code: ${code ?? 'null'}).`);
+                              if (tab.cli === 'agy' && tab.agyConversationId && code !== 0 && code !== null) {
+                                refreshAgyConversations();
+                                setActiveTabId(tab.id);
+                                setConfirmAction('stale-agy-direct');
+                              }
+                            }}
+                            onTakenOver={() => updateTab(tab.id, { takenOver: true, controllerReady: false })}
+                            onError={(msg) => setBannerMsg(msg)}
+                          />
+                        </div>
                         <StructuredLogPanel
+                          key={`chat-${tab.session.sessionId}`}
+                          visible={isVisible && showChat}
                           cards={tab.structuredCards}
                           cliName={tabCliName}
                           activity={tab.activity}
@@ -2378,8 +2495,8 @@ export function App() {
                           }}
                           onSwitchToTerminal={() => updateTab(tab.id, { viewMode: 'terminal' })}
                         />
-                      )}
-                      <SmartPromptComposer
+                      </div>
+                      {!isShell && <SmartPromptComposer
                         key={tab.session.sessionId}
                         activity={tab.activity}
                         sessionId={tab.session.sessionId}
@@ -2483,7 +2600,7 @@ export function App() {
                             </div>
                           </>
                         }
-                      />
+                      />}
                     </>
                   ) : (
                     <div className="empty-state">
@@ -2493,7 +2610,7 @@ export function App() {
                             <TerminalIcon size={20} />
                           </div>
                           <div className="empty-head-text">
-                            <h2>Sẵn sàng khởi chạy {tabCliName} CLI</h2>
+                            <h2>Sẵn sàng khởi chạy {tabCliName}{isShell ? '' : ' CLI'}</h2>
                             <p title={tab.workspacePath || 'Chưa chọn thư mục'}>
                               {tab.workspacePath || 'Chưa chọn thư mục Workspace'}
                             </p>
@@ -2502,6 +2619,24 @@ export function App() {
 
                         <div className="launch-config-grid">
                           <div className="launch-config-item full">
+                            <PillSelect<'project' | 'system'>
+                              icon={<FolderIcon size={12} />}
+                              label="Workspace"
+                              value={tab.projectBeforeSystem ? 'system' : 'project'}
+                              options={[
+                                { value: 'project', label: 'Dự án' },
+                                { value: 'system', label: 'Hệ thống', description: 'Thư mục riêng để kiểm tra môi trường Windows' },
+                              ]}
+                              disabled={preparingSystemTabs.has(tab.id)}
+                              variant="ghost"
+                              onChange={kind => void changeWorkspaceKind(tab, kind)}
+                            />
+                            {preparingSystemTabs.has(tab.id) && <p role="status">Đang chuẩn bị thư mục Hệ thống…</p>}
+                            {systemWorkspaceErrors[tab.id] && (
+                              <div className="banner error" role="alert">{systemWorkspaceErrors[tab.id]}</div>
+                            )}
+                          </div>
+                          {!isShell && <div className="launch-config-item full">
                             <div className="launch-conv-row">
                               {isChatCli(tab.cli) ? renderSavedChatSelect(tab, tab.cli, 'Phiên chat') : (
                               <>
@@ -2625,7 +2760,7 @@ export function App() {
                               </>
                               )}
                             </div>
-                          </div>
+                          </div>}
 
                           <div className="launch-config-item">
                             <PillSelect
@@ -2635,7 +2770,7 @@ export function App() {
                               options={cliOptions}
                               disabled={restarting}
                               variant="ghost"
-                              title="Chọn AI CLI để khởi chạy"
+                              title="Chọn AI CLI hoặc terminal thuần"
                               onChange={(nextCli) => {
                                 setActiveTabId(tab.id);
                                 void handleCliChange(nextCli);
@@ -2643,6 +2778,7 @@ export function App() {
                             />
                           </div>
 
+                          {!isShell && <>
                           <div className="launch-config-item">
                             <PillSelect
                               icon={<CpuIcon size={12} />}
@@ -2685,6 +2821,7 @@ export function App() {
                               onChange={handleEffortChange}
                             />
                           </div>
+                          </>}
 
                           <div className="launch-config-item full">
                             <PillSelect
@@ -2795,9 +2932,28 @@ export function App() {
                           </div>
                         </div>
 
+                        {isShell && <PillSelect<'standard' | 'administrator'>
+                          icon={<ShieldIcon size={12} />}
+                          label="Quyền Windows"
+                          value={administratorTab === tab.id ? 'administrator' : 'standard'}
+                          options={[
+                            { value: 'standard', label: 'Quyền hiện tại' },
+                            { value: 'administrator', label: 'Administrator · UAC', description: 'Mở shell trong cửa sổ Windows riêng' },
+                          ]}
+                          disabled={elevationPendingTab !== null}
+                          variant="ghost"
+                          onChange={value => setAdministratorTab(value === 'administrator' ? tab.id : null)}
+                        />}
+                        {isShell && elevationResults[tab.id] && (
+                          <div className={elevationResults[tab.id].error ? 'banner error' : 'banner'}
+                            role={elevationResults[tab.id].error ? 'alert' : 'status'}>
+                            {elevationResults[tab.id].message}
+                          </div>
+                        )}
+
                         <div className="launch-actions-row">
                           <div className="launch-actions-left">
-                            <button
+                            {!tab.projectBeforeSystem && <button
                               className="btn btn-sm"
                               onClick={() => {
                                 setActiveTabId(tab.id);
@@ -2806,7 +2962,7 @@ export function App() {
                             >
                               <FolderIcon size={13} />
                               <span>{tab.workspacePath ? 'Đổi Workspace' : 'Chọn Workspace'}</span>
-                            </button>
+                            </button>}
                             <button
                               className="btn btn-sm"
                               onClick={() => setShowTunnelModal(true)}
@@ -2833,12 +2989,14 @@ export function App() {
                             className="btn btn-primary btn-sm"
                             onClick={() => {
                               setActiveTabId(tab.id);
-                              void handleStart();
+                              if (isShell && administratorTab === tab.id) void launchAdministrator(tab);
+                              else void handleStart();
                             }}
-                            disabled={!tabCliInfo?.available || !tab.workspacePath || missingTunnel(tab)}
+                            disabled={elevationPendingTab === tab.id || !tabCliInfo?.available || !tab.workspacePath ||
+                              (administratorTab !== tab.id && missingTunnel(tab)) || preparingSystemTabs.has(tab.id)}
                           >
                             <PlayIcon size={13} />
-                            <span>Start {tabCliName}</span>
+                            <span>{isShell && administratorTab === tab.id ? 'Mở Administrator' : `Start ${tabCliName}`}</span>
                           </button>
                         </div>
                       </div>
@@ -2916,9 +3074,8 @@ export function App() {
       </main>
 
       <footer className="statusbar">
-        <div className="statusbar-group">
-          <span>127.0.0.1</span>
-          <span>ConPTY Binary</span>
+        <div className="statusbar-group statusbar-summary">
+
           {gitBranch && (
             <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <button
@@ -2935,9 +3092,7 @@ export function App() {
                     {gitSyncStatus.behind > 0 ? ` ↓${gitSyncStatus.behind}` : ''}
                   </span>
                 )}
-                {gitSyncStatus?.dirtyCount ? (
-                  <span style={{ color: '#fbbf24', fontSize: 10 }}>•{gitSyncStatus.dirtyCount}</span>
-                ) : null}
+                {gitSyncStatus && <span className="statusbar-file-count">{gitSyncStatus.dirtyCount} tệp thay đổi</span>}
               </button>
               {gitSyncMenuOpen && (
                 <div
@@ -3010,24 +3165,20 @@ export function App() {
               )}
             </div>
           )}
-          {session?.tunnelName && (
-            <span className="statusbar-pill" title="Tab này đang chạy qua đường hầm riêng">
-              Tunnel: {session.tunnelName}
-            </span>
-          )}
-          {dims && <span>{dims.cols} × {dims.rows}</span>}
-        </div>
-        <div className="statusbar-group">
-          <span style={{ color: 'var(--text-muted)' }}>
-            {activeCliInfo?.version || cliDisplayName}
-          </span>
-          <span className={`statusbar-pill ${permissionMode === 'full-access' ? 'warn' : ''}`}>
-            {permissionMode === 'full-access' ? 'Full Permission' : 'Default Permission'}
-          </span>
-          <span className="statusbar-pill">
-            Effort: {reasoningEffort === 'default' ? 'Mặc định' : reasoningEffort}
-          </span>
-          <span className="statusbar-pill" title="Model đang cấu hình">
+          <FooterSessionStatus
+            activity={activeTab.activity}
+            isShell={shellActive}
+            connection={{
+              connected: sessionState === 'running' && activeTab.controllerReady && !takenOver,
+              label: !session ? 'Chưa kết nối'
+                : takenOver ? 'Chỉ xem'
+                : sessionState === 'exited' ? 'Đã thoát'
+                : sessionState === 'closing' ? 'Đang đóng'
+                : sessionState === 'detached' ? 'Mất kết nối'
+                : sessionState === 'running' && activeTab.controllerReady ? 'Đã kết nối' : 'Đang kết nối',
+            }}
+          />
+          <span className="statusbar-pill statusbar-model" title="Model đang cấu hình">
             Model:{' '}
             {selectedCli === 'agy'
               ? splitModelEffort(agyModels.find((m) => m.id === agyModel)?.label || agyModel || 'Mặc định').base
@@ -3080,77 +3231,80 @@ export function App() {
               </button>
             );
           })()}
-          {session && isSessionActive && (
-            <LiveContextPill
-              key={session.sessionId}
-              sessionId={session.sessionId}
-              onOpen={(chat) => {
-                setInsightChat(chat);
-                setShowInsights(true);
-              }}
-            />
-          )}
-          <span>{session ? `Session: ${session.sessionId.slice(0, 8)}` : 'Idle'}</span>
-          {workspacePath && (
-            <button
-              type="button"
-              className="statusbar-pill"
-              style={{ cursor: 'pointer' }}
-              title="Thống kê phiên chat và cách tiết kiệm token"
-              onClick={() => setShowInsights(true)}
-            >
-              Thống kê
-            </button>
-          )}
-          <button
-            type="button"
-            className="statusbar-pill"
-            style={{ cursor: 'pointer' }}
-            title="Xem Nhật ký hoạt động & Hiệu năng (server.log)"
-            onClick={() => setShowLogsModal(true)}
-          >
-            Logs
-          </button>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <button
-              type="button"
-              className={`statusbar-pill ${telegramStatus?.enabled ? 'ok' : ''}`}
-              style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              title={
-                telegramStatus?.botTokenConfigured && telegramStatus?.chatId
-                  ? 'Bật/Tắt nhanh Telegram Bridge (Remote Mode)'
-                  : 'Cấu hình Telegram Bridge (Remote Mode)'
-              }
-              onClick={async () => {
-                if (telegramStatus?.botTokenConfigured && telegramStatus?.chatId) {
+        </div>
+          <div className="session-details">
+            <PillSelect
+              icon={<FileTextIcon size={13} />}
+              label="Chi tiết phiên"
+              value=""
+              placement="up"
+              options={[
+                { value: 'logs', label: 'Nhật ký (Logs)' },
+                ...(workspacePath ? [{ value: 'insights', label: 'Thống kê' }] : []),
+                { value: 'telegram', label: 'Cấu hình Telegram' },
+                ...(telegramStatus?.botTokenConfigured && telegramStatus.chatId
+                  ? [{ value: 'telegram-toggle', label: telegramStatus.enabled ? 'Tắt Telegram' : 'Bật Telegram' }]
+                  : []),
+              ]}
+              onChange={async action => {
+                if (action === 'logs') setShowLogsModal(true);
+                else if (action === 'insights') {
+                  setInsightChat(null);
+                  setShowInsights(true);
+                } else if (action === 'telegram') setShowTelegramModal(true);
+                else if (action === 'telegram-toggle') {
                   try {
-                    const next = await api.toggleTelegramBridge(!telegramStatus.enabled);
-                    setTelegramStatus(next);
+                    setTelegramStatus(await api.toggleTelegramBridge(!telegramStatus?.enabled));
                   } catch {
                     setShowTelegramModal(true);
                   }
-                } else {
-                  setShowTelegramModal(true);
                 }
               }}
-            >
-              <SendIcon size={11} />
-              <span>{telegramStatus?.enabled ? 'Telegram: ON' : 'Telegram: OFF'}</span>
-            </button>
-            <button
-              type="button"
-              className="statusbar-pill"
-              style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', padding: '2px 6px' }}
-              title="Cấu hình Telegram Bridge (Bot Token & Chat ID)"
-              aria-label="Cấu hình Telegram Bridge"
-              onClick={() => setShowTelegramModal(true)}
-            >
-              <SettingsIcon size={11} />
-            </button>
+              footer={close => (
+                <div className="session-details-content">
+                  <dl>
+                    <dt>ID phiên</dt><dd>{session?.sessionId ?? 'Chưa có phiên'}</dd>
+                    <dt>CLI</dt><dd>{activeCliInfo?.version || cliDisplayName}</dd>
+                    <dt>Terminal</dt><dd>ConPTY Binary{dims ? ` · ${dims.cols} cột × ${dims.rows} dòng` : ''}</dd>
+                    <dt>Quyền CLI</dt><dd>{permissionMode === 'full-access' ? 'Toàn quyền' : 'Mặc định'}</dd>
+                    <dt>Mức suy luận</dt><dd>{reasoningEffort === 'default' ? 'Mặc định' : reasoningEffort}</dd>
+                    {session?.tunnelName && <><dt>Đường hầm</dt><dd>{session.tunnelName}</dd></>}
+                  </dl>
+                  {session && isSessionActive && (
+                    <LiveContextPill key={session.sessionId} sessionId={session.sessionId}
+                      onOpen={chat => {
+                        close();
+                        setInsightChat(chat);
+                        setShowInsights(true);
+                      }} />
+                  )}
+                </div>
+              )}
+            />
           </div>
-        </div>
       </footer>
 
+      {showLayouts && (
+        <WorkspaceLayoutsModal
+          onClose={() => setShowLayouts(false)}
+          onSave={name => captureWorkspaceLayout(name, tabs, activeTabId, splitTabId, {
+            visible: showCodePane, side: ideSide, width: ideWidthPct,
+            treeOnly: ideTreeOnly, treeWidth: ideTreeOnlyWidthPx,
+          })}
+          onOpen={layout => {
+            const restored = applyWorkspaceLayout(layout, tabs);
+            setTabs(restored.tabs);
+            setActiveTabId(restored.activeTabId);
+            setSplitTabId(restored.splitTabId);
+            setShowCodePane(layout.codePane.visible);
+            setIdeSide(layout.codePane.side);
+            setIdeWidthPct(layout.codePane.width);
+            setIdeTreeOnly(layout.codePane.treeOnly);
+            setIdeTreeOnlyWidthPx(layout.codePane.treeWidth);
+            setShowLayouts(false);
+          }}
+        />
+      )}
       {showPicker && (
         <WorkspacePickerModal
           initialPath={workspacePath}

@@ -1,9 +1,21 @@
-import { TerminalActivity } from '@aiclistudio/shared';
+import { isShellCli, TerminalActivity } from '@aiclistudio/shared';
 import type { CliId, SessionState } from '@aiclistudio/shared';
 import type { SessionInfo } from '../api';
 import type { StructuredLogCard } from '../utils/structuredLogParser';
 
+type ProjectWorkspace = Pick<WorkspaceTab,
+  'cli' | 'workspacePath' | 'agyConversationId' | 'claudeConversationId' | 'codexConversationId' | 'tunnelId'
+>;
+
+export type WorkspaceViewMode = 'terminal' | 'structured' | 'side-by-side';
+
+function restoreViewMode(cli: CliId, mode: unknown): WorkspaceViewMode {
+  if (isShellCli(cli)) return 'terminal';
+  return mode === 'structured' || mode === 'side-by-side' ? mode : 'terminal';
+}
+
 export interface WorkspaceTab {
+  projectBeforeSystem?: ProjectWorkspace;
   activity: TerminalActivity;
   id: string;
   cli: CliId;
@@ -14,7 +26,7 @@ export interface WorkspaceTab {
   reconnectKey: number;
   takenOver: boolean;
   controllerReady: boolean;
-  viewMode: 'terminal' | 'structured';
+  viewMode: WorkspaceViewMode;
   structuredCards: StructuredLogCard[];
   agyConversationId: string;
   claudeConversationId: string;
@@ -37,6 +49,7 @@ export const withChatId = (cli: ChatCli, id: string): Partial<WorkspaceTab> =>
   cli === 'claude' ? { claudeConversationId: id } : { codexConversationId: id };
 
 interface PersistedTabSnapshot {
+  projectBeforeSystem?: ProjectWorkspace;
   id: string;
   cli: CliId;
   workspacePath: string;
@@ -44,7 +57,7 @@ interface PersistedTabSnapshot {
   agyConversationId: string;
   claudeConversationId?: string;
   codexConversationId?: string;
-  viewMode: 'terminal' | 'structured';
+  viewMode: WorkspaceViewMode;
   tunnelId?: string;
 }
 
@@ -88,34 +101,103 @@ export function createEmptyTab(
 
 let lastSavedTabsJson: string | null = null;
 
-export function saveTabsState(
-  tabs: WorkspaceTab[],
-  activeTabId: string,
-  splitTabId: string | null
-): void {
+function snapshotTabs(tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | null): PersistedWorkspaceState {
+  return {
+    tabs: tabs.map((t) => ({
+      id: t.id,
+      cli: t.cli,
+      workspacePath: t.workspacePath,
+      projectBeforeSystem: t.projectBeforeSystem,
+      sessionId: t.session && t.sessionState !== 'exited' ? t.session.sessionId : null,
+      agyConversationId: t.agyConversationId,
+      claudeConversationId: t.claudeConversationId || undefined,
+      codexConversationId: t.codexConversationId || undefined,
+      viewMode: t.viewMode,
+      tunnelId: t.tunnelId || undefined,
+    })),
+    activeTabId,
+    splitTabId,
+  };
+}
+
+export function saveTabsState(tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | null): void {
   try {
-    const payload: PersistedWorkspaceState = {
-      tabs: tabs.map((t) => ({
-        id: t.id,
-        cli: t.cli,
-        workspacePath: t.workspacePath,
-        sessionId: t.session && t.sessionState !== 'exited' ? t.session.sessionId : null,
-        agyConversationId: t.agyConversationId,
-        claudeConversationId: t.claudeConversationId || undefined,
-        codexConversationId: t.codexConversationId || undefined,
-        viewMode: t.viewMode,
-        tunnelId: t.tunnelId || undefined,
-      })),
-      activeTabId,
-      splitTabId,
-    };
-    const json = JSON.stringify(payload);
+    const json = JSON.stringify(snapshotTabs(tabs, activeTabId, splitTabId));
     if (json === lastSavedTabsJson) return;
     localStorage.setItem(STORAGE_KEY, json);
     lastSavedTabsJson = json;
   } catch {
     // ignore storage quota errors
   }
+}
+
+
+export interface WorkspaceLayout extends PersistedWorkspaceState {
+  id: string;
+  name: string;
+  codePane: { visible: boolean; side: 'left' | 'right'; width: number; treeOnly: boolean; treeWidth: number };
+}
+
+const LAYOUTS_KEY = 'aicli_workspace_layouts_v1';
+
+export function captureWorkspaceLayout(
+  name: string, tabs: WorkspaceTab[], activeTabId: string, splitTabId: string | null,
+  codePane: WorkspaceLayout['codePane']
+): WorkspaceLayout {
+  return { id: makeTabId(), name, ...snapshotTabs(tabs, activeTabId, splitTabId), codePane };
+}
+
+export function loadWorkspaceLayouts(): WorkspaceLayout[] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(LAYOUTS_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(layout => layout && typeof layout.id === 'string' && typeof layout.name === 'string' &&
+      Array.isArray(layout.tabs) && layout.tabs.length > 0 &&
+      layout.tabs.every((tab: PersistedTabSnapshot) => tab && typeof tab.id === 'string' &&
+        typeof tab.cli === 'string' && typeof tab.workspacePath === 'string') &&
+      layout.codePane && ['left', 'right'].includes(layout.codePane.side) &&
+      Number.isFinite(layout.codePane.width) && Number.isFinite(layout.codePane.treeWidth));
+  } catch {
+    return [];
+  }
+}
+
+export function storeWorkspaceLayouts(layouts: WorkspaceLayout[]) {
+  localStorage.setItem(LAYOUTS_KEY, JSON.stringify(layouts));
+}
+
+export function applyWorkspaceLayout(layout: WorkspaceLayout, current: WorkspaceTab[]) {
+  const used = new Set<string>();
+  const ids = new Map<string, string>();
+  const restored = layout.tabs.map(saved => {
+    const live = current.find(tab => !used.has(tab.id) && saved.sessionId &&
+      tab.session?.sessionId === saved.sessionId && tab.sessionState !== 'exited' && tab.sessionState !== 'closing');
+    const reusable = live ?? current.find(tab => !used.has(tab.id) && (!tab.session || tab.sessionState === 'exited') &&
+      (tab.id === saved.id || tab.id === `${layout.id}-${saved.id}`) &&
+      tab.cli === saved.cli && tab.workspacePath === saved.workspacePath);
+    const viewMode = restoreViewMode(live?.cli ?? saved.cli, saved.viewMode);
+    const restoredId = `${layout.id}-${saved.id}`;
+    const freeId = current.some(tab => tab.id === restoredId) ? makeTabId() : restoredId;
+    const tab = live ? { ...live, viewMode } : createEmptyTab(saved.cli, saved.workspacePath, {
+      id: reusable?.id ?? freeId,
+      projectBeforeSystem: saved.projectBeforeSystem,
+      agyConversationId: saved.agyConversationId || '',
+      claudeConversationId: saved.claudeConversationId || '',
+      codexConversationId: saved.codexConversationId || '',
+      tunnelId: saved.tunnelId || '',
+      viewMode,
+    });
+    ids.set(saved.id, tab.id);
+    used.add(tab.id);
+    return tab;
+  });
+  const activeTabId = ids.get(layout.activeTabId) ?? restored[0].id;
+  const split = layout.splitTabId ? ids.get(layout.splitTabId) : undefined;
+  return {
+    tabs: [...restored, ...current.filter(tab => !used.has(tab.id))],
+    activeTabId,
+    splitTabId: split && split !== activeTabId ? split : null,
+  };
 }
 
 export function restoreTabsState(
@@ -145,12 +227,13 @@ export function restoreTabsState(
       tabs.push(
         createEmptyTab(live ? live.cli : item.cli || fallbackCli, live ? live.workspaceRoot : item.workspacePath || fallbackWorkspace, {
           id: item.id || makeTabId(),
+          projectBeforeSystem: item.projectBeforeSystem,
           session: live ?? null,
           sessionState: live ? live.state : null,
           agyConversationId: item.agyConversationId || '',
           claudeConversationId: item.claudeConversationId || '',
           codexConversationId: item.codexConversationId || '',
-          viewMode: item.viewMode === 'structured' ? 'structured' : 'terminal',
+          viewMode: restoreViewMode(live?.cli ?? item.cli, item.viewMode),
           // A running session knows which tunnel it really uses
           tunnelId: (live ? live.tunnelId : item.tunnelId) || '',
         })

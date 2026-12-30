@@ -29,14 +29,22 @@ export function permissionMenu(screen: string): PermissionMenu | null {
     return { kind: 'yn', choices: [], approve: 'y\r', deny: 'n\r' };
   }
   if (footer.test(last)) lines.pop();
+  // A new input prompt or divider ends the preceding output block.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^[─━]{3}|^[›❯>](?!\s*\d+[.)])/.test(lines[i])) {
+      lines.splice(0, i + 1);
+      break;
+    }
+  }
   let start = lines.length - 1;
   while (start >= 0 && option.exec(lines[start])?.[1] !== '1') start--;
   if (start < 0) return lines.some(l => /^[›❯>]\s*\d+[.)]/.test(l)) || footer.test(last) || /(?:\[|\()y\s*\/\s*$/i.test(last) ? unknown : null;
   const choices: PermissionMenu['choices'] = [];
+  let sequential = true;
   for (const line of lines.slice(start)) {
     const match = option.exec(line);
     if (match) {
-      if (+match[1] !== choices.length + 1) return unknown;
+      if (+match[1] !== choices.length + 1) sequential = false;
       choices.push({ key: match[1], label: match[2] });
     } else {
       if (/^[›❯>]|^[─━]{3}/.test(line)) return null;
@@ -47,6 +55,8 @@ export function permissionMenu(screen: string): PermissionMenu | null {
   const yes = choices.filter(c => once.test(c.label));
   const reject = choices.filter(c => no.test(c.label));
   if (!selected && !footer.test(last) && !(yes.length && reject.length)) return null;
+  // Broken numbering alone is common in output and is not a permission signal.
+  if (!sequential) return unknown;
   if (choices.some(c => !once.test(c.label) && !no.test(c.label) &&
       !/^(?:yes, (?:always|allow always|and don['’]t ask again)|allow always|luôn cho phép)/i.test(c.label))) return unknown;
   if (yes.length !== 1 || reject.length !== 1) return unknown;
