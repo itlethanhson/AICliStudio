@@ -263,7 +263,7 @@ async function getCheckpointStatusUnlocked(workspaceRoot: string, guard: Workspa
 function pendingError(): CheckpointError {
   return new CheckpointError(
     'CHECKPOINT_PENDING',
-    'Dự án có nhiều file nên đang quét ở nền. Các prompt sau vài phút nữa sẽ có mốc.'
+    'Đang quét dự án trong nền để chuẩn bị mốc hoàn tác.'
   );
 }
 

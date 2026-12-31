@@ -311,7 +311,16 @@ export function TerminalView({
     let skipNextReplay = false;
 
     const decoder = new TextDecoder('utf-8', { fatal: false });
-    const sender = createTerminalSender(text => term.paste(text), cli, () => term.modes.bracketedPasteMode);
+    const sender = createTerminalSender(text => {
+      // Composer prompts use xterm's bracketed paste without taking the reader out of scrollback.
+      const previous = term.options.scrollOnUserInput;
+      term.options.scrollOnUserInput = false;
+      try {
+        term.paste(text);
+      } finally {
+        term.options.scrollOnUserInput = previous;
+      }
+    }, cli, () => term.modes.bracketedPasteMode);
     const sendBinaryInput = sender.input;
     inputRef.current = sendBinaryInput;
     const setController = (socket: WebSocket | null) => {

@@ -1538,6 +1538,20 @@ input[type="color"]::-moz-color-swatch {
   transition: max-width 180ms ease;
 }
 
+.composer-send-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding-inline: 8px;
+  min-width: 0;
+}
+
+.composer-send-feedback .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .composer-dock.is-wide {
   max-width: 100%;
 }

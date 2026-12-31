@@ -20,7 +20,9 @@ test.describe('composer', () => {
     });
     await sendPrompt(app, 'dự án rất lớn');
     await expect.poll(() => studio.submits()).toEqual(['dự án rất lớn']);
-    await expect(app.getByText('Đã gửi, nhưng chưa lưu được mốc trước prompt này. Thư mục dự án quá lớn')).toBeVisible();
+    const feedback = app.locator('.composer-send-feedback:visible');
+    await expect(feedback.getByRole('status')).toHaveText('Đã gửi prompt · Chưa có mốc hoàn tác');
+    await expect(feedback.getByRole('status')).toHaveAttribute('title', 'Thư mục dự án quá lớn');
     await expect(composer(app)).toHaveValue('');
 
     await app.getByRole('button', { name: 'Tắt lưu mốc' }).click();

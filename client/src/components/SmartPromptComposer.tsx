@@ -510,7 +510,7 @@ export function SmartPromptComposer({
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const disabled = disconnected || sending;
-  const [sendNotice, setSendNotice] = useState('');
+  const [sendNotice, setSendNotice] = useState<string | { text: string; detail: string }>('');
   const [checkpointFailed, setCheckpointFailed] = useState(false);
   // Chosen by the user after a failed checkpoint; lasts until they turn it back on or reload.
   const [skipCheckpoint, setSkipCheckpoint] = useState(false);
@@ -653,7 +653,7 @@ export function SmartPromptComposer({
       let sent = false;
       let missed: string | null = null;
       const reportMissed = () => {
-        setSendNotice(`Đã gửi, nhưng chưa lưu được mốc trước prompt này. ${missed}`);
+        setSendNotice({ text: 'Đã gửi prompt · Chưa có mốc hoàn tác', detail: missed ?? '' });
         setCheckpointFailed(true);
       };
       const saveCheckpoint = async () => {
@@ -3074,34 +3074,6 @@ export function SmartPromptComposer({
 
           {sending && <span className="badge muted" role="status">Đang chờ gửi Enter…</span>}
           {quickNotice && <span className="badge warn" role="alert">{quickNotice}</span>}
-          {sendNotice && <span className="badge warn" role="alert">{sendNotice}</span>}
-          {checkpointFailed && !skipCheckpoint && (
-            <button
-              type="button"
-              className="btn btn-icon-mini"
-              title="Các prompt sau không tạo mốc nữa, nên /undo không quay lại được trước những prompt đó"
-              onClick={() => {
-                setSkipCheckpoint(true);
-                setCheckpointFailed(false);
-                setSendNotice('Đã tắt lưu mốc.');
-              }}
-            >
-              Tắt lưu mốc
-            </button>
-          )}
-          {skipCheckpoint && (
-            <button
-              type="button"
-              className="btn btn-icon-mini"
-              title="Prompt đang gửi mà không lưu checkpoint. Bấm để bật lại"
-              onClick={() => {
-                setSkipCheckpoint(false);
-                setSendNotice('');
-              }}
-            >
-              Không lưu mốc · Bật lại
-            </button>
-          )}
           {localNotice && (
             <span className="badge ok" style={{ fontSize: 11 }}>
               {localNotice}
@@ -3397,6 +3369,47 @@ export function SmartPromptComposer({
           )}
         </div>
       </div>
+      {(sendNotice || checkpointFailed || skipCheckpoint) && (
+        <div className="composer-send-feedback">
+          {sendNotice && (
+            <span
+              className="badge warn"
+              role="status"
+              title={typeof sendNotice === 'string' ? undefined : sendNotice.detail}
+              tabIndex={typeof sendNotice === 'string' ? undefined : 0}
+            >
+              {typeof sendNotice === 'string' ? sendNotice : sendNotice.text}
+            </span>
+          )}
+          {checkpointFailed && !skipCheckpoint && (
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Các prompt sau không tạo mốc nữa, nên /undo không quay lại được trước những prompt đó"
+              onClick={() => {
+                setSkipCheckpoint(true);
+                setCheckpointFailed(false);
+                setSendNotice('Đã tắt lưu mốc.');
+              }}
+            >
+              Tắt lưu mốc
+            </button>
+          )}
+          {skipCheckpoint && (
+            <button
+              type="button"
+              className="btn btn-icon-mini"
+              title="Prompt đang gửi mà không lưu checkpoint. Bấm để bật lại"
+              onClick={() => {
+                setSkipCheckpoint(false);
+                setSendNotice('');
+              }}
+            >
+              Không lưu mốc · Bật lại
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
